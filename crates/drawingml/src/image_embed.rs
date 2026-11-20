@@ -1,6 +1,6 @@
-//! Writing [`Picture`]s as PDF image XObjects: re-encoding, resampling to
-//! 192 ppi, `a:lum`/duotone/alpha baked into the pixels, crop through a Form
-//! XObject, and one XObject per distinct source.
+//! Writing [`Picture`]s as PDF image XObjects: re-encoding, optional
+//! resampling to a target ppi, `a:lum`/duotone/alpha baked into the pixels,
+//! crop through a Form XObject, and one XObject per distinct source.
 //!
 //! Copied from docxide-pdf `src/pdf/images.rs` without the effects (shadow,
 //! glow, soft edge, reflection), EMF/SVG forms and the per-story name maps of
@@ -15,15 +15,9 @@ use pdf_writer::{Filter, Name, Pdf, Rect, Ref};
 
 use crate::picture::{ImageFormat, Picture};
 
-// Word's online export resamples any picture shown above ~192 ppi down to
-// 192 ppi (docxide measured 88 of 100 resampled images landing at 189–192 ppi).
-// ponytail: not yet checked against Excel and PowerPoint exports, whose
-// "picture compression" settings differ; `ImageEmbedder::new(false)` keeps
-// the source pixels.
-const DOWNSAMPLE_DPI_THRESHOLD: f32 = 192.0;
-const DOWNSAMPLE_DPI_TARGET: f32 = 192.0;
-// Word writes every JPEG at libjpeg quality 75 (docxide, 30 of 30 across six
-// references). Same caveat as above for Excel and PowerPoint.
+// Excel and PowerPoint write every JPEG at libjpeg quality 75, re-encoding
+// even untouched ones (xlsx/probe-images, pptx/probe-line-spacing; Word does
+// the same, per docxide).
 const JPEG_QUALITY: u8 = 75;
 
 #[derive(Hash, PartialEq, Eq)]
@@ -36,16 +30,18 @@ struct ImageKey {
 }
 
 impl ImageKey {
-    fn new(pic: &Picture, (display_width, display_height): (f32, f32), resample: bool) -> Self {
+    fn new(pic: &Picture, (display_width, display_height): (f32, f32), ppi: Option<f32>) -> Self {
         Self {
             data: Arc::clone(&pic.data),
-            target: downscale_target(
-                pic.pixel_width,
-                pic.pixel_height,
-                display_width,
-                display_height,
-            )
-            .filter(|_| resample),
+            target: ppi.and_then(|ppi| {
+                downscale_target(
+                    pic.pixel_width,
+                    pic.pixel_height,
+                    display_width,
+                    display_height,
+                    ppi,
+                )
+            }),
             lum: pic.lum.map(|(b, c)| (b.to_bits(), c.to_bits())),
             recolor: pic.recolor,
             alpha: pic.alpha.map(f32::to_bits),
@@ -55,7 +51,7 @@ impl ImageKey {
 
 /// Writes pictures into one PDF, sharing the XObject of identical sources.
 pub struct ImageEmbedder {
-    resample: bool,
+    target_ppi: Option<f32>,
     /// Image XObject per distinct source and processing.
     shared: HashMap<ImageKey, Ref>,
     /// Resource name per drawn XObject (an image, or a crop form around one).
@@ -66,10 +62,14 @@ pub struct ImageEmbedder {
 }
 
 impl ImageEmbedder {
-    /// `resample`: downscale pictures shown above 192 ppi.
-    pub fn new(resample: bool) -> Self {
+    /// `target_ppi`: downscale pictures shown above it to it. None keeps the
+    /// stored pixels, as Excel's export does: Excel already reduced them to
+    /// 220 ppi when it saved the file. PowerPoint keeps the original in the
+    /// file and exports about 200 ppi (one measurement so far:
+    /// docs/MEASUREMENTS.md); Word's online export uses 192.
+    pub fn new(target_ppi: Option<f32>) -> Self {
         Self {
-            resample,
+            target_ppi,
             shared: HashMap::new(),
             names: HashMap::new(),
             crops: HashMap::new(),
@@ -100,7 +100,7 @@ impl ImageEmbedder {
             Some([l, t, r, b]) => (display.0 / (1.0 - l - r), display.1 / (1.0 - t - b)),
             None => display,
         };
-        let key = ImageKey::new(pic, source_size, self.resample);
+        let key = ImageKey::new(pic, source_size, self.target_ppi);
         let target = key.target;
         let inner_ref = match self.shared.get(&key) {
             Some(&r) => r,
@@ -157,27 +157,30 @@ pub fn draw_image(content: &mut Content, name: &str, [x, y, w, h]: [f32; 4]) {
     content.restore_state();
 }
 
-/// If pixel dimensions far exceed what's needed at the display size, return
-/// target pixel dimensions for downscaling. Returns `None` if no downscaling needed.
+/// The pixel size to downscale to when the picture is shown above `ppi`;
+/// None when it is not, or the result would not be smaller.
 fn downscale_target(
     pixel_w: u32,
     pixel_h: u32,
     display_w: f32,
     display_h: f32,
+    ppi: f32,
 ) -> Option<(u32, u32)> {
-    if !(display_w > 0.0 && display_h > 0.0 && display_w.is_finite() && display_h.is_finite()) {
+    if !(display_w > 0.0 && display_h > 0.0 && display_w.is_finite() && display_h.is_finite())
+        || !(ppi > 0.0 && ppi.is_finite())
+    {
         return None;
     }
     let eff_dpi_x = pixel_w as f32 / (display_w / 72.0);
     let eff_dpi_y = pixel_h as f32 / (display_h / 72.0);
     let eff_dpi = eff_dpi_x.max(eff_dpi_y);
 
-    if eff_dpi <= DOWNSAMPLE_DPI_THRESHOLD {
+    if eff_dpi <= ppi {
         return None;
     }
 
-    let target_w = ((display_w / 72.0) * DOWNSAMPLE_DPI_TARGET).round() as u32;
-    let target_h = ((display_h / 72.0) * DOWNSAMPLE_DPI_TARGET).round() as u32;
+    let target_w = ((display_w / 72.0) * ppi).round() as u32;
+    let target_h = ((display_h / 72.0) * ppi).round() as u32;
 
     if target_w >= pixel_w || target_h >= pixel_h || target_w < 4 || target_h < 4 {
         return None;
@@ -662,13 +665,20 @@ mod tests {
     use crate::picture::tests::png_bytes;
 
     fn embed_all(pics: &[(&Picture, (f32, f32))]) -> (Vec<String>, ImageEmbedder, Vec<u8>) {
+        embed_all_at(pics, Some(192.0))
+    }
+
+    fn embed_all_at(
+        pics: &[(&Picture, (f32, f32))],
+        ppi: Option<f32>,
+    ) -> (Vec<String>, ImageEmbedder, Vec<u8>) {
         let mut pdf = Pdf::new();
         let mut next = 0;
         let mut alloc = || {
             next += 1;
             Ref::new(next)
         };
-        let mut embedder = ImageEmbedder::new(true);
+        let mut embedder = ImageEmbedder::new(ppi);
         let names = pics
             .iter()
             .map(|(p, size)| embedder.embed(&mut pdf, &mut alloc, p, *size))
@@ -724,14 +734,30 @@ mod tests {
     }
 
     #[test]
-    fn large_pictures_resample_to_192_ppi() {
-        // 800 px shown at 72pt is 800 ppi: resampled to 192 px.
-        assert_eq!(downscale_target(800, 400, 72.0, 36.0), Some((192, 96)));
-        assert_eq!(downscale_target(100, 100, 72.0, 72.0), None);
-        assert_eq!(downscale_target(800, 400, 0.0, 36.0), None);
+    fn large_pictures_resample_to_the_target_ppi() {
+        // 800 px shown at 72pt is 800 ppi: resampled to 192 px at 192 ppi.
+        assert_eq!(
+            downscale_target(800, 400, 72.0, 36.0, 192.0),
+            Some((192, 96))
+        );
+        assert_eq!(
+            downscale_target(800, 400, 72.0, 36.0, 200.0),
+            Some((200, 100))
+        );
+        assert_eq!(downscale_target(100, 100, 72.0, 72.0, 192.0), None);
+        assert_eq!(downscale_target(800, 400, 0.0, 36.0, 192.0), None);
+        assert_eq!(downscale_target(800, 400, 72.0, 36.0, f32::NAN), None);
         let pic = Picture::from_bytes(png_bytes(800, 400)).unwrap();
         let (_, _, pdf) = embed_all(&[(&pic, (72.0, 36.0))]);
         assert_eq!(count(&pdf, b"/Width 192"), 1);
+    }
+
+    #[test]
+    fn excel_keeps_the_stored_pixels() {
+        // Excel exports the 220 ppi pixels it saved: no target.
+        let pic = Picture::from_bytes(png_bytes(800, 400)).unwrap();
+        let (_, _, pdf) = embed_all_at(&[(&pic, (72.0, 36.0))], None);
+        assert_eq!(count(&pdf, b"/Width 800"), 1);
     }
 
     #[test]

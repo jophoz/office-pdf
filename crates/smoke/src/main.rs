@@ -126,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         recolor: Some(([0; 3], [255; 3])),
         ..picture.clone()
     };
-    let mut images = ImageEmbedder::new(true);
+    let mut images = ImageEmbedder::new(Some(192.0));
     let whole = doc.with_parts(|pdf, alloc| images.embed(pdf, alloc, &picture, (240.0, 120.0)));
     draw_image(&mut content, &whole, [60.0, PAGE_H - 520.0, 240.0, 120.0]);
     let half = doc.with_parts(|pdf, alloc| images.embed(pdf, alloc, &cropped, (120.0, 120.0)));

@@ -13,8 +13,8 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
 | `office-fonts` | Descoberta de fontes instaladas (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
 | `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams, `DocumentWriter` (páginas, recursos, metadados) | copiado do docxide + montador próprio, 8 testes |
-| `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths; tema (`a:theme`) e cores com transformações; imagens (JPEG/PNG/BMP/GIF/TIFF, crop, `a:lum`, duotone, reamostragem) | copiado do docxide, 78 testes |
-| `text-layout` | Layout de parágrafo para células e caixas de texto: quebra de linha UAX #14, alinhamento e justificação, recuos, espaçamento; `draw_paragraph` | novo, 13 testes |
+| `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths; tema (`a:theme`) e cores com transformações; imagens (JPEG/PNG/BMP/GIF/TIFF, crop, `a:lum`, duotone, reamostragem) | copiado do docxide, 80 testes |
+| `text-layout` | Layout de parágrafo para células e caixas de texto: quebra de linha UAX #14, alinhamento e justificação, recuos, espaçamento; `draw_paragraph` | novo, 15 testes |
 | `visual-test` | Compara PDFs gerados com as referências exportadas pelo Office (mutool, Jaccard e SSIM por página) | novo, 3 testes + autoteste |
 | `pdf-probe` | Inspeciona PDFs exportados pelo Office: imagens (filtro, ppi, qualidade do JPEG), cores e posições de texto | ferramenta |
 | `smoke` | Gera um PDF de uma página com texto embutido e quebrado, duas formas e uma imagem (inteira e recortada), para provar que a base funciona de ponta a ponta | binário |

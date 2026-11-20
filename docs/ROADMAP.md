@@ -16,9 +16,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [x] **Layout de texto simples**: crate `text-layout` (quebra greedy UAX #14,
   quebra por caractere de palavra longa, alinhamento e justificação, recuos,
   espaçamento de parágrafo e de linha, `wrap: false` para o transbordo do Excel).
-- [ ] **B5 harness visual**: copiar `tests/common/metrics.rs` (Jaccard e SSIM)
-  do docxide e montar `tests/fixtures/<caso>/{input.xlsx,reference.pdf}` com
-  referências exportadas pelo Excel ou PowerPoint.
+- [x] **B5 harness visual**: `visual-test` (mutool, Jaccard, SSIM),
+  `tools/office-export` (referências pelo Excel e PowerPoint via COM),
+  `pdf-probe` e os casos-sonda de docs/MEASUREMENTS.md. Baselines de
+  pontuação entram com o primeiro conversor (X6).
 - [ ] **Robustez**: `catch_unwind` + timeout na fronteira de cada conversor;
   fuzz do `opc` e dos parsers.
 
@@ -38,7 +39,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## PPTX (só depois de medir o office2pdf no seu corpus)
 
-- [ ] Medir o office2pdf contra PDFs exportados pelo PowerPoint (B5).
+- [ ] Medir o office2pdf contra PDFs exportados pelo PowerPoint, com o
+  `visual-test` e casos PPTX gerados por `tools/office-export`.
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas
@@ -53,9 +55,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - Datas do Info: o Excel e o PowerPoint gravam a data da exportação; os
   conversores precisam passar `Metadata::created` (o crate não lê o relógio).
 
-- Imagens: a reamostragem a 192 ppi e o JPEG de qualidade 75 vêm de medições
-  do Word. Meça nas exportações do Excel e do PowerPoint (B5) antes de fixar;
-  `ImageEmbedder::new(false)` mantém os pixels de origem.
+- Imagens no PowerPoint: a exportação reduziu a ~200 ppi num único tamanho
+  medido; medir mais tamanhos antes de fixar o `target_ppi` do conversor PPTX.
+  O Excel não reamostra (`ImageEmbedder::new(None)`).
 - Imagens ainda sem EMF/WMF/SVG (`docx/emf.rs`, `wmf.rs`, `svg.rs`,
   `pdf/emf.rs`, `pdf/svg.rs`) nem efeitos (sombra, glow, borda suave,
   reflexo): pós-MVP no REUSE_ANALYSIS. `Picture::from_bytes` devolve `None`
