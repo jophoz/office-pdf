@@ -43,13 +43,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Pendências pequenas
 
-- `text-layout`, a conferir com exportações (B5): onde vai a entrelinha extra
-  de `Multiple`/`Exact`/`AtLeast` (hoje toda acima do texto); se o Excel e o
-  PowerPoint quebram palavra longa por caractere como aqui; a caixa de linha
-  (`LineBox::from_font` usa hhea/OS/2 sem o 1,3× CJK do Word). Ainda faltam
-  tab stops (tab = um espaço), distribuição (`dist`), quebra CJK sem espaços
-  com justificação, autofit/shrink e texto vertical.
-
+- `text-layout`: tab stops (tab = um espaço), distribuição (`dist`), quebra CJK
+  sem espaços com justificação, autofit/shrink e texto vertical. A entrelinha do
+  PowerPoint e a quebra do Excel já conferem com as medições
+  (docs/MEASUREMENTS.md); falta medir o passo de linha do Excel (X3).
 - `DocumentWriter` não monta a lista de exibição (`display::Document`) de uma
   sessão de gravação: o `display_list::Builder` do docxide ficou de fora. Só
   faz falta para o harness visual (B5) se ele comparar a IR em vez de imagens.

@@ -54,10 +54,39 @@ impl LineBox {
         }
     }
 
+    /// PowerPoint's single line: 1.2 × `size`, split at `split` =
+    /// ascent / (ascent + descent) of the font's hhea box ([`office_split`]).
+    /// Measured with Arial and Times New Roman at 20 pt: first baselines
+    /// 19.46 and 19.34 pt under the box top, 24 pt apart (docs/MEASUREMENTS.md).
+    pub fn office(size: f32, split: f32) -> Self {
+        let line = OFFICE_LINE * size;
+        Self {
+            ascent: line * split,
+            descent: line * (1.0 - split),
+        }
+    }
+
     pub fn height(&self) -> f32 {
         self.ascent + self.descent
     }
 }
+
+/// PowerPoint's single line spacing in ems, whatever the font.
+const OFFICE_LINE: f32 = 1.2;
+
+/// The share of a line above the baseline in [`LineBox::office`]: the
+/// font's hhea ascent / (ascent + descent), read from its file once (cache
+/// it per font). Arial's when the font has no file.
+pub fn office_split(font: &FontEntry) -> f32 {
+    font.font_path
+        .as_deref()
+        .and_then(|path| office_fonts::hhea_box(path, font.face_index))
+        .filter(|(a, d)| a + d > 0.0)
+        .map_or(UNMEASURED_SPLIT, |(a, d)| a / (a + d))
+}
+
+/// Arial's hhea ascent / (ascent + descent).
+const UNMEASURED_SPLIT: f32 = 1854.0 / (1854.0 + 434.0);
 
 /// A run of text in one font, size and colour.
 #[derive(Clone)]
@@ -123,7 +152,20 @@ pub struct ParagraphStyle {
     pub space_before: f32,
     pub space_after: f32,
     pub line_spacing: LineSpacing,
+    /// Where a line taller than its natural box puts its baseline, as a
+    /// fraction of the line's height from its top. None: the extra height
+    /// goes above the text (the descent stays at the bottom), which is also
+    /// what PowerPoint does for lines at or below their natural height.
+    /// PowerPoint: `Some(0.75)` (`POWERPOINT_TALL_LINE_BASELINE`).
+    pub tall_line_baseline: Option<f32>,
 }
+
+/// PowerPoint's baseline in a line taller than its natural one: 0.9 em of a
+/// 1.2 em line, font-independent. Measured at 110%, 120%, 150%, 200% and
+/// exactly 30 pt, Arial and Times New Roman (docs/MEASUREMENTS.md).
+// Note for converters: PowerPoint skips the first paragraph's spcBef at the
+// top of a text box (same measurement); pass `space_before: 0` for it.
+pub const POWERPOINT_TALL_LINE_BASELINE: f32 = 0.75;
 
 /// A piece of one span drawn at one place.
 #[derive(Clone, Debug, PartialEq)]
@@ -429,9 +471,10 @@ fn place_line(
         LineSpacing::Exact(h) => h,
         LineSpacing::AtLeast(h) => natural.height().max(h),
     };
-    // ponytail: extra leading goes above the text (the descent stays at the
-    // bottom); confirm against PowerPoint lnSpc and Excel exports.
-    let baseline = top + height - natural.descent;
+    let baseline = match style.tall_line_baseline {
+        Some(at) if height > natural.height() + FIT_EPSILON => top + height * at,
+        _ => top + height - natural.descent,
+    };
 
     let width = match atoms.split_last() {
         Some((last, rest)) => {
@@ -694,6 +737,90 @@ mod tests {
         assert_eq!(lines(LineSpacing::AtLeast(6.0)), (13.0, 21.0, 27.0));
     }
 
+    /// First baseline under the box top and the step between three lines in
+    /// PowerPoint, Arial 20 pt (pptx/probe-line-spacing).
+    #[test]
+    fn powerpoint_line_spacing_matches_measurements() {
+        let f = font();
+        let arial = 1854.0 / (1854.0 + 434.0);
+        let span = Span {
+            line_box: LineBox::office(20.0, arial),
+            ..Span::new(
+                "a
+b
+c", &f, 20.0,
+            )
+        };
+        let measure = |line_spacing| {
+            let style = ParagraphStyle {
+                line_spacing,
+                tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
+                ..Default::default()
+            };
+            let p = layout(std::slice::from_ref(&span), 500.0, true, &style);
+            (
+                p.lines[0].baseline,
+                p.lines[1].baseline - p.lines[0].baseline,
+            )
+        };
+        use LineSpacing::{Exact, Multiple};
+        let measured = [
+            (Multiple(0.8), 14.66, 19.2),
+            (Multiple(0.9), 17.06, 21.6),
+            (Multiple(1.0), 19.46, 24.0),
+            (Multiple(1.1), 19.82, 26.4),
+            (Multiple(1.2), 21.62, 28.8),
+            (Multiple(1.5), 27.02, 36.0),
+            (Multiple(2.0), 36.02, 48.0),
+            (Exact(30.0), 22.58, 30.0),
+            (Exact(18.0), 13.58, 18.0),
+        ];
+        for (rule, first, step) in measured {
+            let (b, s) = measure(rule);
+            assert!(
+                (b - first).abs() < 0.15,
+                "{rule:?}: first baseline {b}, measured {first}"
+            );
+            assert!(
+                (s - step).abs() < 0.01,
+                "{rule:?}: step {s}, measured {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn powerpoint_mixed_sizes() {
+        // "pequeno" at 20 pt, then 40 pt lines, then 20 pt: steps 43.47,
+        // 48.00 and 28.56 pt in PowerPoint.
+        let f = font();
+        let arial = 1854.0 / (1854.0 + 434.0);
+        let at = |text, size| Span {
+            line_box: LineBox::office(size, arial),
+            ..Span::new(text, &f, size)
+        };
+        let spans = [
+            at(
+                "a
+", 20.0,
+            ),
+            at(
+                "B
+B
+", 40.0,
+            ),
+            at("c", 20.0),
+        ];
+        let p = layout(&spans, 500.0, true, &ParagraphStyle::default());
+        let steps: Vec<f32> = p
+            .lines
+            .windows(2)
+            .map(|w| w[1].baseline - w[0].baseline)
+            .collect();
+        for (got, want) in steps.iter().zip([43.47, 48.0, 28.56]) {
+            assert!((got - want).abs() < 0.05, "{steps:?}");
+        }
+    }
+
     #[test]
     fn mixed_sizes_take_the_tallest_box() {
         let f = font();
@@ -724,6 +851,7 @@ mod tests {
         let f = font();
         let b = LineBox::from_font(&f, 2048.0);
         assert_eq!((b.ascent, b.descent), (1854.0, 501.0));
+        assert_eq!(office_split(&f), UNMEASURED_SPLIT);
     }
 
     #[test]
