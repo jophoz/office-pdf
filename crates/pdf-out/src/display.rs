@@ -306,6 +306,30 @@ pub struct Image {
     pub interpolate: bool,
 }
 
+impl Image {
+    /// A picture without soft mask (the capture links the mask by reference).
+    /// Fields can be added to the struct later, so other crates build it here.
+    pub fn new(
+        (width, height): (u32, u32),
+        color_space: ImageColorSpace,
+        bits_per_component: u8,
+        filter: ImageFilter,
+        data: Vec<u8>,
+        interpolate: bool,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            color_space,
+            bits_per_component,
+            filter,
+            data,
+            soft_mask: None,
+            interpolate,
+        }
+    }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImageColorSpace {

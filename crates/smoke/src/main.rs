@@ -1,6 +1,7 @@
 //! End-to-end check of the shared crates: resolves and embeds a font
 //! (office-fonts), measures a line of text, draws two preset shapes
-//! (drawingml) into a content stream (pdf-out) and writes a one-page PDF.
+//! (drawingml) into a content stream (pdf-out), embeds a picture twice (whole,
+//! and cropped in grayscale) and writes a one-page PDF.
 //!
 //!     cargo run -p smoke -- [out.pdf] [font name]
 //!
@@ -9,9 +10,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use drawingml::ShapeGeometry;
 use drawingml::color::{fill_rgb, stroke_rgb};
 use drawingml::shape_path::{draw_shape_path, shape_text_rect};
+use drawingml::{ImageEmbedder, Picture, ShapeGeometry, draw_image};
 use office_fonts::table::FontTable;
 use office_fonts::{FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
@@ -109,13 +110,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     draw_text(&mut content, &font, caption, 9.0, 72.0, PAGE_H - 300.0);
 
+    // A 1200x600 gradient shown at 240x120pt (360 ppi, so resampled to 192
+    // ppi), then its right half again in grayscale (`a:srcRect l="50000"`).
+    let picture = Picture::from_bytes(gradient_png(1200, 600)?).ok_or("bad picture")?;
+    let cropped = Picture {
+        src_rect: Some([0.5, 0.0, 0.0, 0.0]),
+        recolor: Some(([0; 3], [255; 3])),
+        ..picture.clone()
+    };
+    let mut images = ImageEmbedder::new(true);
+    let whole = images.embed(&mut pdf, &mut alloc, &picture, (240.0, 120.0));
+    draw_image(&mut content, &whole, [60.0, PAGE_H - 520.0, 240.0, 120.0]);
+    let half = images.embed(&mut pdf, &mut alloc, &cropped, (120.0, 120.0));
+    draw_image(&mut content, &half, [320.0, PAGE_H - 520.0, 120.0, 120.0]);
+
     pdf.catalog(catalog_id).pages(tree_id);
     pdf.pages(tree_id).kids([page_id]).count(1);
     let mut page = pdf.page(page_id);
     page.media_box(Rect::new(0.0, 0.0, PAGE_W, PAGE_H))
         .parent(tree_id)
         .contents(content_id);
-    page.resources().fonts().pair(Name(b"F1"), font.font_ref);
+    let mut resources = page.resources();
+    resources.fonts().pair(Name(b"F1"), font.font_ref);
+    let mut xobjects = resources.x_objects();
+    for (name, xobj) in images.xobjects() {
+        xobjects.pair(Name(name.as_bytes()), *xobj);
+    }
+    xobjects.finish();
+    resources.finish();
     page.finish();
     pdf.stream(content_id, &content.finish());
 
@@ -123,6 +145,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&out, &bytes)?;
     eprintln!("{out}: {} bytes", bytes.len());
     Ok(())
+}
+
+/// A diagonal colour gradient as PNG bytes.
+fn gradient_png(w: u32, h: u32) -> Result<Vec<u8>, image::ImageError> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        image::Rgb([
+            (255.0 * u) as u8,
+            (160.0 * v) as u8,
+            (255.0 * (1.0 - u)) as u8,
+        ])
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(png)
 }
 
 /// Fill and stroke a shape whose box `(x, top, w, h)` is measured from the

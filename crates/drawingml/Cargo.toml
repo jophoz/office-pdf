@@ -11,3 +11,6 @@ pdf-out.workspace = true
 pdf-writer.workspace = true
 log.workspace = true
 roxmltree.workspace = true
+image.workspace = true
+png.workspace = true
+miniz_oxide.workspace = true

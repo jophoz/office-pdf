@@ -17,6 +17,8 @@ subsetter = "0.2"
 memmap2 = "0.9.10"
 miniz_oxide = "0.8"
 log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "tiff"] }
+png = "0.18"
 
 opc = { path = "crates/opc" }
 office-fonts = { path = "crates/office-fonts" }

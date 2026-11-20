@@ -9,10 +9,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [x] **B1 `opc`**: pacote, content types, relacionamentos, limites de tamanho.
 - [x] **B3 `office-fonts`**: copiado e desacoplado de `model::Run`.
 - [x] **B4 `pdf-out`**: `canvas`, `display`, `objstm` copiados.
-- [x] **B2 (parte) `drawingml`**: geometria, `shape_path`, tema e cores copiados.
-- [ ] **B2 (resto)**: imagens. Decodificação, crop (`srcRect`), `a:lum` e
-  reamostragem a 192 ppi de `docx/media.rs` e `pdf/images.rs`; trocar
-  `model::EmbeddedImage` por um tipo próprio.
+- [x] **B2 `drawingml`**: geometria, `shape_path`, tema, cores e imagens
+  (`Picture`, `ImageEmbedder`) copiados.
 - [ ] **B4 (resto)**: um montador de documento simples (páginas, recursos de
   fonte e imagem por página, metadados), para os conversores não repetirem o
   que o `smoke` faz à mão.
@@ -46,6 +44,14 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas
+
+- Imagens: a reamostragem a 192 ppi e o JPEG de qualidade 75 vêm de medições
+  do Word. Meça nas exportações do Excel e do PowerPoint (B5) antes de fixar;
+  `ImageEmbedder::new(false)` mantém os pixels de origem.
+- Imagens ainda sem EMF/WMF/SVG (`docx/emf.rs`, `wmf.rs`, `svg.rs`,
+  `pdf/emf.rs`, `pdf/svg.rs`) nem efeitos (sombra, glow, borda suave,
+  reflexo): pós-MVP no REUSE_ANALYSIS. `Picture::from_bytes` devolve `None`
+  para esses formatos; `find_blip_embeds` já põe o PNG de fallback depois do SVG.
 
 - `tint`, `shade` e `satMod` em `drawingml/src/color.rs` ainda são os do
   docxide (por canal RGB). O Office aplica `tint`/`shade` em RGB linear;
