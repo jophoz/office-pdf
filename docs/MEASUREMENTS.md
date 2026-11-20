@@ -1,0 +1,145 @@
+# Medições contra o Office
+
+Valores lidos nos PDFs que o Excel e o PowerPoint exportam, para fixar as
+regras do conversor sem chute. Cada seção diz o caso de teste, o comando que
+reproduz a leitura e a conclusão. Ambiente: [ENVIRONMENT.md](../tests/fixtures/ENVIRONMENT.md)
+(Office ProPlus 2024 16.0.17932, opções de imagem padrão, pt-BR).
+
+Regenerar as referências: `tools\office-export\generate-all.ps1`. Ler:
+`cargo run -p pdf-probe -- images|ops <reference.pdf> [página]`.
+
+## Imagens
+
+Casos `xlsx/probe-images` e `pptx/probe-line-spacing` (a foto do slide 1).
+Fonte: JPEG 2400×1200 de qualidade 92 e o mesmo quadro em PNG, mais um PNG de
+cor chapada e um com alfa.
+
+| Imagem | Mostrada | No arquivo (mídia) | No PDF |
+|---|---|---|---|
+| Excel, JPEG | 1" | 220×110, JPEG q95 | 220×110 DCT q75, 210 ppi |
+| Excel, JPEG | 2" | 440×220, JPEG q95 | 440×220 DCT q75 |
+| Excel, JPEG | 4" | 880×440, JPEG q95 | 880×440 DCT q75 |
+| Excel, PNG fotográfico | 2" | 440×220 PNG | 440×220 **DCT** q75 |
+| Excel, PNG chapado | 2" | 440×220 PNG | 440×220 Flate, sem Interpolate |
+| Excel, PNG com alfa | 2" | 440×220 PNG | 440×220 Flate + SMask |
+| PowerPoint, JPEG | 2" | 2400×1200 (o original) | 399×199 DCT q75, ~200 ppi |
+
+Conclusões:
+- **O Excel reduz a imagem a 220 ppi ao salvar** (`cstate="print"`, opção
+  padrão "resolução padrão 220 ppi"), e a exportação **mantém os pixels
+  guardados**: não há segunda reamostragem. O ppi aparente de 210 vem da
+  imagem impressa 4,5% maior que o tamanho nominal (75,24 pt para 72 pt):
+  medir no X3/X4 junto com o tamanho das colunas.
+- **O PowerPoint guarda o original** e reduz para cerca de 200 ppi na
+  exportação.
+- **JPEG de qualidade 75** nos dois (estimada pela tabela de quantização), e a
+  imagem é sempre recodificada. Imagem fotográfica vira DCT mesmo vinda de PNG;
+  cor chapada fica em Flate; `Interpolate` só nos JPEG; alfa vira SMask. É a
+  mesma regra que o `ImageEmbedder` copiou do docxide.
+- **A regra de 192 ppi do Word não vale aqui.** Para o Excel, use
+  `ImageEmbedder::new(false)`, porque os pixels guardados já são os da
+  exportação. Para o PowerPoint o alvo parece ser cerca de 200 ppi; confirmar
+  com mais tamanhos antes de fixar a constante.
+
+## Cores do tema
+
+Caso `xlsx/probe-theme-colors`, tema Office 2023+ (accent1 `156082`, accent2
+`E97132`, accent3 `196B24`, accent4 `0F9ED5`, accent5 `A02B93`, accent6
+`4EA72E`).
+
+### DrawingML (formas)
+
+O que o Excel grava para `Fill.ForeColor` e o que o PDF mostra, em accent1:
+
+| Propriedade | XML gravado | PDF |
+|---|---|---|
+| Brightness −0,5 | `lumMod 50000` | `0B3041` |
+| Brightness −0,25 | `lumMod 75000` | `104862` |
+| Brightness 0,4 | `lumMod 60000 lumOff 40000` | `46B1E1` |
+| Brightness 0,6 | `lumMod 40000 lumOff 60000` | `83CBEB` |
+| Brightness 0,8 | `lumMod 20000 lumOff 80000` | `C1E5F5` |
+| TintAndShade −0,25 | `shade 75000` | `115472` |
+| TintAndShade 0,4 | `tint 60000` | `AAB6C1` |
+
+- `lumMod`/`lumOff` sobre a luminância HSL, arredondando: é a fórmula que o
+  `drawingml` já usa.
+- **`shade` e `tint` são aplicados em RGB linear**: converter de sRGB para
+  linear, `shade` multiplica e `tint` faz `c·t + (1 − t)`, e voltar. Por canal
+  em sRGB (o código copiado do docxide) daria `0F4861` para o shade 75%.
+
+### SpreadsheetML (células, `fgColor theme tint`)
+
+O Excel grava `TintAndShade` como `tint` (−0,499984740745262 …) e aplica uma
+fórmula HLS diferente da do DrawingML: com tint 0,4, a célula sai `44B3E1` e a
+forma sai `46B1E1`. A fórmula do ECMA-376 (18.8.19, HLS em ponto flutuante)
+erra de 1 a 3 unidades em 35 das 42 células; o HLS inteiro do Windows (0–240)
+erra mais. Diferenças de até 3/255 não aparecem nas métricas visuais. Fica para
+o X4, com esta tabela como teste (linhas = tint, colunas = accent1–6):
+
+| tint | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| −0,5 | 0B3040 | 7E350E | 0D3512 | 074F69 | 51154A | 275317 |
+| −0,25 | 104861 | BE5014 | 12501A | 0C769E | 782170 | 3C7D22 |
+| 0 | 156082 | E97132 | 196B24 | 0F9ED5 | A02B93 | 4EA72E |
+| 0,25 | 229ACE | EE9564 | 2BB73D | 38BEF1 | CE4AC1 | 73CE51 |
+| 0,4 | 44B3E1 | F1A983 | 47D359 | 61CBF3 | D86DCD | 8ED973 |
+| 0,6 | 83CCEB | F7C7AC | 83E28E | 94DCF8 | E49EDD | B5E6A2 |
+| 0,8 | C0E6F5 | FBE2D5 | C1F0C8 | CAEDFB | F2CEEF | DAF2D0 |
+
+## Quebra de texto no Excel
+
+Caso `xlsx/probe-wrap`, Arial, colunas de largura 12.
+
+- **Palavra maior que a coluna quebra por caractere**:
+  "Supercalifragi|listicexpialido|cious" (11 pt), e "palavra|s" a 20 pt.
+- **Espaço final pendurado**: o texto desenhado inclui o espaço ("Texto com "),
+  mas o alinhamento não o conta. Em C3 centralizado, "Texto com" começa
+  9,96 pt após a borda; o previsto sem o espaço é 9,83 e com ele 8,29.
+- **Justificado**: palavras espalhadas até as bordas, e a última linha à
+  esquerda.
+- **Quebra no fim conta uma linha**: "Termina em quebra⏎" tem a mesma altura
+  de linha (42,84 pt) que uma célula de três linhas.
+- **Sem quebra, o texto transborda**; centralizado, para os dois lados (D7
+  invade a coluna C).
+- **Recuo** de cerca de 1,5 pt entre a borda da célula e o texto.
+- **Tamanho da fonte arredondado para 1/600"**: 11 pt sai como 11,04 (92/600"),
+  8 pt como 8,04 e 20 pt como 20,04.
+- **Passo entre linhas não proporcional ao tamanho**: 10,20 pt a 8 pt,
+  13,68 pt a 11 pt e 24,00 pt a 20 pt (1,269, 1,239 e 1,198 em). Há
+  arredondamento para alguma grade de dispositivo; investigar no X3 junto com
+  a altura automática das linhas.
+
+## Entrelinha no PowerPoint
+
+Caso `pptx/probe-line-spacing`: caixas sem margens, ancoradas no topo, Arial e
+Times New Roman a 20 pt. A tabela mede a distância do topo da caixa até a
+primeira baseline e o passo entre linhas.
+
+| Regra | Arial: 1ª baseline | Times: 1ª baseline | Passo |
+|---|---|---|---|
+| 80% | 14,66 | — | 19,2 |
+| 90% | 17,06 | 16,94 | 21,6 |
+| 100% (sem `lnSpc`) | 19,46 | 19,34 | 24,0 |
+| 110% | 19,82 | 19,82 | 26,4 |
+| 120% | 21,62 | 21,62 | 28,8 |
+| 150% | 27,02 | — | 36,0 |
+| 200% | 36,02 | 36,02 | 48,0 |
+| exato 30 pt | 22,58 | — | 30,0 |
+| exato 18 pt | 13,58 | — | 18,0 |
+
+Modelo que reproduz todos os pontos dentro de 0,15 pt:
+- **Linha natural = 1,2 × tamanho**, dividida pela proporção
+  ascent/(ascent + descent) da fonte (hhea; Arial 1854/434 dá 0,810, Times
+  1825/443 dá 0,805). Não é a altura do arquivo da fonte (1,149 em na Arial).
+- **Passo** = m × linha natural (múltiplo) ou h (exato).
+- **Linha igual ou menor que a natural**: a diferença sai de cima, e a baseline
+  fica a (altura − descent natural) do topo da linha. É o que o `text-layout`
+  já faz.
+- **Linha maior que a natural**: a **baseline fica a 0,75 da altura** da
+  linha (0,9 em de uma linha de 1,2 em), qualquer que seja a fonte.
+- Tamanhos misturados a 100% ("pequeno GRANDE"): cada trecho contribui com a
+  sua caixa de 1,2 em, e a linha usa o maior ascent e o maior descent. Os
+  passos medidos (43,47, 48,00 e 28,56 pt) batem com o modelo.
+- `spcBef` 12 pt e `spcAft` 6 pt somam ao passo entre parágrafos (42 =
+  24 + 12 + 6), mas **o `spcBef` do primeiro parágrafo não entra no topo da
+  caixa**: a primeira baseline fica a 19,46 pt, como sem espaçamento.
