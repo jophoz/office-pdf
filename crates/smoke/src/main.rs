@@ -1,5 +1,5 @@
 //! End-to-end check of the shared crates: resolves and embeds a font
-//! (office-fonts), measures a line of text, draws two preset shapes
+//! (office-fonts), lays out and wraps text (text-layout), draws two preset shapes
 //! (drawingml) into a content stream (pdf-out), embeds a picture twice (whole,
 //! and cropped in grayscale) and writes a one-page PDF (pdf-out's
 //! DocumentWriter).
@@ -15,10 +15,10 @@ use drawingml::color::{fill_rgb, stroke_rgb};
 use drawingml::shape_path::{draw_shape_path, shape_text_rect};
 use drawingml::{ImageEmbedder, Picture, ShapeGeometry, draw_image};
 use office_fonts::table::FontTable;
-use office_fonts::{FontContext, FontEntry, FontIndex, FontSetup, register_font};
+use office_fonts::{FontContext, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
-use pdf_writer::{Name, Str};
+use text_layout::{Align, ParagraphStyle, Span, draw_paragraph, layout};
 
 const PAGE_W: f32 = 595.0; // A4
 const PAGE_H: f32 = 842.0;
@@ -29,8 +29,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let font_name = args.next().unwrap_or_else(|| "Calibri".into());
 
     let title = "Olá, office-pdf! Ação, coração, 123 €";
-    let caption = "Texto medido e embutido; formas predefinidas do DrawingML.";
-    let used: HashSet<char> = title.chars().chain(caption.chars()).collect();
+    let caption_lead = "Quebra de linha: ";
+    let caption = "texto medido com a fonte embutida, quebrado nas oportunidades do UAX #14 e justificado dentro do retângulo de texto de uma forma predefinida do DrawingML.";
+    let used: HashSet<char> = [title, caption_lead, caption]
+        .iter()
+        .flat_map(|t| t.chars())
+        .collect();
 
     let mut doc = DocumentWriter::new();
 
@@ -73,28 +77,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [0xDD, 0xEB, 0xF7],
         [0x2F, 0x55, 0x97],
     );
-    let size = 24.0;
-    let width = font.word_width(title, size, true);
     // The text rectangle is (from left, from bottom, w, h) inside the box.
     let (tl, tb, tw, th) = shape_text_rect(&box_shape, bw, bh).unwrap_or((0.0, 0.0, bw, bh));
-    let ascent = font.ascender_ratio.unwrap_or(0.9) * size;
-    let line_h = font.line_h_ratio.unwrap_or(1.2) * size;
-    let text_x = bx + tl + (tw - width) / 2.0;
-    let text_top = PAGE_H - by_top - bh + tb + th;
-    let baseline = text_top - (th - line_h) / 2.0 - ascent;
-    draw_text(&mut content, &font, title, size, text_x, baseline);
+    let centred = ParagraphStyle {
+        align: Align::Center,
+        ..Default::default()
+    };
+    let spans = [Span::new(title, &font, 24.0)];
+    let para = layout(&spans, tw, true, &centred);
+    // Centred vertically in the text rectangle.
+    let text_top = PAGE_H - by_top - bh + tb + th - (th - para.height) / 2.0;
+    draw_paragraph(&mut content, &para, &spans, bx + tl, text_top);
 
     // A callout whose tail points down-left with the default adjustments:
-    // shows the geometry comes out the right way up.
+    // shows the geometry comes out the right way up. Its text wraps,
+    // justified, in two sizes and colours.
     let callout = ShapeGeometry::preset("wedgeRoundRectCallout");
+    let (cx, cy_top, cw, ch) = (60.0, 260.0, 300.0, 80.0);
     draw_shape(
         &mut content,
         &callout,
-        (60.0, 260.0, 300.0, 80.0),
+        (cx, cy_top, cw, ch),
         [0xFF, 0xF2, 0xCC],
         [0xBF, 0x90, 0x00],
     );
-    draw_text(&mut content, &font, caption, 9.0, 72.0, PAGE_H - 300.0);
+    let (tl, tb, tw, th) = shape_text_rect(&callout, cw, ch).unwrap_or((0.0, 0.0, cw, ch));
+    let inset = 7.2; // a:bodyPr's default lIns/rIns, 0.1"
+    let spans = [
+        Span {
+            color: [0x7F, 0x60, 0x00],
+            ..Span::new(caption_lead, &font, 12.0)
+        },
+        Span::new(caption, &font, 9.0),
+    ];
+    let style = ParagraphStyle {
+        align: Align::Justify,
+        ..Default::default()
+    };
+    let para = layout(&spans, tw - 2.0 * inset, true, &style);
+    let text_top = PAGE_H - cy_top - ch + tb + th - 3.6;
+    draw_paragraph(&mut content, &para, &spans, cx + tl + inset, text_top);
 
     // A 1200x600 gradient shown at 240x120pt (360 ppi, so resampled to 192
     // ppi), then its right half again in grayscale (`a:srcRect l="50000"`).
@@ -159,20 +181,4 @@ fn draw_shape(
     draw_shape_path(content, x, PAGE_H - top - h, w, h, shape);
     content.fill_nonzero_and_stroke();
     content.restore_state();
-}
-
-fn draw_text(
-    content: &mut Content,
-    font: &FontEntry,
-    text: &str,
-    size: f32,
-    x: f32,
-    baseline: f32,
-) {
-    content.set_fill_gray(0.1);
-    content.begin_text();
-    content.set_font(Name(font.pdf_name.as_bytes()), size);
-    content.next_line(x, baseline);
-    content.show(Str(&font.encode(text)));
-    content.end_text();
 }

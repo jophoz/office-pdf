@@ -13,10 +13,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   (`Picture`, `ImageEmbedder`) copiados.
 - [x] **B4 (resto)**: `pdf_out::document::DocumentWriter` (páginas, recursos,
   ExtGStates de opacidade, catálogo, Info, XMP, `/Lang`, object streams).
-- [ ] **Layout de texto simples** sobre `office-fonts`: quebra greedy com
-  `unicode-linebreak`, alinhamento, espaçamento e recuo. Serve às células do
-  XLSX e às caixas do PPTX. Não copie `pdf/layout.rs` do docxide: as regras
-  são do Word.
+- [x] **Layout de texto simples**: crate `text-layout` (quebra greedy UAX #14,
+  quebra por caractere de palavra longa, alinhamento e justificação, recuos,
+  espaçamento de parágrafo e de linha, `wrap: false` para o transbordo do Excel).
 - [ ] **B5 harness visual**: copiar `tests/common/metrics.rs` (Jaccard e SSIM)
   do docxide e montar `tests/fixtures/<caso>/{input.xlsx,reference.pdf}` com
   referências exportadas pelo Excel ou PowerPoint.
@@ -43,6 +42,13 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas
+
+- `text-layout`, a conferir com exportações (B5): onde vai a entrelinha extra
+  de `Multiple`/`Exact`/`AtLeast` (hoje toda acima do texto); se o Excel e o
+  PowerPoint quebram palavra longa por caractere como aqui; a caixa de linha
+  (`LineBox::from_font` usa hhea/OS/2 sem o 1,3× CJK do Word). Ainda faltam
+  tab stops (tab = um espaço), distribuição (`dist`), quebra CJK sem espaços
+  com justificação, autofit/shrink e texto vertical.
 
 - `DocumentWriter` não monta a lista de exibição (`display::Document`) de uma
   sessão de gravação: o `display_list::Builder` do docxide ficou de fora. Só

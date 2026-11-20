@@ -13,3 +13,7 @@ subsetter.workspace = true
 memmap2.workspace = true
 miniz_oxide.workspace = true
 log.workspace = true
+
+[features]
+# FontEntry::stub() for other crates' tests.
+test-util = []

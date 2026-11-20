@@ -1,0 +1,742 @@
+//! Simple paragraph layout for XLSX cells and PPTX text boxes, over
+//! `office-fonts` measurements: greedy line breaking at UAX #14 opportunities,
+//! alignment (with justification), indents, paragraph spacing and line
+//! spacing.
+//!
+//! This is not Word's layout engine (docxide-pdf `pdf/layout.rs`): there are
+//! no tab stops, floats, grids or CJK compression. Where Excel and PowerPoint
+//! differ, the converters choose through [`ParagraphStyle`], [`LineBox`] and
+//! the `wrap` flag.
+//!
+//! Coordinates: [`layout`] measures down from the paragraph's top edge;
+//! [`draw_paragraph`] converts to PDF space (y up).
+
+use std::ops::Range;
+
+use office_fonts::FontEntry;
+use pdf_out::canvas::Content;
+use pdf_writer::{Name, Str};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
+
+/// Tolerance when checking whether a line fits, against float noise in
+/// summed widths.
+const FIT_EPSILON: f32 = 0.01;
+
+/// Arial's hhea box per em (ascender 1854, descender 434, lineGap 67 of
+/// 2048 units), for a font with no measured metrics: the standard-14
+/// Helvetica that stands in for it is metric-compatible with Arial.
+const UNMEASURED_ASCENT: f32 = 1854.0 / 2048.0;
+const UNMEASURED_LINE: f32 = (1854.0 + 434.0 + 67.0) / 2048.0;
+
+/// The vertical extent a run of text takes in a line, in points: `ascent`
+/// above the baseline and `descent` (including any line gap) below it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineBox {
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+impl LineBox {
+    /// The font file's own line box (hhea or OS/2, as `office-fonts`
+    /// measures it, without Word's East Asian leading) at `size` points.
+    pub fn from_font(font: &FontEntry, size: f32) -> Self {
+        let line = font
+            .plain_line_h_ratio
+            .or(font.line_h_ratio)
+            .unwrap_or(UNMEASURED_LINE);
+        let ascent = font
+            .plain_ascender_ratio
+            .or(font.ascender_ratio)
+            .unwrap_or(UNMEASURED_ASCENT);
+        Self {
+            ascent: ascent * size,
+            descent: (line - ascent) * size,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.ascent + self.descent
+    }
+}
+
+/// A run of text in one font, size and colour.
+#[derive(Clone)]
+pub struct Span<'a> {
+    pub text: &'a str,
+    pub font: &'a FontEntry,
+    /// Font size in points.
+    pub size: f32,
+    pub color: [u8; 3],
+    pub line_box: LineBox,
+    /// Apply the font's kerning pairs.
+    pub kern: bool,
+}
+
+impl<'a> Span<'a> {
+    /// Black, kerned, with the font's own line box.
+    pub fn new(text: &'a str, font: &'a FontEntry, size: f32) -> Self {
+        Self {
+            text,
+            font,
+            size,
+            color: [0, 0, 0],
+            line_box: LineBox::from_font(font, size),
+            kern: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// Stretch the spaces of every line but the last and those ending in a
+    /// hard break.
+    Justify,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineSpacing {
+    /// A multiple of the line's natural height (1.0 = single).
+    Multiple(f32),
+    /// Exactly this many points.
+    Exact(f32),
+    /// The natural height, but at least this many points.
+    AtLeast(f32),
+}
+
+impl Default for LineSpacing {
+    fn default() -> Self {
+        Self::Multiple(1.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ParagraphStyle {
+    pub align: Align,
+    pub indent_left: f32,
+    pub indent_right: f32,
+    /// Added to the first line's indent; negative for a hanging indent.
+    pub first_line: f32,
+    pub space_before: f32,
+    pub space_after: f32,
+    pub line_spacing: LineSpacing,
+}
+
+/// A piece of one span drawn at one place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fragment {
+    /// Index into the spans given to [`layout`].
+    pub span: usize,
+    /// Byte range of the span's text to draw (trailing whitespace and line
+    /// breaks left out).
+    pub range: Range<usize>,
+    /// From the paragraph's left edge.
+    pub x: f32,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub fragments: Vec<Fragment>,
+    /// Width of the text, trailing whitespace excluded.
+    pub width: f32,
+    /// Top of the line, down from the paragraph's top edge.
+    pub top: f32,
+    /// Baseline, down from the paragraph's top edge.
+    pub baseline: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Paragraph {
+    pub lines: Vec<Line>,
+    /// Including the space before and after.
+    pub height: f32,
+}
+
+impl Paragraph {
+    /// The horizontal extent of the drawn text, from the paragraph's left
+    /// edge: (left, right). Text can start left of zero (a centred or
+    /// right-aligned line wider than the box) or end past the width.
+    pub fn extent(&self) -> Option<(f32, f32)> {
+        self.lines
+            .iter()
+            .flat_map(|l| l.fragments.iter())
+            .filter(|f| !f.range.is_empty())
+            .map(|f| (f.x, f.x + f.width))
+            .reduce(|(l0, r0), (l1, r1)| (l0.min(l1), r0.max(r1)))
+    }
+}
+
+/// A piece of a segment within one span.
+#[derive(Clone, Debug)]
+struct Piece {
+    span: usize,
+    /// Byte range in the span's text, trailing whitespace included.
+    range: Range<usize>,
+    /// Bytes of `range` that are drawn (trailing whitespace excluded).
+    drawn_len: usize,
+    visible: f32,
+    trailing: f32,
+}
+
+/// What a line may end after: a UAX #14 segment, or a single character of
+/// one too wide for any line.
+#[derive(Clone, Debug)]
+struct Atom {
+    pieces: Vec<Piece>,
+    /// Width up to the trailing whitespace.
+    visible: f32,
+    /// The trailing whitespace's width.
+    trailing: f32,
+    /// Ends in a line break character.
+    hard_break: bool,
+}
+
+fn is_line_break(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+fn is_trailing_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\u{3000}') || is_line_break(ch)
+}
+
+/// Width of whitespace that may hang past the line end.
+// ponytail: a tab is one space wide; tab stops when a cell or text box needs them.
+fn space_width(span: &Span, text: &str) -> f32 {
+    text.chars()
+        .map(|ch| match ch {
+            '\t' => span.font.space_width(span.size),
+            ch if is_line_break(ch) => 0.0,
+            ch => span.font.char_width_1000(ch) * span.size / 1000.0,
+        })
+        .sum()
+}
+
+fn measure(span: &Span, text: &str) -> f32 {
+    span.font.word_width(text, span.size, span.kern)
+}
+
+/// A piece of `span` covering `range`, split into drawn text and trailing
+/// whitespace.
+fn piece(spans: &[Span], span: usize, range: Range<usize>) -> Piece {
+    let s = &spans[span];
+    let text = &s.text[range.clone()];
+    let drawn = text.trim_end_matches(is_trailing_space);
+    Piece {
+        span,
+        drawn_len: drawn.len(),
+        visible: measure(s, drawn),
+        trailing: space_width(s, &text[drawn.len()..]),
+        range,
+    }
+}
+
+fn atom(pieces: Vec<Piece>, hard_break: bool) -> Atom {
+    // Whitespace counts as trailing only after the last drawn text.
+    let last_drawn = pieces.iter().rposition(|p| p.drawn_len > 0);
+    let (mut visible, mut trailing) = (0.0, 0.0);
+    for (i, p) in pieces.iter().enumerate() {
+        if last_drawn.is_some_and(|l| i < l) {
+            visible += p.visible + p.trailing;
+        } else if Some(i) == last_drawn {
+            visible += p.visible;
+            trailing += p.trailing;
+        } else {
+            trailing += p.visible + p.trailing;
+        }
+    }
+    Atom {
+        pieces,
+        visible,
+        trailing,
+        hard_break,
+    }
+}
+
+/// The text split at its break opportunities.
+fn segments(spans: &[Span]) -> Vec<Atom> {
+    let text: String = spans.iter().map(|s| s.text).collect();
+    let mut starts = Vec::with_capacity(spans.len());
+    let mut at = 0;
+    for s in spans {
+        starts.push(at);
+        at += s.text.len();
+    }
+    let mut out = Vec::new();
+    let mut prev = 0;
+    for (end, opportunity) in linebreaks(&text) {
+        if end == prev {
+            continue;
+        }
+        let pieces = (0..spans.len())
+            .filter_map(|i| {
+                let (s0, s1) = (starts[i], starts[i] + spans[i].text.len());
+                let (a, b) = (prev.max(s0), end.min(s1));
+                (a < b).then(|| piece(spans, i, a - s0..b - s0))
+            })
+            .collect();
+        let hard_break =
+            opportunity == BreakOpportunity::Mandatory && text[prev..end].ends_with(is_line_break);
+        out.push(atom(pieces, hard_break));
+        prev = end;
+    }
+    out
+}
+
+/// One atom per character of `atom`, its trailing whitespace on the last.
+fn split_chars(spans: &[Span], atom_in: &Atom) -> Vec<Atom> {
+    let mut out: Vec<Atom> = Vec::new();
+    for p in &atom_in.pieces {
+        let text = &spans[p.span].text[p.range.clone()];
+        for (i, ch) in text[..p.drawn_len].char_indices() {
+            let start = p.range.start + i;
+            out.push(atom(
+                vec![piece(spans, p.span, start..start + ch.len_utf8())],
+                false,
+            ));
+        }
+        if p.drawn_len < text.len() {
+            let tail = p.range.start + p.drawn_len..p.range.end;
+            match out.last_mut() {
+                Some(last) => {
+                    let mut pieces = std::mem::take(&mut last.pieces);
+                    // The last character's piece takes the whitespace after it.
+                    match pieces.last_mut() {
+                        Some(lp) if lp.span == p.span && lp.range.end == tail.start => {
+                            *lp = piece(spans, p.span, lp.range.start..tail.end);
+                        }
+                        _ => pieces.push(piece(spans, p.span, tail)),
+                    }
+                    *last = atom(pieces, false);
+                }
+                None => out.push(atom(vec![piece(spans, p.span, tail)], false)),
+            }
+        }
+    }
+    if let Some(last) = out.last_mut() {
+        last.hard_break = atom_in.hard_break;
+    }
+    out
+}
+
+/// Lay `spans` out as one paragraph `width` points wide. With `wrap` false,
+/// lines end only at line break characters and may run past the width
+/// (Excel's overflowing cells); alignment still uses the width.
+pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle) -> Paragraph {
+    let mut lines: Vec<Vec<Atom>> = Vec::new();
+    let avail = |line: usize| {
+        let first = if line == 0 { style.first_line } else { 0.0 };
+        width - style.indent_left - style.indent_right - first
+    };
+    let mut current: Vec<Atom> = Vec::new();
+    // Width of the atoms in `current`, trailing whitespace included.
+    let mut used = 0.0;
+    let mut queue: std::collections::VecDeque<Atom> = segments(spans).into();
+    while let Some(a) = queue.pop_front() {
+        let room = avail(lines.len());
+        let fits = !wrap || used + a.visible <= room + FIT_EPSILON;
+        if !fits && !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+            used = 0.0;
+            queue.push_front(a);
+            continue;
+        }
+        if !fits && a.pieces.iter().map(|p| p.drawn_len).sum::<usize>() > 1 {
+            // Too wide for an empty line: break it between characters.
+            let chars = split_chars(spans, &a);
+            if chars.len() > 1 {
+                for c in chars.into_iter().rev() {
+                    queue.push_front(c);
+                }
+                continue;
+            }
+        }
+        used += a.visible + a.trailing;
+        let hard = a.hard_break;
+        current.push(a);
+        if hard {
+            lines.push(std::mem::take(&mut current));
+            used = 0.0;
+        }
+    }
+    // Text ending in a line break gets the empty line after it, as in Excel
+    // and PowerPoint; so does a paragraph of empty spans.
+    let ends_in_break = lines
+        .last()
+        .is_some_and(|l| l.last().is_some_and(|a| a.hard_break));
+    if !current.is_empty() || ends_in_break || (lines.is_empty() && !spans.is_empty()) {
+        lines.push(current);
+    }
+
+    let mut top = style.space_before;
+    let count = lines.len();
+    let mut out = Vec::with_capacity(count);
+    for (i, atoms) in lines.into_iter().enumerate() {
+        let line = place_line(spans, &atoms, i, count, top, avail(i), style);
+        top += line.height;
+        out.push(line);
+    }
+    Paragraph {
+        lines: out,
+        height: top + style.space_after,
+    }
+}
+
+/// The line box of a line: the tallest ascent and descent of the spans it
+/// holds, or of the span its empty text sits in.
+fn line_box(spans: &[Span], atoms: &[Atom], line: usize) -> LineBox {
+    let mut used = atoms.iter().flat_map(|a| a.pieces.iter().map(|p| p.span));
+    let boxes: Vec<LineBox> = match used.next() {
+        Some(first) => std::iter::once(first)
+            .chain(used)
+            .map(|i| spans[i].line_box)
+            .collect(),
+        // An empty line: after a break, the last span's; else the first's.
+        None if line > 0 => spans.last().map(|s| s.line_box).into_iter().collect(),
+        None => spans.first().map(|s| s.line_box).into_iter().collect(),
+    };
+    boxes.into_iter().fold(
+        LineBox {
+            ascent: 0.0,
+            descent: 0.0,
+        },
+        |acc, b| LineBox {
+            ascent: acc.ascent.max(b.ascent),
+            descent: acc.descent.max(b.descent),
+        },
+    )
+}
+
+fn place_line(
+    spans: &[Span],
+    atoms: &[Atom],
+    index: usize,
+    count: usize,
+    top: f32,
+    avail: f32,
+    style: &ParagraphStyle,
+) -> Line {
+    let natural = line_box(spans, atoms, index);
+    let height = match style.line_spacing {
+        LineSpacing::Multiple(m) => natural.height() * m,
+        LineSpacing::Exact(h) => h,
+        LineSpacing::AtLeast(h) => natural.height().max(h),
+    };
+    // ponytail: extra leading goes above the text (the descent stays at the
+    // bottom); confirm against PowerPoint lnSpc and Excel exports.
+    let baseline = top + height - natural.descent;
+
+    let width = match atoms.split_last() {
+        Some((last, rest)) => {
+            rest.iter().map(|a| a.visible + a.trailing).sum::<f32>() + last.visible
+        }
+        None => 0.0,
+    };
+    let extra = avail - width;
+    let last_line = index + 1 == count || atoms.last().is_some_and(|a| a.hard_break);
+    let gaps = atoms.split_last().map_or(0, |(_, rest)| {
+        rest.iter().filter(|a| a.trailing > 0.0).count()
+    });
+    let (shift, gap_extra) = match style.align {
+        Align::Left => (0.0, 0.0),
+        Align::Center => (extra / 2.0, 0.0),
+        Align::Right => (extra, 0.0),
+        Align::Justify if !last_line && gaps > 0 && extra > 0.0 => (0.0, extra / gaps as f32),
+        Align::Justify => (0.0, 0.0),
+    };
+    let indent = style.indent_left + if index == 0 { style.first_line } else { 0.0 };
+
+    let mut x = indent + shift;
+    let mut fragments = Vec::new();
+    for (i, a) in atoms.iter().enumerate() {
+        for p in &a.pieces {
+            fragments.push(Fragment {
+                span: p.span,
+                range: p.range.start..p.range.start + p.drawn_len,
+                x,
+                width: p.visible,
+            });
+            x += p.visible + p.trailing;
+        }
+        if i + 1 < atoms.len() && a.trailing > 0.0 {
+            x += gap_extra;
+        }
+    }
+    Line {
+        fragments,
+        width,
+        top,
+        baseline,
+        height,
+    }
+}
+
+/// Draw `paragraph` with its top-left corner at (`x`, `top`) in PDF space
+/// (y up). The fonts must be in the page's resources under their `pdf_name`.
+pub fn draw_paragraph(
+    content: &mut Content,
+    paragraph: &Paragraph,
+    spans: &[Span],
+    x: f32,
+    top: f32,
+) {
+    let mut color: Option<[u8; 3]> = None;
+    for line in &paragraph.lines {
+        let drawn: Vec<&Fragment> = line
+            .fragments
+            .iter()
+            .filter(|f| !f.range.is_empty())
+            .collect();
+        if drawn.is_empty() {
+            continue;
+        }
+        content.begin_text();
+        let mut font: Option<(&str, f32)> = None;
+        for f in drawn {
+            let span = &spans[f.span];
+            if color != Some(span.color) {
+                let [r, g, b] = span.color.map(|c| f32::from(c) / 255.0);
+                content.set_fill_rgb(r, g, b);
+                color = Some(span.color);
+            }
+            let wanted = (span.font.pdf_name.as_str(), span.size);
+            if font != Some(wanted) {
+                content.set_font(Name(wanted.0.as_bytes()), wanted.1);
+                font = Some(wanted);
+            }
+            content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + f.x, top - line.baseline]);
+            content.show(Str(&span.font.encode(&span.text[f.range.clone()])));
+        }
+        content.end_text();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every glyph is 500 units wide: at 10pt each character is 5pt.
+    fn font() -> FontEntry {
+        FontEntry::stub()
+    }
+
+    fn span<'a>(text: &'a str, font: &'a FontEntry) -> Span<'a> {
+        Span {
+            line_box: LineBox {
+                ascent: 8.0,
+                descent: 2.0,
+            },
+            ..Span::new(text, font, 10.0)
+        }
+    }
+
+    fn texts(p: &Paragraph, spans: &[Span]) -> Vec<String> {
+        p.lines
+            .iter()
+            .map(|l| {
+                l.fragments
+                    .iter()
+                    .map(|f| &spans[f.span].text[f.range.clone()])
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn greedy_wrap_hangs_trailing_spaces() {
+        let f = font();
+        let spans = [span("aaa bbb ccc", &f)];
+        // "aaa bbb" is 35pt: fits 35 exactly, its trailing space hangs.
+        let p = layout(&spans, 35.0, true, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["aaa|bbb", "ccc"]);
+        assert_eq!(p.lines[0].width, 35.0);
+        assert_eq!(p.lines[1].fragments[0].x, 0.0);
+        assert_eq!(p.height, 20.0);
+        assert_eq!((p.lines[1].top, p.lines[1].baseline), (10.0, 18.0));
+    }
+
+    #[test]
+    fn no_wrap_overflows_and_keeps_hard_breaks() {
+        let f = font();
+        let spans = [span("aaa bbb\nc", &f)];
+        let p = layout(&spans, 10.0, false, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["aaa|bbb", "c"]);
+        assert_eq!(p.lines[0].width, 35.0);
+    }
+
+    #[test]
+    fn trailing_break_adds_an_empty_line() {
+        let f = font();
+        let spans = [span("a\r\n", &f)];
+        let p = layout(&spans, 100.0, true, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["a", ""]);
+        assert_eq!(p.height, 20.0);
+        let empty = [span("", &f)];
+        let p = layout(&empty, 100.0, true, &ParagraphStyle::default());
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.height, 10.0);
+        assert_eq!(
+            layout(&[], 100.0, true, &ParagraphStyle::default())
+                .lines
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn long_word_breaks_between_characters() {
+        let f = font();
+        let spans = [span("abcdefg hi", &f)];
+        let p = layout(&spans, 15.0, true, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["a|b|c", "d|e|f", "g", "hi"]);
+        // Even narrower than one character: one per line, never none.
+        let p = layout(&spans[..1], 1.0, true, &ParagraphStyle::default());
+        assert_eq!(p.lines.len(), 9);
+    }
+
+    #[test]
+    fn spans_split_inside_a_word() {
+        let f = font();
+        let spans = [span("ab", &f), span("cd ef", &f)];
+        let p = layout(&spans, 22.0, true, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["ab|cd", "ef"]);
+        let line = &p.lines[0];
+        assert_eq!((line.fragments[1].span, line.fragments[1].x), (1, 10.0));
+    }
+
+    #[test]
+    fn alignment_and_indents() {
+        let f = font();
+        let spans = [span("aa bb", &f)];
+        let at = |align, indent| {
+            let style = ParagraphStyle {
+                align,
+                indent_left: indent,
+                ..Default::default()
+            };
+            layout(&spans, 100.0, true, &style).lines[0].fragments[0].x
+        };
+        assert_eq!(at(Align::Left, 0.0), 0.0);
+        assert_eq!(at(Align::Center, 0.0), 37.5);
+        assert_eq!(at(Align::Right, 0.0), 75.0);
+        assert_eq!(at(Align::Right, 10.0), 75.0);
+        assert_eq!(at(Align::Left, 10.0), 10.0);
+        // Centred text wider than its box spills out on both sides.
+        let p = layout(
+            &spans,
+            5.0,
+            false,
+            &ParagraphStyle {
+                align: Align::Center,
+                ..Default::default()
+            },
+        );
+        assert_eq!(p.extent(), Some((-10.0, 15.0)));
+    }
+
+    #[test]
+    fn justify_stretches_all_lines_but_the_last() {
+        let f = font();
+        let spans = [span("aa bb cc dd", &f)];
+        let style = ParagraphStyle {
+            align: Align::Justify,
+            ..Default::default()
+        };
+        let p = layout(&spans, 45.0, true, &style);
+        assert_eq!(texts(&p, &spans), ["aa|bb|cc", "dd"]);
+        let xs: Vec<f32> = p.lines[0].fragments.iter().map(|f| f.x).collect();
+        // 40pt of text in 45pt: the two gaps grow by 2.5pt.
+        assert_eq!(xs, [0.0, 17.5, 35.0]);
+        assert_eq!(p.lines[1].fragments[0].x, 0.0);
+    }
+
+    #[test]
+    fn hanging_first_line() {
+        let f = font();
+        let spans = [span("aa bb cc", &f)];
+        let style = ParagraphStyle {
+            indent_left: 10.0,
+            first_line: -10.0,
+            ..Default::default()
+        };
+        let p = layout(&spans, 35.0, true, &style);
+        assert_eq!(texts(&p, &spans), ["aa|bb", "cc"]);
+        assert_eq!(p.lines[0].fragments[0].x, 0.0);
+        assert_eq!(p.lines[1].fragments[0].x, 10.0);
+    }
+
+    #[test]
+    fn line_and_paragraph_spacing() {
+        let f = font();
+        let spans = [span("aa bb", &f)];
+        let lines = |line_spacing| {
+            let style = ParagraphStyle {
+                space_before: 3.0,
+                space_after: 4.0,
+                line_spacing,
+                ..Default::default()
+            };
+            let p = layout(&spans, 15.0, true, &style);
+            (p.lines[1].top, p.lines[1].baseline, p.height)
+        };
+        assert_eq!(lines(LineSpacing::Multiple(1.0)), (13.0, 21.0, 27.0));
+        // 1.5 lines: 15pt each, the extra 5pt above the text.
+        assert_eq!(lines(LineSpacing::Multiple(1.5)), (18.0, 31.0, 37.0));
+        assert_eq!(lines(LineSpacing::Exact(12.0)), (15.0, 25.0, 31.0));
+        assert_eq!(lines(LineSpacing::AtLeast(6.0)), (13.0, 21.0, 27.0));
+    }
+
+    #[test]
+    fn mixed_sizes_take_the_tallest_box() {
+        let f = font();
+        let big = Span {
+            line_box: LineBox {
+                ascent: 16.0,
+                descent: 4.0,
+            },
+            ..span("B", &f)
+        };
+        let spans = [span("a ", &f), big];
+        let p = layout(&spans, 100.0, true, &ParagraphStyle::default());
+        assert_eq!((p.lines[0].height, p.lines[0].baseline), (20.0, 16.0));
+    }
+
+    #[test]
+    fn tabs_and_line_breaks_are_not_drawn() {
+        let f = font();
+        let spans = [span("a\tb\nc", &f)];
+        let p = layout(&spans, 100.0, true, &ParagraphStyle::default());
+        assert_eq!(texts(&p, &spans), ["a|b", "c"]);
+        // The tab is a space wide.
+        assert_eq!(p.lines[0].fragments[1].x, 10.0);
+    }
+
+    #[test]
+    fn unmeasured_font_uses_arial_box() {
+        let f = font();
+        let b = LineBox::from_font(&f, 2048.0);
+        assert_eq!((b.ascent, b.descent), (1854.0, 501.0));
+    }
+
+    #[test]
+    fn draws_one_text_object_per_line() {
+        let f = font();
+        let spans = [span("aa bb", &f)];
+        let p = layout(&spans, 15.0, true, &ParagraphStyle::default());
+        let mut c = Content::new();
+        draw_paragraph(&mut c, &p, &spans, 100.0, 700.0);
+        let s = String::from_utf8_lossy(&c.finish()).into_owned();
+        assert_eq!(s.matches("BT").count(), 2, "{s}");
+        assert!(s.contains("1 0 0 1 100 692 Tm"), "{s}");
+        assert!(s.contains("1 0 0 1 100 682 Tm"), "{s}");
+        assert_eq!(s.matches("/F1 10 Tf").count(), 2, "{s}");
+    }
+}

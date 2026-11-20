@@ -18,8 +18,8 @@ cargo run -p smoke -- target/smoke.pdf [Fonte]
   [VENDORED.md](VENDORED.md) entra também na coluna "Modificações" dele. Ao
   copiar um arquivo novo, acrescente a linha com origem e commit.
 - **Não copie o motor de layout do Word** (`pdf/layout.rs`, `line_sizing.rs`,
-  `bands.rs` …). XLSX e PPTX têm regras próprias; escreva layouts menores
-  sobre `office-fonts`.
+  `bands.rs` …). XLSX e PPTX têm regras próprias; o layout de texto é o
+  crate `text-layout`, sobre `office-fonts`.
 - **Coordenadas**: as geometrias de `drawingml` saem no espaço do PDF (y para
   cima), com origem no canto inferior esquerdo da caixa.
   `shape_text_rect` devolve `(da esquerda, de baixo, w, h)`.

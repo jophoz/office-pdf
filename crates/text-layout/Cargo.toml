@@ -1,0 +1,16 @@
+[package]
+name = "text-layout"
+description = "Simple paragraph layout for XLSX cells and PPTX text boxes: greedy UAX #14 line breaking, alignment, indents and spacing over office-fonts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+office-fonts.workspace = true
+pdf-out.workspace = true
+pdf-writer.workspace = true
+unicode-linebreak.workspace = true
+
+[dev-dependencies]
+office-fonts = { workspace = true, features = ["test-util"] }

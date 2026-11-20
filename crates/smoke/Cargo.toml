@@ -12,3 +12,4 @@ pdf-out.workspace = true
 drawingml.workspace = true
 pdf-writer.workspace = true
 image.workspace = true
+text-layout.workspace = true

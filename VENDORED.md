@@ -15,6 +15,7 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 |---|---|---|
 | `crates/office-fonts/src/lib.rs` | `src/fonts/mod.rs` | `pub(crate)` → `pub`; `font_key`/`font_key_buf` recebem nome, bold e italic em vez de `model::Run`; campo `math_boxes` removido; doc do crate |
 | `crates/office-fonts/src/{cache,discovery,embed,encoding,resolve}.rs` | `src/fonts/*.rs` | `pub(crate)` → `pub`; caminhos `crate::model`/`crate::docx` trocados por `crate::table`/`crate::script`/`crate::arabic`; diretório do cache `docxide-pdf` → `office-pdf`; `FontSetup::new`/`from_env` (variáveis `OFFICE_PDF_*`) adicionados; teste `missing_fonts_resolve_as_word_does` pula quando o Aptos não está instalado |
+| `crates/office-fonts/src/lib.rs` (`FontEntry::stub`) | `src/fonts/mod.rs` | também com a feature `test-util`, para os testes de outros crates |
 | `crates/office-fonts/src/arabic.rs` | `src/docx/arabic.rs` | `pub(crate)` → `pub` |
 | `crates/office-fonts/src/table.rs` | `src/model/mod.rs` (`FontFamily`, `FontTableEntry`, `FontTable`) | só esses tipos |
 | `crates/office-fonts/src/script.rs` | `src/docx/mod.rs` (`is_east_asian_char`, `is_complex_script_char`) | só essas funções |
@@ -34,6 +35,6 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
+Código escrito aqui, sem origem no docxide: `crates/text-layout`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

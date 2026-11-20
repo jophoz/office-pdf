@@ -149,7 +149,7 @@ pub struct FontEntry {
     pub standard_font: Option<&'static str>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 impl FontEntry {
     /// A face with no metrics and every glyph 500 units wide, for unit tests.
     pub fn stub() -> Self {
