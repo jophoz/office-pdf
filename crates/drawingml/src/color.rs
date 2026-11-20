@@ -58,7 +58,7 @@ pub fn apply_color_transforms(base: [u8; 3], t: &ColorTransforms) -> [u8; 3] {
     let mut color = base;
     // tint and shade work in linear RGB: Excel's TintAndShade 0.4 and -0.25
     // on accent1 156082 export AAB6C1 and 115472 (docs/MEASUREMENTS.md);
-    // per sRGB channel they would be A1BFCD and 0F4861.
+    // per sRGB channel they would be 729FB4 and 0F4861.
     if let Some(tint) = t.tint {
         color = map_linear(color, |c| c * tint + (1.0 - tint));
     }
