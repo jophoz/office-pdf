@@ -64,10 +64,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   reflexo): pós-MVP no REUSE_ANALYSIS. `Picture::from_bytes` devolve `None`
   para esses formatos; `find_blip_embeds` já põe o PNG de fallback depois do SVG.
 
-- `tint`, `shade` e `satMod` em `drawingml/src/color.rs` ainda são os do
-  docxide (por canal RGB). O Office aplica `tint`/`shade` em RGB linear;
-  confira com cores exportadas pelo Excel antes de usar em células (`fgColor
-  @tint` do SpreadsheetML é outra fórmula, sobre HSL).
+- `satMod`, `hueOff` e `satOff` em `drawingml/src/color.rs` não foram medidos
+  (`tint`/`shade`/`lumMod`/`lumOff` conferem com o Excel: docs/MEASUREMENTS.md).
+  O tint das células (SpreadsheetML) tem fórmula própria, a acertar no X4.
 - `schemeClr val="phClr"` (nos estilos de preenchimento do tema) não resolve:
   quem desenha a forma precisa passar a cor do `fillRef`/`lnRef`.
 

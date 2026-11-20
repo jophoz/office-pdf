@@ -56,23 +56,26 @@ pub fn parse_color_transforms(color: roxmltree::Node) -> ColorTransforms {
 
 pub fn apply_color_transforms(base: [u8; 3], t: &ColorTransforms) -> [u8; 3] {
     let mut color = base;
+    // tint and shade work in linear RGB: Excel's TintAndShade 0.4 and -0.25
+    // on accent1 156082 export AAB6C1 and 115472 (docs/MEASUREMENTS.md);
+    // per sRGB channel they would be A1BFCD and 0F4861.
     if let Some(tint) = t.tint {
-        color = color.map(|c| (255.0 - tint * (255.0 - c as f32)).clamp(0.0, 255.0) as u8);
+        color = map_linear(color, |c| c * tint + (1.0 - tint));
     }
     if let Some(shade) = t.shade {
-        color = color.map(|c| (c as f32 * shade).clamp(0.0, 255.0) as u8);
+        color = map_linear(color, |c| c * shade);
     }
     if let Some(sat_mod) = t.sat_mod
         && (sat_mod - 1.0).abs() > 0.001
     {
         let (h, s, l) = rgb_to_hsl(color);
-        color = hsl_to_rgb(h, (s * sat_mod).clamp(0.0, 1.0), l);
+        color = hsl_to_rgb(h, (s * f64::from(sat_mod)).clamp(0.0, 1.0), l);
     }
     // lumMod/lumOff act on HSL luminance (ECMA-376 20.1.2.3.20/21): Office's
     // "Accent 1, Darker 25%" of 4472C4 is 2F5597, not the per-channel 335593.
     if t.lum_mod.is_some() || t.lum_off.is_some() {
-        let m = t.lum_mod.unwrap_or(1.0);
-        let o = t.lum_off.unwrap_or(0.0);
+        let m = f64::from(t.lum_mod.unwrap_or(1.0));
+        let o = f64::from(t.lum_off.unwrap_or(0.0));
         let (h, s, l) = rgb_to_hsl(color);
         color = hsl_to_rgb(h, s, (l * m + o).clamp(0.0, 1.0));
     }
@@ -81,19 +84,43 @@ pub fn apply_color_transforms(base: [u8; 3], t: &ColorTransforms) -> [u8; 3] {
         let (h, s, l) = rgb_to_hsl(color);
         // hueOff is in 60,000ths of a degree; convert to 0..1 range
         let h2 = if let Some(ho) = t.hue_off {
-            (h + ho / (360.0 * 60_000.0)).rem_euclid(1.0)
+            (h + f64::from(ho) / (360.0 * 60_000.0)).rem_euclid(1.0)
         } else {
             h
         };
         // satOff is in 1/1000ths of a percent; convert to 0..1 range
         let s2 = if let Some(so) = t.sat_off {
-            (s + so / 100_000.0).clamp(0.0, 1.0)
+            (s + f64::from(so) / 100_000.0).clamp(0.0, 1.0)
         } else {
             s
         };
         color = hsl_to_rgb(h2, s2, l);
     }
     color
+}
+
+fn srgb_to_linear(c: u8) -> f32 {
+    let s = f32::from(c) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Apply `f` to each channel in linear RGB.
+fn map_linear(color: [u8; 3], f: impl Fn(f32) -> f32) -> [u8; 3] {
+    color.map(|c| linear_to_srgb(f(srgb_to_linear(c))))
 }
 
 /// The colour-scheme slot a `schemeClr @val` names: the text/background
@@ -179,14 +206,16 @@ pub fn parse_line_stroke(ln: roxmltree::Node, theme: &Theme) -> Option<([u8; 3],
     Some((color, width))
 }
 
-fn rgb_to_hsl(c: [u8; 3]) -> (f32, f32, f32) {
-    let r = c[0] as f32 / 255.0;
-    let g = c[1] as f32 / 255.0;
-    let b = c[2] as f32 / 255.0;
+// HSL in f64: Office rounds exact halves up (lumMod 50% of 156082 has a red
+// of exactly 10.5 and exports 0B), which f32 noise turns into 10.4999.
+fn rgb_to_hsl(c: [u8; 3]) -> (f64, f64, f64) {
+    let r = f64::from(c[0]) / 255.0;
+    let g = f64::from(c[1]) / 255.0;
+    let b = f64::from(c[2]) / 255.0;
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
-    if (max - min).abs() < f32::EPSILON {
+    if (max - min).abs() < f64::EPSILON {
         return (0.0, 0.0, l);
     }
     let d = max - min;
@@ -195,9 +224,9 @@ fn rgb_to_hsl(c: [u8; 3]) -> (f32, f32, f32) {
     } else {
         d / (max + min)
     };
-    let h = if (max - r).abs() < f32::EPSILON {
+    let h = if (max - r).abs() < f64::EPSILON {
         ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
-    } else if (max - g).abs() < f32::EPSILON {
+    } else if (max - g).abs() < f64::EPSILON {
         ((b - r) / d + 2.0) / 6.0
     } else {
         ((r - g) / d + 4.0) / 6.0
@@ -205,9 +234,10 @@ fn rgb_to_hsl(c: [u8; 3]) -> (f32, f32, f32) {
     (h, s, l)
 }
 
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
-    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
-    if s.abs() < f32::EPSILON {
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> [u8; 3] {
+    // The tiny bias keeps an exact half that lost an ulp rounding up.
+    let byte = |v: f64| (v * 255.0 + 1e-9).round().clamp(0.0, 255.0) as u8;
+    if s.abs() < f64::EPSILON {
         let v = byte(l);
         return [v, v, v];
     }
@@ -217,7 +247,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
         l + s - l * s
     };
     let p = 2.0 * l - q;
-    let hue_to_rgb = |t: f32| -> f32 {
+    let hue_to_rgb = |t: f64| -> f64 {
         let t = ((t % 1.0) + 1.0) % 1.0;
         if t < 1.0 / 6.0 {
             p + (q - p) * 6.0 * t
@@ -282,17 +312,46 @@ mod tests {
     }
 
     #[test]
-    fn tint_and_shade() {
-        let t = ColorTransforms {
-            tint: Some(0.5),
+    fn tint_and_shade_in_linear_rgb() {
+        // Excel 16.0.17932, accent1 156082 (xlsx/probe-theme-colors).
+        let accent1 = [0x15, 0x60, 0x82];
+        let shade = ColorTransforms {
+            shade: Some(0.75),
             ..Default::default()
         };
-        assert_eq!(apply_color_transforms([0, 0, 0], &t), [127, 127, 127]);
-        let s = ColorTransforms {
-            shade: Some(0.5),
+        assert_eq!(apply_color_transforms(accent1, &shade), [0x11, 0x54, 0x72]);
+        let tint = ColorTransforms {
+            tint: Some(0.6),
             ..Default::default()
         };
-        assert_eq!(apply_color_transforms([200, 100, 0], &s), [100, 50, 0]);
+        assert_eq!(apply_color_transforms(accent1, &tint), [0xAA, 0xB6, 0xC1]);
+        // The ends: tint 0 is white, shade 0 black.
+        let white = ColorTransforms {
+            tint: Some(0.0),
+            ..Default::default()
+        };
+        assert_eq!(apply_color_transforms(accent1, &white), [255; 3]);
+    }
+
+    #[test]
+    fn brightness_of_the_2023_theme() {
+        // Excel's Brightness on accent1 156082 (xlsx/probe-theme-colors).
+        let accent1 = [0x15, 0x60, 0x82];
+        let lum = |m: f32, o: Option<f32>| {
+            apply_color_transforms(
+                accent1,
+                &ColorTransforms {
+                    lum_mod: Some(m),
+                    lum_off: o,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(lum(0.5, None), [0x0B, 0x30, 0x41]);
+        assert_eq!(lum(0.75, None), [0x10, 0x48, 0x62]);
+        assert_eq!(lum(0.6, Some(0.4)), [0x46, 0xB1, 0xE1]);
+        assert_eq!(lum(0.4, Some(0.6)), [0x83, 0xCB, 0xEB]);
+        assert_eq!(lum(0.2, Some(0.8)), [0xC1, 0xE5, 0xF5]);
     }
 
     #[test]
