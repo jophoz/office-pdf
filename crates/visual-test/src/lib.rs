@@ -1,0 +1,217 @@
+//! Visual comparison against PDFs exported by Excel and PowerPoint.
+//!
+//! Fixtures live in `tests/fixtures/<format>/<case>/` with `input.<format>`
+//! and the `reference.pdf` Office exported (`tools/office-export`). For each
+//! one with a converter, `tests/visual.rs` converts the input, rasterizes both
+//! PDFs with mutool and scores every page (Jaccard on ink pixels, SSIM).
+//! Output goes to `target/visual/<format>/<case>/`.
+
+pub mod metrics;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub use metrics::{compare_and_diff, mutool_available, ssim_score};
+
+/// Converts `input` to a PDF at `output`.
+pub type Converter = fn(input: &Path, output: &Path) -> Result<(), String>;
+
+/// The converter for a fixture format (`xlsx`, `pptx`). None until one exists:
+/// the X1 converter registers here.
+pub fn converter_for(format: &str) -> Option<Converter> {
+    let _ = format;
+    None
+}
+
+/// The workspace root (two levels above this crate).
+pub fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[derive(Clone, Debug)]
+pub struct Fixture {
+    /// `xlsx` or `pptx`: the directory under tests/fixtures and the input's
+    /// extension.
+    pub format: String,
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+impl Fixture {
+    pub fn input(&self) -> PathBuf {
+        self.dir.join(format!("input.{}", self.format))
+    }
+
+    pub fn reference(&self) -> PathBuf {
+        self.dir.join("reference.pdf")
+    }
+
+    /// `target/visual/<format>/<case>/`.
+    pub fn output_dir(&self) -> PathBuf {
+        workspace_root()
+            .join("target/visual")
+            .join(&self.format)
+            .join(&self.name)
+    }
+
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.format, self.name)
+    }
+}
+
+/// Every `tests/fixtures/<format>/<case>/` holding both its input and a
+/// reference, sorted by key.
+pub fn discover_fixtures() -> Vec<Fixture> {
+    let root = workspace_root().join("tests/fixtures");
+    let mut out = Vec::new();
+    for format in ["xlsx", "pptx"] {
+        let Ok(entries) = fs::read_dir(root.join(format)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let fixture = Fixture {
+                format: format.into(),
+                name,
+                dir,
+            };
+            if fixture.input().is_file() && fixture.reference().is_file() {
+                out.push(fixture);
+            }
+        }
+    }
+    out.sort_by_key(Fixture::key);
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageScore {
+    pub page: usize,
+    pub jaccard: f64,
+    pub ssim: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Comparison {
+    pub pages: Vec<PageScore>,
+    pub reference_pages: usize,
+    pub generated_pages: usize,
+}
+
+impl Comparison {
+    /// Mean over the compared pages; a missing or extra page scores 0.
+    pub fn mean(&self, f: impl Fn(&PageScore) -> f64) -> f64 {
+        let n = self.reference_pages.max(self.generated_pages);
+        if n == 0 {
+            return 1.0;
+        }
+        self.pages.iter().map(f).sum::<f64>() / n as f64
+    }
+}
+
+/// Rasterize both PDFs into `out` (`reference/`, `generated/`), score each
+/// page pair and write `diff/page_NNN.png`.
+pub fn compare_pdfs(reference: &Path, generated: &Path, out: &Path) -> Result<Comparison, String> {
+    let ref_dir = out.join("reference");
+    let gen_dir = out.join("generated");
+    let diff_dir = out.join("diff");
+    metrics::ensure_screenshots(reference, &ref_dir)?;
+    metrics::ensure_screenshots(generated, &gen_dir)?;
+    fs::create_dir_all(&diff_dir).map_err(|e| e.to_string())?;
+    let ref_pages = metrics::collect_page_pngs(&ref_dir).map_err(|e| e.to_string())?;
+    let gen_pages = metrics::collect_page_pngs(&gen_dir).map_err(|e| e.to_string())?;
+    let mut pages = Vec::new();
+    for (i, (r, g)) in ref_pages.iter().zip(&gen_pages).enumerate() {
+        let open = |p: &Path| image::open(p).map_err(|e| format!("{}: {e}", p.display()));
+        let (img_ref, img_gen) = (open(r)?, open(g)?);
+        let page = metrics::compare_and_diff(&img_ref, &img_gen)?;
+        page.diff_img
+            .save(diff_dir.join(format!("page_{:03}.png", i + 1)))
+            .map_err(|e| e.to_string())?;
+        pages.push(PageScore {
+            page: i + 1,
+            jaccard: page.jaccard,
+            ssim: metrics::ssim_score(&img_ref, &img_gen)?,
+        });
+    }
+    Ok(Comparison {
+        pages,
+        reference_pages: ref_pages.len(),
+        generated_pages: gen_pages.len(),
+    })
+}
+
+/// `scores.json` for one comparison, written next to its images.
+pub fn write_scores(out: &Path, cmp: &Comparison) -> Result<(), String> {
+    let pages: Vec<String> = cmp
+        .pages
+        .iter()
+        .map(|p| {
+            format!(
+                r#"{{"page": {}, "jaccard": {:.4}, "ssim": {:.4}}}"#,
+                p.page, p.jaccard, p.ssim
+            )
+        })
+        .collect();
+    let json = format!(
+        "{{\n  \"reference_pages\": {},\n  \"generated_pages\": {},\n  \"jaccard\": {:.4},\n  \"ssim\": {:.4},\n  \"pages\": [\n    {}\n  ]\n}}\n",
+        cmp.reference_pages,
+        cmp.generated_pages,
+        cmp.mean(|p| p.jaccard),
+        cmp.mean(|p| p.ssim),
+        pages.join(",\n    ")
+    );
+    fs::write(out.join("scores.json"), json).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{DynamicImage, Rgb, RgbImage};
+
+    /// White page with a black bar `shift` pixels down.
+    fn page(shift: u32) -> DynamicImage {
+        DynamicImage::ImageRgb8(RgbImage::from_fn(64, 64, |x, y| {
+            if (10..54).contains(&x) && (20 + shift..28 + shift).contains(&y) {
+                Rgb([0, 0, 0])
+            } else {
+                Rgb([255, 255, 255])
+            }
+        }))
+    }
+
+    #[test]
+    fn identical_pages_score_one() {
+        let r = compare_and_diff(&page(0), &page(0)).unwrap();
+        assert_eq!(r.jaccard, 1.0);
+        assert!((ssim_score(&page(0), &page(0)).unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn small_vertical_shift_hurts_jaccard_not_ssim() {
+        let r = compare_and_diff(&page(0), &page(3)).unwrap();
+        // 8-row bars overlapping by 5 rows: 5/11.
+        assert!((r.jaccard - 5.0 / 11.0).abs() < 1e-9, "{}", r.jaccard);
+        let s = ssim_score(&page(0), &page(3)).unwrap();
+        assert!(s > 0.99, "{s}");
+    }
+
+    #[test]
+    fn missing_pages_count_as_zero() {
+        let cmp = Comparison {
+            pages: vec![PageScore {
+                page: 1,
+                jaccard: 1.0,
+                ssim: 1.0,
+            }],
+            reference_pages: 2,
+            generated_pages: 1,
+        };
+        assert_eq!(cmp.mean(|p| p.jaccard), 0.5);
+    }
+}

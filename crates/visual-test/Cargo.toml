@@ -1,0 +1,10 @@
+[package]
+name = "visual-test"
+description = "Visual comparison of converted PDFs against Excel and PowerPoint exports (mutool, Jaccard, SSIM)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true

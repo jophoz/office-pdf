@@ -29,12 +29,13 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 | `crates/drawingml/src/xml.rs` | `src/docx/xml.rs` (`DML_NS`, `dml`, `f32_attr`, `emu_attr*`, `angle_attr`, `frac_attr`) e `parse_hex_color` de `src/docx/mod.rs` | `pub(super)` → `pub`; `dml` sem `find_child`; `f32_attr` rejeita `NaN`/infinito; `parse_hex_color` exige 6 dígitos hexadecimais (`from_str_radix` aceitava `+12345`) |
 | `crates/drawingml/src/picture.rs` | `src/docx/media.rs` (menos EMF/WMF/SVG e `MediaParts`/`read_image_from_zip`) e de `src/docx/images.rs` `apply_blip_props`, `parse_src_rect`, `parse_lum`, `parse_recolor` | `model::EmbeddedImage` → `Picture` (só os campos da imagem: sem moldura, efeitos, alt, rotação); `read_media_part` → `Picture::from_bytes`; `apply_blip_props` → `Picture::with_blip_props`; `image_dimensions` sem EMF/SVG; `tile_picture` ignora `sx`/`sy` ≤ 0 e imagem vazia; testes novos |
 | `crates/drawingml/src/image_embed.rs` | `src/pdf/images.rs` (`Embedder::embed`, `embed_image_xobject` e auxiliares) | sem efeitos (sombra, glow, borda suave, reflexo), sem EMF/SVG e sem `embed_all_images` e os mapas de nomes do Word: `ImageEmbedder::embed` devolve o nome, e o mesmo XObject (ou o mesmo crop) reaproveita o nome; `draw_image` novo; `embed_image_xobject` dividido em `embed_jpeg`/`embed_raster`; `unwrap`/`expect` trocados por `Option`; `Image::new` no lugar da expressão de struct; testes do Word trocados por testes sobre `Picture` |
+| `crates/visual-test/src/metrics.rs` | `tests/common/metrics.rs` | sem `rayon` (renderização sequencial); `mutool()` lê `OFFICE_PDF_MUTOOL`; `mutool_available()` novo; caminhos passados como `OsStr` em vez de `to_str().unwrap()` |
 | `docs/REUSE_ANALYSIS.md` | análise escrita para este projeto | — |
 
 `cargo fmt` foi aplicado depois da cópia, o que reformatou algumas linhas.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/text-layout`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
+Código escrito aqui, sem origem no docxide: `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

@@ -10,7 +10,18 @@ porquê, [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 ```bash
 cargo build | cargo test --workspace | cargo clippy --workspace --all-targets | cargo fmt
 cargo run -p smoke -- target/smoke.pdf [Fonte]
+cargo test -p visual-test -- --nocapture         # compara com as referências (precisa do mutool)
+cargo run -p pdf-probe -- images|ops <pdf> [pág] # imagens, cores e posições de texto de um PDF
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\office-export\generate-all.ps1 [-Case nome]
 ```
+
+Fixtures: `tests/fixtures/<xlsx|pptx>/<caso>/` com `generate.ps1`, `input.*` e
+`reference.pdf`. O `generate.ps1` cria o arquivo pelo próprio Excel ou
+PowerPoint (COM) e exporta a referência com o exportador do Office. Nunca edite
+`input.*` ou `reference.pdf` à mão: mude o script e regenere. Scripts `.ps1`
+ficam em UTF-8 **com BOM** (o PowerShell 5.1 lê os sem BOM como ANSI). O
+mutool vem do `winget install ArtifexSoftware.mutool`; fora do PATH, aponte
+`OFFICE_PDF_MUTOOL` para ele. Medições contra o Office: `docs/MEASUREMENTS.md`.
 
 ## Regras
 
@@ -28,4 +39,4 @@ cargo run -p smoke -- target/smoke.pdf [Fonte]
 - Regras de layout se derivam de PDFs exportados pelo Excel e pelo PowerPoint,
   nunca de constantes ajustadas para um caso.
 - Variáveis: `OFFICE_PDF_FONTS` (diretórios extras, `;` no Windows),
-  `OFFICE_PDF_NO_FONT_CACHE=1`.
+  `OFFICE_PDF_NO_FONT_CACHE=1`, `OFFICE_PDF_MUTOOL`.

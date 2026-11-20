@@ -1,0 +1,74 @@
+//! Visual comparison of every fixture against its Office reference, and a
+//! self-check of the pipeline. Without mutool the tests skip (with a note);
+//! fixtures without a converter for their format are listed and skipped.
+
+use visual_test::{compare_pdfs, converter_for, discover_fixtures, mutool_available, write_scores};
+
+fn mutool_or_skip(test: &str) -> bool {
+    if mutool_available() {
+        return true;
+    }
+    eprintln!("{test}: mutool not found (PATH or OFFICE_PDF_MUTOOL); skipped");
+    false
+}
+
+/// Each reference compared with itself scores 1.0: rasterization, page
+/// pairing and both metrics work on Office's PDFs.
+#[test]
+fn references_match_themselves() {
+    if !mutool_or_skip("references_match_themselves") {
+        return;
+    }
+    let fixtures = discover_fixtures();
+    if fixtures.is_empty() {
+        eprintln!("references_match_themselves: no fixtures under tests/fixtures; skipped");
+    }
+    for f in fixtures {
+        let out = f.output_dir().join("self");
+        let cmp = compare_pdfs(&f.reference(), &f.reference(), &out)
+            .unwrap_or_else(|e| panic!("{}: {e}", f.key()));
+        assert!(cmp.reference_pages > 0, "{}: no pages", f.key());
+        for p in &cmp.pages {
+            assert_eq!(p.jaccard, 1.0, "{} page {}", f.key(), p.page);
+            assert!((p.ssim - 1.0).abs() < 1e-9, "{} page {}", f.key(), p.page);
+        }
+    }
+}
+
+/// Converts each fixture that has a converter and writes its scores to
+/// `target/visual/<format>/<case>/scores.json`.
+#[test]
+fn fixtures_against_references() {
+    if !mutool_or_skip("fixtures_against_references") {
+        return;
+    }
+    let mut failures = Vec::new();
+    for f in discover_fixtures() {
+        let Some(convert) = converter_for(&f.format) else {
+            eprintln!("{}: no {} converter yet; skipped", f.key(), f.format);
+            continue;
+        };
+        let out = f.output_dir();
+        if let Err(e) = std::fs::create_dir_all(&out) {
+            failures.push(format!("{}: {e}", f.key()));
+            continue;
+        }
+        let generated = out.join("generated.pdf");
+        let result = convert(&f.input(), &generated)
+            .and_then(|()| compare_pdfs(&f.reference(), &generated, &out))
+            .and_then(|cmp| {
+                write_scores(&out, &cmp)?;
+                eprintln!(
+                    "{}: jaccard {:.4} ssim {:.4}",
+                    f.key(),
+                    cmp.mean(|p| p.jaccard),
+                    cmp.mean(|p| p.ssim)
+                );
+                Ok(())
+            });
+        if let Err(e) = result {
+            failures.push(format!("{}: {e}", f.key()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
