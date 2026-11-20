@@ -1,7 +1,8 @@
 //! End-to-end check of the shared crates: resolves and embeds a font
 //! (office-fonts), measures a line of text, draws two preset shapes
 //! (drawingml) into a content stream (pdf-out), embeds a picture twice (whole,
-//! and cropped in grayscale) and writes a one-page PDF.
+//! and cropped in grayscale) and writes a one-page PDF (pdf-out's
+//! DocumentWriter).
 //!
 //!     cargo run -p smoke -- [out.pdf] [font name]
 //!
@@ -16,7 +17,8 @@ use drawingml::{ImageEmbedder, Picture, ShapeGeometry, draw_image};
 use office_fonts::table::FontTable;
 use office_fonts::{FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
-use pdf_writer::{Finish, Name, Pdf, Rect, Ref, Str};
+use pdf_out::document::{DocumentWriter, Metadata, PageResources};
+use pdf_writer::{Name, Str};
 
 const PAGE_W: f32 = 595.0; // A4
 const PAGE_H: f32 = 842.0;
@@ -30,17 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let caption = "Texto medido e embutido; formas predefinidas do DrawingML.";
     let used: HashSet<char> = title.chars().chain(caption.chars()).collect();
 
-    let mut pdf = Pdf::new();
-    let mut next_id = 1;
-    let mut alloc = || {
-        let r = Ref::new(next_id);
-        next_id += 1;
-        r
-    };
-    let catalog_id = alloc();
-    let tree_id = alloc();
-    let page_id = alloc();
-    let content_id = alloc();
+    let mut doc = DocumentWriter::new();
 
     let font_index = FontIndex::for_setup(&FontSetup::from_env());
     let (embedded, table, files) = (HashMap::new(), FontTable::new(), RefCell::default());
@@ -53,15 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         font_index,
         font_files: &files,
     };
-    let font = register_font(
-        &mut pdf,
-        &font_name,
-        false,
-        false,
-        "F1".into(),
-        &mut alloc,
-        &ctx,
-    );
+    let font = doc.with_parts(|pdf, mut alloc| {
+        register_font(pdf, &font_name, false, false, "F1".into(), &mut alloc, &ctx)
+    });
     match &font.font_path {
         Some(path) => eprintln!(
             "{font_name} -> {}{}",
@@ -119,29 +105,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..picture.clone()
     };
     let mut images = ImageEmbedder::new(true);
-    let whole = images.embed(&mut pdf, &mut alloc, &picture, (240.0, 120.0));
+    let whole = doc.with_parts(|pdf, alloc| images.embed(pdf, alloc, &picture, (240.0, 120.0)));
     draw_image(&mut content, &whole, [60.0, PAGE_H - 520.0, 240.0, 120.0]);
-    let half = images.embed(&mut pdf, &mut alloc, &cropped, (120.0, 120.0));
+    let half = doc.with_parts(|pdf, alloc| images.embed(pdf, alloc, &cropped, (120.0, 120.0)));
     draw_image(&mut content, &half, [320.0, PAGE_H - 520.0, 120.0, 120.0]);
 
-    pdf.catalog(catalog_id).pages(tree_id);
-    pdf.pages(tree_id).kids([page_id]).count(1);
-    let mut page = pdf.page(page_id);
-    page.media_box(Rect::new(0.0, 0.0, PAGE_W, PAGE_H))
-        .parent(tree_id)
-        .contents(content_id);
-    let mut resources = page.resources();
-    resources.fonts().pair(Name(b"F1"), font.font_ref);
-    let mut xobjects = resources.x_objects();
-    for (name, xobj) in images.xobjects() {
-        xobjects.pair(Name(name.as_bytes()), *xobj);
-    }
-    xobjects.finish();
-    resources.finish();
-    page.finish();
-    pdf.stream(content_id, &content.finish());
-
-    let bytes = pdf_out::objstm::pack(pdf.finish());
+    let resources = PageResources {
+        fonts: vec![(font.pdf_name.clone(), font.font_ref)],
+        xobjects: images.xobjects().to_vec(),
+        ..Default::default()
+    };
+    doc.add_page([PAGE_W, PAGE_H], content, &resources);
+    let bytes = doc.finish(&Metadata {
+        title: Some("office-pdf smoke".into()),
+        lang: Some("pt-BR".into()),
+        ..Default::default()
+    });
     std::fs::write(&out, &bytes)?;
     eprintln!("{out}: {} bytes", bytes.len());
     Ok(())

@@ -11,9 +11,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [x] **B4 `pdf-out`**: `canvas`, `display`, `objstm` copiados.
 - [x] **B2 `drawingml`**: geometria, `shape_path`, tema, cores e imagens
   (`Picture`, `ImageEmbedder`) copiados.
-- [ ] **B4 (resto)**: um montador de documento simples (páginas, recursos de
-  fonte e imagem por página, metadados), para os conversores não repetirem o
-  que o `smoke` faz à mão.
+- [x] **B4 (resto)**: `pdf_out::document::DocumentWriter` (páginas, recursos,
+  ExtGStates de opacidade, catálogo, Info, XMP, `/Lang`, object streams).
 - [ ] **Layout de texto simples** sobre `office-fonts`: quebra greedy com
   `unicode-linebreak`, alinhamento, espaçamento e recuo. Serve às células do
   XLSX e às caixas do PPTX. Não copie `pdf/layout.rs` do docxide: as regras
@@ -44,6 +43,12 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas
+
+- `DocumentWriter` não monta a lista de exibição (`display::Document`) de uma
+  sessão de gravação: o `display_list::Builder` do docxide ficou de fora. Só
+  faz falta para o harness visual (B5) se ele comparar a IR em vez de imagens.
+- Datas do Info: o Excel e o PowerPoint gravam a data da exportação; os
+  conversores precisam passar `Metadata::created` (o crate não lê o relógio).
 
 - Imagens: a reamostragem a 192 ppi e o JPEG de qualidade 75 vêm de medições
   do Word. Meça nas exportações do Excel e do PowerPoint (B5) antes de fixar;

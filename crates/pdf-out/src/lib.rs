@@ -5,9 +5,11 @@
 //! - [`display`]: positioned paths, text and images per page, independent of
 //!   the source format; the common output IR of the converters.
 //! - [`objstm::pack`]: moves objects into compressed object streams.
+//! - [`document::DocumentWriter`]: pages, resources, catalog and metadata.
 //!
-//! Copied from docxide-pdf (Apache-2.0); see VENDORED.md at the repository root.
+//! `canvas`, `display` and `objstm` are copied from docxide-pdf (Apache-2.0); see VENDORED.md at the repository root.
 
 pub mod canvas;
 pub mod display;
+pub mod document;
 pub mod objstm;

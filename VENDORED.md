@@ -19,7 +19,7 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 | `crates/office-fonts/src/table.rs` | `src/model/mod.rs` (`FontFamily`, `FontTableEntry`, `FontTable`) | só esses tipos |
 | `crates/office-fonts/src/script.rs` | `src/docx/mod.rs` (`is_east_asian_char`, `is_complex_script_char`) | só essas funções |
 | `crates/office-fonts/src/testdata/` | `src/fonts/testdata/` | nenhuma |
-| `crates/pdf-out/src/{canvas,display,objstm}.rs` | `src/pdf/canvas.rs`, `src/display.rs`, `src/pdf/objstm.rs` | `pub(crate)`/`pub(super)` → `pub`; doc de `display.rs` sem referências à API do docxide; `Image::new` (o struct é `#[non_exhaustive]`, e outros crates precisam construí-lo) |
+| `crates/pdf-out/src/{canvas,display,objstm}.rs` | `src/pdf/canvas.rs`, `src/display.rs`, `src/pdf/objstm.rs` | `pub(crate)`/`pub(super)` → `pub`; doc de `display.rs` sem referências à API do docxide; `Image::new` (o struct é `#[non_exhaustive]`, e outros crates precisam construí-lo); `Content` guarda as opacidades de `set_fill_alpha` (`fill_alphas()`), limitadas a 100, para o `DocumentWriter` declarar os `GSa{pct}` |
 | `crates/drawingml/src/geometry/` | `src/geometry/` | `pub(crate)` → `pub` (`definitions.rs` e `text_warp_definitions.rs` são gerados por `tools/src/bin/generate_shapes.rs` no docxide) |
 | `crates/drawingml/src/shape_path.rs` | `src/pdf/shape_path.rs` | `pub(super)` → `pub`; imports de `pdf_out` |
 | `crates/drawingml/src/model.rs` | `src/model/drawing.rs` (`ShapeGeometry`, `CustomGeometry`, `CustomPathDef`) | só esses tipos + `ShapeGeometry::preset` |
@@ -34,6 +34,6 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/opc` (baseado nas ideias
+Código escrito aqui, sem origem no docxide: `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

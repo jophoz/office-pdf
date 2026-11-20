@@ -10,7 +10,7 @@
 //! Without a session the type is a plain `pdf_writer::Content`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pdf_writer::types::{ColorSpaceOperand, LineCapStyle, LineJoinStyle, TextRenderingMode};
 use pdf_writer::writers::MarkContent;
@@ -219,6 +219,8 @@ impl Primitive for TjArray<'_> {
 pub struct Content {
     inner: pdf_writer::Content,
     rec: Option<Box<Recorder>>,
+    /// The `GSa{pct}` ExtGStates `set_fill_alpha` named.
+    fill_alphas: BTreeSet<u8>,
 }
 
 impl Content {
@@ -226,11 +228,18 @@ impl Content {
         Content {
             inner: pdf_writer::Content::new(),
             rec: recording().then(|| Box::new(Recorder::new())),
+            fill_alphas: BTreeSet::new(),
         }
     }
 
     pub fn finish(self) -> Buf {
         self.inner.finish()
+    }
+
+    /// The fill opacities (percent) this stream used, whose `GSa{pct}`
+    /// ExtGStates its resources must name.
+    pub fn fill_alphas(&self) -> &BTreeSet<u8> {
+        &self.fill_alphas
     }
 
     /// What was drawn so far, groups left open closed; recording starts
@@ -321,6 +330,8 @@ impl Content {
     /// `gs` with the page's `GSa{pct}` ExtGState (see assembly): fill at
     /// `pct` percent opacity.
     pub fn set_fill_alpha(&mut self, pct: u8) -> &mut Self {
+        let pct = pct.min(100);
+        self.fill_alphas.insert(pct);
         self.inner
             .set_parameters(Name(format!("GSa{pct}").as_bytes()));
         self.record(|r| r.state.fill_alpha = f32::from(pct) / 100.0);
