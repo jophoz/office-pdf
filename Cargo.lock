@@ -89,6 +89,7 @@ dependencies = [
  "log",
  "pdf-out",
  "pdf-writer",
+ "roxmltree",
 ]
 
 [[package]]

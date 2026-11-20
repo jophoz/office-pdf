@@ -13,7 +13,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
 | `office-fonts` | Descoberta de fontes instaladas (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
 | `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams | copiado do docxide, 5 testes |
-| `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths | copiado do docxide, 51 testes |
+| `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths; tema (`a:theme`) e cores com transformações | copiado do docxide, 62 testes |
 | `smoke` | Gera um PDF de uma página com texto embutido e duas formas, para provar que a base funciona de ponta a ponta | binário |
 
 ## Comandos

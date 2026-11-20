@@ -1,6 +1,6 @@
 [package]
 name = "drawingml"
-description = "DrawingML shared by DOCX/XLSX/PPTX: preset and custom geometry (from docxide-pdf)"
+description = "DrawingML shared by DOCX/XLSX/PPTX: preset and custom geometry, theme and colours (from docxide-pdf)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,4 @@ publish.workspace = true
 pdf-out.workspace = true
 pdf-writer.workspace = true
 log.workspace = true
+roxmltree.workspace = true

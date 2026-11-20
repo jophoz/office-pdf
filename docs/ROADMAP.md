@@ -9,11 +9,7 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [x] **B1 `opc`**: pacote, content types, relacionamentos, limites de tamanho.
 - [x] **B3 `office-fonts`**: copiado e desacoplado de `model::Run`.
 - [x] **B4 `pdf-out`**: `canvas`, `display`, `objstm` copiados.
-- [x] **B2 (parte) `drawingml`**: geometria e `shape_path` copiados.
-- [ ] **B2 (resto)**: tema (`docx/theme.rs`) e transformações de cor
-  (`docx/color.rs`) do docxide. Antes, separar o que é WML (mapeamento de
-  `w:rFonts`/`w:hint`) do que é DrawingML (`a:theme`, `a:schemeClr`,
-  `lumMod`/`tint`/`shade`).
+- [x] **B2 (parte) `drawingml`**: geometria, `shape_path`, tema e cores copiados.
 - [ ] **B2 (resto)**: imagens. Decodificação, crop (`srcRect`), `a:lum` e
   reamostragem a 192 ppi de `docx/media.rs` e `pdf/images.rs`; trocar
   `model::EmbeddedImage` por um tipo próprio.
@@ -50,6 +46,13 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas
+
+- `tint`, `shade` e `satMod` em `drawingml/src/color.rs` ainda são os do
+  docxide (por canal RGB). O Office aplica `tint`/`shade` em RGB linear;
+  confira com cores exportadas pelo Excel antes de usar em células (`fgColor
+  @tint` do SpreadsheetML é outra fórmula, sobre HSL).
+- `schemeClr val="phClr"` (nos estilos de preenchimento do tema) não resolve:
+  quem desenha a forma precisa passar a cor do `fillRef`/`lnRef`.
 
 - Avisos do `cargo clippy` no código copiado (`chunks_exact` com tamanho
   constante, `Default` para `Content`, `from_str` ambíguo). Ficaram como no
