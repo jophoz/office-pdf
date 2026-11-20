@@ -1,0 +1,11 @@
+[package]
+name = "opc"
+description = "Open Packaging Conventions reader (ZIP parts, content types, relationships) with size limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zip.workspace = true
+roxmltree.workspace = true

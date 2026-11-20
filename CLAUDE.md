@@ -1,0 +1,31 @@
+# CLAUDE.md
+
+office-pdf: conversores XLSX e PPTX → PDF em Rust, sobre crates compartilhadas
+copiadas do docxide-pdf (DOCX fica com o docxide-pdf, usado como dependência).
+Leia [README.md](README.md), [docs/ROADMAP.md](docs/ROADMAP.md) e, para o
+porquê, [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
+
+## Comandos
+
+```bash
+cargo build | cargo test --workspace | cargo clippy --workspace --all-targets | cargo fmt
+cargo run -p smoke -- target/smoke.pdf [Fonte]
+```
+
+## Regras
+
+- **Código copiado do docxide-pdf**: toda mudança num arquivo listado em
+  [VENDORED.md](VENDORED.md) entra também na coluna "Modificações" dele. Ao
+  copiar um arquivo novo, acrescente a linha com origem e commit.
+- **Não copie o motor de layout do Word** (`pdf/layout.rs`, `line_sizing.rs`,
+  `bands.rs` …). XLSX e PPTX têm regras próprias; escreva layouts menores
+  sobre `office-fonts`.
+- **Coordenadas**: as geometrias de `drawingml` saem no espaço do PDF (y para
+  cima), com origem no canto inferior esquerdo da caixa.
+  `shape_text_rect` devolve `(da esquerda, de baixo, w, h)`.
+- **Entrada malformada nunca derruba o processo**: nada de `unwrap` sobre
+  dados do arquivo; partes lidas só pelo `opc` (que aplica limites de tamanho).
+- Regras de layout se derivam de PDFs exportados pelo Excel e pelo PowerPoint,
+  nunca de constantes ajustadas para um caso.
+- Variáveis: `OFFICE_PDF_FONTS` (diretórios extras, `;` no Windows),
+  `OFFICE_PDF_NO_FONT_CACHE=1`.

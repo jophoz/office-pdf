@@ -1,0 +1,35 @@
+# Código copiado do docxide-pdf
+
+Parte deste workspace foi copiada do [docxide-pdf](https://github.com/sverrejb/docxide-pdf)
+(Apache-2.0, © Sverre Johann Bjørke e contribuidores). O texto da licença está
+em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
+
+- **Origem:** `sverrejb/docxide-pdf`, commit `6e305e96` (versão 0.21.4), 2026-11-19.
+- **Para trazer correções do upstream:** no checkout do docxide-pdf, rode
+  `git diff 6e305e96..<novo> -- <arquivos de origem abaixo>`, aplique as
+  mudanças aqui e atualize o commit desta página.
+
+## Arquivos
+
+| Aqui | Origem (docxide-pdf) | Modificações |
+|---|---|---|
+| `crates/office-fonts/src/lib.rs` | `src/fonts/mod.rs` | `pub(crate)` → `pub`; `font_key`/`font_key_buf` recebem nome, bold e italic em vez de `model::Run`; campo `math_boxes` removido; doc do crate |
+| `crates/office-fonts/src/{cache,discovery,embed,encoding,resolve}.rs` | `src/fonts/*.rs` | `pub(crate)` → `pub`; caminhos `crate::model`/`crate::docx` trocados por `crate::table`/`crate::script`/`crate::arabic`; diretório do cache `docxide-pdf` → `office-pdf`; `FontSetup::new`/`from_env` (variáveis `OFFICE_PDF_*`) adicionados; teste `missing_fonts_resolve_as_word_does` pula quando o Aptos não está instalado |
+| `crates/office-fonts/src/arabic.rs` | `src/docx/arabic.rs` | `pub(crate)` → `pub` |
+| `crates/office-fonts/src/table.rs` | `src/model/mod.rs` (`FontFamily`, `FontTableEntry`, `FontTable`) | só esses tipos |
+| `crates/office-fonts/src/script.rs` | `src/docx/mod.rs` (`is_east_asian_char`, `is_complex_script_char`) | só essas funções |
+| `crates/office-fonts/src/testdata/` | `src/fonts/testdata/` | nenhuma |
+| `crates/pdf-out/src/{canvas,display,objstm}.rs` | `src/pdf/canvas.rs`, `src/display.rs`, `src/pdf/objstm.rs` | `pub(crate)`/`pub(super)` → `pub`; doc de `display.rs` sem referências à API do docxide |
+| `crates/drawingml/src/geometry/` | `src/geometry/` | `pub(crate)` → `pub` (`definitions.rs` e `text_warp_definitions.rs` são gerados por `tools/src/bin/generate_shapes.rs` no docxide) |
+| `crates/drawingml/src/shape_path.rs` | `src/pdf/shape_path.rs` | `pub(super)` → `pub`; imports de `pdf_out` |
+| `crates/drawingml/src/model.rs` | `src/model/drawing.rs` (`ShapeGeometry`, `CustomGeometry`, `CustomPathDef`) | só esses tipos + `ShapeGeometry::preset` |
+| `crates/drawingml/src/color.rs` | `src/pdf/color.rs` (`fill_rgb`, `stroke_rgb`) | só essas funções |
+| `docs/REUSE_ANALYSIS.md` | análise escrita para este projeto | — |
+
+`cargo fmt` foi aplicado depois da cópia, o que reformatou algumas linhas.
+Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
+docxide antes.
+
+Código escrito aqui, sem origem no docxide: `crates/opc` (baseado nas ideias
+de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
+`crates/smoke`.

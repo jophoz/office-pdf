@@ -1,0 +1,13 @@
+[package]
+name = "smoke"
+description = "End-to-end check that the shared crates produce a PDF: embedded-font text and a preset shape"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+office-fonts.workspace = true
+pdf-out.workspace = true
+drawingml.workspace = true
+pdf-writer.workspace = true

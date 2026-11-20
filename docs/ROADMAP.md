@@ -1,0 +1,59 @@
+# Roadmap
+
+As etapas e os tamanhos (P/M/G) vêm de [REUSE_ANALYSIS.md](REUSE_ANALYSIS.md),
+seção 5. Só aparece aqui o que está aberto; o que for concluído sai da lista
+(o histórico fica no git).
+
+## Base (B1–B5)
+
+- [x] **B1 `opc`**: pacote, content types, relacionamentos, limites de tamanho.
+- [x] **B3 `office-fonts`**: copiado e desacoplado de `model::Run`.
+- [x] **B4 `pdf-out`**: `canvas`, `display`, `objstm` copiados.
+- [x] **B2 (parte) `drawingml`**: geometria e `shape_path` copiados.
+- [ ] **B2 (resto)**: tema (`docx/theme.rs`) e transformações de cor
+  (`docx/color.rs`) do docxide. Antes, separar o que é WML (mapeamento de
+  `w:rFonts`/`w:hint`) do que é DrawingML (`a:theme`, `a:schemeClr`,
+  `lumMod`/`tint`/`shade`).
+- [ ] **B2 (resto)**: imagens. Decodificação, crop (`srcRect`), `a:lum` e
+  reamostragem a 192 ppi de `docx/media.rs` e `pdf/images.rs`; trocar
+  `model::EmbeddedImage` por um tipo próprio.
+- [ ] **B4 (resto)**: um montador de documento simples (páginas, recursos de
+  fonte e imagem por página, metadados), para os conversores não repetirem o
+  que o `smoke` faz à mão.
+- [ ] **Layout de texto simples** sobre `office-fonts`: quebra greedy com
+  `unicode-linebreak`, alinhamento, espaçamento e recuo. Serve às células do
+  XLSX e às caixas do PPTX. Não copie `pdf/layout.rs` do docxide: as regras
+  são do Word.
+- [ ] **B5 harness visual**: copiar `tests/common/metrics.rs` (Jaccard e SSIM)
+  do docxide e montar `tests/fixtures/<caso>/{input.xlsx,reference.pdf}` com
+  referências exportadas pelo Excel ou PowerPoint.
+- [ ] **Robustez**: `catch_unwind` + timeout na fronteira de cada conversor;
+  fuzz do `opc` e dos parsers.
+
+## XLSX MVP (X1–X6)
+
+- [ ] X1 Parse: workbook, sheets, sharedStrings, styles (fonts, fills,
+  borders, cellXfs, numFmts), cols, rows, merges, pageSetup, margins, defined names.
+- [ ] X2 Formatação de números (geral, decimais, milhar, %, datas, IDs
+  embutidos 0–49, uma localidade).
+- [ ] X3 Grade: largura pela *maximum digit width* da fonte Normal, alturas
+  automáticas, ocultos.
+- [ ] X4 Desenho: preenchimentos, bordas (com conflito), texto (alinhamento,
+  wrap, transbordo, `####`), mesclagens.
+- [ ] X5 Paginação: área de impressão, ordem de páginas, `fitTo`/`scale`,
+  quebras manuais, centralização, cabeçalho e rodapé básicos.
+- [ ] X6 Corpus e testes.
+
+## PPTX (só depois de medir o office2pdf no seu corpus)
+
+- [ ] Medir o office2pdf contra PDFs exportados pelo PowerPoint (B5).
+- [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
+
+## Pendências pequenas
+
+- Avisos do `cargo clippy` no código copiado (`chunks_exact` com tamanho
+  constante, `Default` para `Content`, `from_str` ambíguo). Ficaram como no
+  upstream para facilitar o diff.
+- As regras de substituição de fontes em `office-fonts/src/resolve.rs` são as
+  do Word. Confirme com exportações do Excel e do PowerPoint antes de confiar
+  nelas para esses formatos.

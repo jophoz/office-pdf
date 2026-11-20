@@ -1,0 +1,39 @@
+# office-pdf
+
+Conversores de XLSX e PPTX para PDF em Rust, sobre uma base compartilhada de
+pacote OPC, DrawingML, fontes e escrita de PDF. DOCX fica com o
+[docxide-pdf](https://github.com/sverrejb/docxide-pdf), usado como dependência.
+A base foi copiada dele: veja [VENDORED.md](VENDORED.md). O motivo e o plano
+estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
+
+## Crates
+
+| Crate | O que faz | Estado |
+|---|---|---|
+| `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
+| `office-fonts` | Descoberta de fontes instaladas (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
+| `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams | copiado do docxide, 5 testes |
+| `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths | copiado do docxide, 51 testes |
+| `smoke` | Gera um PDF de uma página com texto embutido e duas formas, para provar que a base funciona de ponta a ponta | binário |
+
+## Comandos
+
+```bash
+cargo build
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo run -p smoke -- target/smoke.pdf [Fonte]   # padrão: Calibri
+```
+
+Fontes: o sistema é pesquisado automaticamente (no Windows, `C:\Windows\Fonts`).
+Para acrescentar diretórios, use `OFFICE_PDF_FONTS` (separados por `;` no
+Windows e `:` nos outros sistemas). `OFFICE_PDF_NO_FONT_CACHE=1` desliga o
+cache do índice de fontes.
+
+## Próximos passos
+
+Veja [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Licença
+
+Apache-2.0, a mesma do docxide-pdf. Veja [LICENSE](LICENSE) e [VENDORED.md](VENDORED.md).

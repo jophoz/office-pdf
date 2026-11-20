@@ -1,0 +1,15 @@
+[package]
+name = "office-fonts"
+description = "Font discovery, Office-style substitution, metrics, subsetting and PDF embedding (from docxide-pdf)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pdf-writer.workspace = true
+ttf-parser.workspace = true
+subsetter.workspace = true
+memmap2.workspace = true
+miniz_oxide.workspace = true
+log.workspace = true
