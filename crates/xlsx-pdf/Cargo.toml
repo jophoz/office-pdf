@@ -1,0 +1,12 @@
+[package]
+name = "xlsx-pdf"
+description = "XLSX to PDF: grid metrics, cell drawing and pagination over the xlsx reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+xlsx.workspace = true
+office-fonts.workspace = true
+ttf-parser.workspace = true

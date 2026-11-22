@@ -29,7 +29,7 @@ Conclusões:
   padrão "resolução padrão 220 ppi"), e a exportação **mantém os pixels
   guardados**: não há segunda reamostragem. O ppi aparente de 210 vem da
   imagem impressa 4,5% maior que o tamanho nominal (75,24 pt para 72 pt):
-  medir no X3/X4 junto com o tamanho das colunas.
+  é a escala das colunas impressas ("Grade impressa").
 - **O PowerPoint guarda o original** e reduz para cerca de 200 ppi na
   exportação.
 - **JPEG de qualidade 75** nos dois (estimada pela tabela de quantização), e a
@@ -227,3 +227,53 @@ Conclusões (Excel pt-BR):
   literais.
 - No PDF de `parse-basics`, o `VERDADEIRO` que não coube na coluna saiu
   `#########`, como um número: o X4 trata texto de booleano como número.
+
+## Grade impressa
+
+Casos `xlsx/probe-grid` (Aptos Narrow 11, a fonte Normal padrão),
+`xlsx/probe-grid-arial` (Arial 10) e `xlsx/probe-print-scale` (uma grade de
+três colunas de largura 10 e uma linha de 30 pt sob 15 fontes Normais,
+exportadas para `variants/*.pdf`). As bordas finas saem como retângulos de
+0,96 pt (8 pixels a 600 dpi); as larguras e alturas impressas são as
+distâncias entre elas. Ler:
+
+    cargo run -p pdf-probe -- ops tests/fixtures/xlsx/probe-grid/reference.pdf 1
+
+e tomar os `rect` com `w=0.96` (divisas de coluna) e `h=0.96` (de linha).
+O `expected.tsv` de cada caso tem o que o Excel informa pelo COM, que é da
+tela: `Width` sai em pixels inteiros a 120 dpi (0,6 pt), a escala de 125 %
+da máquina das referências.
+
+Conclusões:
+- **O Excel imprime a 600 dpi e diagrama duas vezes.** Na tela, a coluna de
+  largura gravada `W` tem `trunc(((256·W + trunc(128/MDW))/256)·MDW)` px. Na
+  impressão, `round(px da tela · MDW₆₀₀ / MDW_tela)` pixels de impressora:
+  as 8 colunas de `probe-grid` e de `probe-grid-arial` e as 15 de
+  `probe-print-scale` conferem exatamente.
+- **MDW = round(avanço do dígito · ppem)**, ppem = round(tamanho · dpi / 72):
+  Aptos Narrow 11 dá 9 px na tela (18 ppem) e 47 na impressora (92 ppem);
+  Arial 10, 9 e 46. A largura impressa depende da fonte Normal mesmo com a
+  mesma largura gravada: 20 caracteres saem 117,27 pt na Aptos Narrow e
+  114,75 pt na Arial.
+- **Folga da coluna**: `2·⌈MDW/4⌉ + 1` px (5 em MDW 7, 7 em MDW 9); o Excel
+  grava `n + folga/MDW` em 256 avos (`n + 199/256` em MDW 9). A largura
+  padrão é `baseColWidth · MDW + folga`, arredondada para cima ao múltiplo de
+  8 px (80 px em MDW 9).
+- **Linhas**: todas, inclusive as de altura fixa, imprimem multiplicadas por
+  um fator da pasta: a linha padrão impressa sobre a `defaultRowHeight`
+  gravada (Aptos Narrow 11: 127 px / 14,4 pt, ×1,058; Arial 10: 103 px /
+  13,2 pt, ×0,936). Uma linha fixa de 30 pt sai 31,68 pt na Aptos Narrow e
+  28,08 pt na Arial.
+- **Linha padrão impressa** ≈ altura GDI da fonte (OS/2 win ascent e descent
+  arredondados no ppem, mais a entrelinha externa) + 8 px. Confere dentro de
+  1 px em 11 das 15 fontes; erra Aptos e Aptos Narrow por 1 px (2 px a
+  20 pt), Times New Roman por −3, Segoe UI por −6 e Courier New por +6
+  (métricas com hinting que o modelo não lê). Como todas as linhas escalam
+  por ela, as alturas ficam a até 1 % das do Excel nessas fontes.
+- **Autoajuste**: linha de uma fonte = altura GDI dela na tela + a folga da
+  fonte Normal (20 pt: 43 px = 25,8 pt, o que o Excel grava); texto
+  quebrado em n linhas, n vezes (3 linhas de 11 pt: 43,2 pt). Uma fonte
+  menor que a Normal não reduz a linha.
+- As margens não escalam: a coluna A começa na margem esquerda.
+- A imagem de `probe-images` impressa 4,5 % maior é a mesma escala das
+  colunas (47/45 em Aptos Narrow 11).

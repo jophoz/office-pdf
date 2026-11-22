@@ -1248,6 +1248,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xlsx-pdf"
+version = "0.1.0"
+dependencies = [
+ "office-fonts",
+ "ttf-parser",
+ "xlsx",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"

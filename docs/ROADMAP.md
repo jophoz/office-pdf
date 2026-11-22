@@ -29,8 +29,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `xlsx/parse-basics` e as outras fixtures do Excel.
 - [x] **X2 Formatação de números**: `xlsx::numfmt` (pt-BR), conferido com
   568 valores exibidos pelo Excel (`xlsx/probe-number-formats`).
-- [ ] X3 Grade: largura pela *maximum digit width* da fonte Normal, alturas
-  automáticas, ocultos.
+- [x] **X3 Grade**: `xlsx_pdf::grid` (larguras e alturas impressas,
+  autoajuste, ocultos), conferido com 17 fontes Normais. O autoajuste de
+  texto quebrado recebe o número de linhas do X4.
 - [ ] X4 Desenho: preenchimentos, bordas (com conflito), texto (alinhamento,
   wrap, transbordo, `####`), mesclagens.
 - [ ] X5 Paginação: área de impressão, ordem de páginas, `fitTo`/`scale`,
@@ -50,6 +51,12 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Pendências pequenas
 
+- `xlsx_pdf::grid`: a dpi da tela de quem gravou o arquivo não fica no
+  arquivo e muda a largura das colunas; `DEFAULT_SCREEN_DPI` é 120, a da
+  máquina das referências. Medir uma exportação a 96 dpi. A linha padrão
+  impressa erra até 6 px a 600 dpi em fontes com hinting (Courier New,
+  Segoe UI, Times New Roman): ler a VDMX ou o `hdmx`. O MDW da Calibri a
+  96 dpi é 7 px no Excel; o modelo sem hinting daria 8.
 - `xlsx::numfmt`: sem medição ainda os embutidos de moeda (5–8, 41–44 sem
   código), os do Leste Asiático (27–36, 50–81), a troca de idioma
   `[$-409]` (os nomes de mês ficam os do pt-BR), `[DBNum]`, calendários e

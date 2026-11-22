@@ -11,11 +11,12 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | Crate | O que faz | Estado |
 |---|---|---|
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
-| `office-fonts` | Descoberta de fontes instaladas (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
+| `office-fonts` | Descoberta de fontes instaladas e das fontes de nuvem do Office (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
 | `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams, `DocumentWriter` (páginas, recursos, metadados) | copiado do docxide + montador próprio, 8 testes |
 | `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths; tema (`a:theme`) e cores com transformações; imagens (JPEG/PNG/BMP/GIF/TIFF, crop, `a:lum`, duotone, reamostragem) | copiado do docxide, 80 testes |
 | `text-layout` | Layout de parágrafo para células e caixas de texto: quebra de linha UAX #14, alinhamento e justificação, recuos, espaçamento, kerning (medido e desenhado com os mesmos pares); `draw_paragraph` | novo, 17 testes |
 | `xlsx` | Leitura do SpreadsheetML: planilhas, shared strings e rich text, `styles.xml` (formatos de número, fontes, preenchimentos, bordas, `cellXfs`), colunas, linhas, células, mesclagens, configuração de página, margens, cabeçalho e rodapé, quebras, nomes definidos (área de impressão, títulos); `numfmt`: formatos de número como o Excel pt-BR os mostra | novo (X1, X2), 19 testes |
+| `xlsx-pdf` | Conversor XLSX → PDF: por enquanto a grade impressa (larguras pela largura de dígito da fonte Normal a 600 dpi, alturas escaladas pela linha padrão, autoajuste, ocultos) | novo (X3), 5 testes |
 | `visual-test` | Compara PDFs gerados com as referências exportadas pelo Office (mutool, Jaccard e SSIM por página) | novo, 3 testes + autoteste |
 | `pdf-probe` | Inspeciona PDFs exportados pelo Office: imagens (filtro, ppi, qualidade do JPEG), cores e posições de texto | ferramenta |
 | `smoke` | Gera um PDF de uma página com texto embutido e quebrado, duas formas e uma imagem (inteira e recortada), para provar que a base funciona de ponta a ponta | binário |
