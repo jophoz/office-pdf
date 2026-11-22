@@ -20,6 +20,8 @@
 //! The screen dpi is the authoring machine's, which the file does not
 //! record: [`DEFAULT_SCREEN_DPI`] is the one the references were made on.
 
+use std::sync::Arc;
+
 use office_fonts::{EmbeddedFonts, FontIndex};
 use xlsx::sheet::{SheetData, SheetFormat};
 
@@ -38,7 +40,7 @@ const PRINT_ROW_PADDING: u32 = 8;
 const SCREEN_ROW_PADDING: u32 = 2;
 
 /// What the grid needs of a font, per em.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FontMetrics {
     /// Points.
     pub size: f32,
@@ -50,6 +52,9 @@ pub struct FontMetrics {
     /// GDI's external leading: the hhea line gap less what the win box
     /// already adds over the hhea box.
     pub ext_leading: f32,
+    /// The VDMX table's (ppem, yMax, yMin) for square pixels: where a font
+    /// has one, GDI takes its ascent and descent from it.
+    pub vdmx: Option<Arc<Vec<(u16, i16, i16)>>>,
 }
 
 impl FontMetrics {
@@ -81,7 +86,20 @@ impl FontMetrics {
             ascent: win_ascent / units,
             descent: win_descent / units,
             ext_leading: ext / units,
+            vdmx: face
+                .raw_face()
+                .table(ttf_parser::Tag::from_bytes(b"VDMX"))
+                .and_then(parse_vdmx)
+                .map(Arc::new),
         })
+    }
+
+    /// The same font at another size.
+    pub fn with_size(&self, size: f32) -> Self {
+        Self {
+            size,
+            ..self.clone()
+        }
     }
 
     /// Arial's metrics, for a font without a file (the standard-14
@@ -93,6 +111,7 @@ impl FontMetrics {
             ascent: 1854.0 / 2048.0,
             descent: 434.0 / 2048.0,
             ext_leading: 67.0 / 2048.0,
+            vdmx: None,
         }
     }
 
@@ -113,13 +132,48 @@ impl FontMetrics {
         ((self.digit * self.ppem(dpi)).round() as u32).max(1)
     }
 
-    /// GDI's text height in pixels at `dpi`: ascent and descent rounded
-    /// at the ppem, plus external leading.
-    pub fn text_height(&self, dpi: f32) -> u32 {
+    /// GDI's ascent and descent in pixels at `dpi`: the VDMX entry for
+    /// the ppem, else the win metrics rounded at the ppem.
+    pub fn ascent_descent(&self, dpi: f32) -> (u32, u32) {
         let ppem = self.ppem(dpi);
+        if let Some(&(_, y_max, y_min)) = self
+            .vdmx
+            .as_ref()
+            .and_then(|v| v.iter().find(|(p, ..)| f32::from(*p) == ppem))
+        {
+            return (y_max.max(0) as u32, (-y_min).max(0) as u32);
+        }
         let px = |em: f32| (em * ppem).round() as u32;
-        px(self.ascent) + px(self.descent) + px(self.ext_leading)
+        (px(self.ascent), px(self.descent))
     }
+
+    /// GDI's text height in pixels at `dpi`: ascent, descent and external
+    /// leading.
+    pub fn text_height(&self, dpi: f32) -> u32 {
+        let (a, d) = self.ascent_descent(dpi);
+        a + d + (self.ext_leading * self.ppem(dpi)).round() as u32
+    }
+}
+
+/// The VDMX group for a 1:1 aspect ratio (or the catch-all one): its
+/// (ppem, yMax, yMin) records. `None` when the table is malformed.
+fn parse_vdmx(t: &[u8]) -> Option<Vec<(u16, i16, i16)>> {
+    let u16_at = |o: usize| Some(u16::from_be_bytes([*t.get(o)?, *t.get(o + 1)?]));
+    let ratios = usize::from(u16_at(4)?);
+    let group = (0..ratios).find_map(|i| {
+        let r = 6 + 4 * i;
+        let (x, y0, y1) = (*t.get(r + 1)?, *t.get(r + 2)?, *t.get(r + 3)?);
+        let square = x == 0 || (y0 <= x && x <= y1);
+        square.then(|| u16_at(6 + 4 * ratios + 2 * i)).flatten()
+    })?;
+    let off = usize::from(group);
+    let recs = usize::from(u16_at(off)?);
+    (0..recs)
+        .map(|i| {
+            let o = off + 4 + 6 * i;
+            Some((u16_at(o)?, u16_at(o + 2)? as i16, u16_at(o + 4)? as i16))
+        })
+        .collect()
 }
 
 /// Column widths and row heights of one sheet as printed.

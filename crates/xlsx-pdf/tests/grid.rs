@@ -44,14 +44,10 @@ const PRINT_SCALE: &[(&str, f32, f32, f32, f32)] = &[
 ];
 
 /// Fonts whose printed row the model misses by more than a pixel, and by
-/// how much (printer pixels, model − Excel): their hinted heights (VDMX)
-/// differ from the rounded outline metrics.
-const ROW_MISSES: &[(&str, f32, f32)] = &[
-    ("Times New Roman", 12.0, -3.0),
-    ("Courier New", 10.0, 6.0),
-    ("Segoe UI", 9.0, -6.0),
-    ("Aptos Narrow", 20.0, -2.0),
-];
+/// how much (printer pixels, model − Excel). With the VDMX heights, Arial,
+/// Times New Roman, Courier New and Verdana are exact; Aptos Narrow (no
+/// VDMX) is a pixel short at 8–14 pt and two at 20 pt.
+const ROW_MISSES: &[(&str, f32, f32)] = &[("Segoe UI", 9.0, -6.0), ("Aptos Narrow", 20.0, -2.0)];
 
 /// The screen default row (pt) and column (pt) Excel reported per font.
 fn screen_sizes() -> Vec<(String, f32, f32, f32)> {
@@ -84,7 +80,7 @@ fn normal_fonts_scale_the_printed_grid() {
             default_row_height: Some(default_row),
             ..SheetFormat::default()
         };
-        let grid = Grid::new(font, &format, SCREEN_DPI);
+        let grid = Grid::new(font.clone(), &format, SCREEN_DPI);
 
         // Excel stores 10 characters as 10 + padding / MDW, in 256ths.
         let mdw = font.max_digit_width(SCREEN_DPI);
@@ -225,8 +221,8 @@ fn autofit_matches_excels_stored_heights() {
         default_row_height: Some(14.4),
         ..SheetFormat::default()
     };
-    let grid = Grid::new(normal, &format, SCREEN_DPI);
-    let at = |size: f32, lines| grid.content_height(&FontMetrics { size, ..normal }, lines);
+    let grid = Grid::new(normal.clone(), &format, SCREEN_DPI);
+    let at = |size: f32, lines| grid.content_height(&normal.with_size(size), lines);
     assert!((at(20.0, 1) - 25.8).abs() < 0.01, "{}", at(20.0, 1));
     assert!((at(36.0, 1) - 47.4).abs() <= 0.61, "{}", at(36.0, 1));
     assert!((at(11.0, 3) - 43.2).abs() < 0.01, "{}", at(11.0, 3));
