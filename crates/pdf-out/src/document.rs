@@ -34,7 +34,7 @@ pub struct Metadata {
     pub modified: Option<Date>,
 }
 
-/// The resources a page's content names, besides the fill alphas the
+/// The resources a page's content names, besides the opacities the
 /// [`Content`] tracks itself.
 #[derive(Clone, Debug, Default)]
 pub struct PageResources {
@@ -50,8 +50,24 @@ pub struct DocumentWriter {
     catalog: Ref,
     page_tree: Ref,
     pages: Vec<Ref>,
-    /// One `GSa{pct}` ExtGState per opacity, shared by every page.
-    fill_alphas: BTreeMap<u8, Ref>,
+    /// One `GSa{pct}` (fill) or `GSs{pct}` (stroke) ExtGState per opacity,
+    /// shared by every page.
+    alphas: BTreeMap<(Alpha, u8), Ref>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Alpha {
+    Fill,
+    Stroke,
+}
+
+impl Alpha {
+    fn name(self, pct: u8) -> String {
+        match self {
+            Alpha::Fill => format!("GSa{pct}"),
+            Alpha::Stroke => format!("GSs{pct}"),
+        }
+    }
 }
 
 impl Default for DocumentWriter {
@@ -70,7 +86,7 @@ impl DocumentWriter {
             catalog: Ref::new(1),
             page_tree: Ref::new(2),
             pages: Vec::new(),
-            fill_alphas: BTreeMap::new(),
+            alphas: BTreeMap::new(),
         }
     }
 
@@ -108,10 +124,18 @@ impl DocumentWriter {
     ) {
         let page_ref = self.alloc();
         let content_ref = self.alloc();
-        let alphas: Vec<(u8, Ref)> = content
-            .fill_alphas()
-            .iter()
-            .map(|&pct| (pct, self.fill_alpha_state(pct)))
+        let used: Vec<(Alpha, u8)> = (content.fill_alphas().iter())
+            .map(|&pct| (Alpha::Fill, pct))
+            .chain(
+                content
+                    .stroke_alphas()
+                    .iter()
+                    .map(|&pct| (Alpha::Stroke, pct)),
+            )
+            .collect();
+        let alphas: Vec<(String, Ref)> = used
+            .into_iter()
+            .map(|(kind, pct)| (kind.name(pct), self.alpha_state(kind, pct)))
             .collect();
 
         let mut page = self.pdf.page(page_ref);
@@ -128,8 +152,8 @@ impl DocumentWriter {
         }
         if !alphas.is_empty() {
             let mut states = res.ext_g_states();
-            for (pct, gs) in alphas {
-                states.pair(Name(format!("GSa{pct}").as_bytes()), gs);
+            for (name, gs) in alphas {
+                states.pair(Name(name.as_bytes()), gs);
             }
         }
         res.finish();
@@ -143,15 +167,18 @@ impl DocumentWriter {
         self.pages.push(page_ref);
     }
 
-    fn fill_alpha_state(&mut self, pct: u8) -> Ref {
-        if let Some(&r) = self.fill_alphas.get(&pct) {
+    fn alpha_state(&mut self, kind: Alpha, pct: u8) -> Ref {
+        if let Some(&r) = self.alphas.get(&(kind, pct)) {
             return r;
         }
         let r = self.alloc();
-        self.pdf
-            .ext_graphics(r)
-            .non_stroking_alpha(f32::from(pct.min(100)) / 100.0);
-        self.fill_alphas.insert(pct, r);
+        let alpha = f32::from(pct.min(100)) / 100.0;
+        let mut gs = self.pdf.ext_graphics(r);
+        match kind {
+            Alpha::Fill => gs.non_stroking_alpha(alpha),
+            Alpha::Stroke => gs.stroking_alpha(alpha),
+        };
+        self.alphas.insert((kind, pct), r);
         r
     }
 
@@ -166,14 +193,8 @@ impl DocumentWriter {
         let metadata_ref = self.alloc();
         self.pdf.metadata(metadata_ref, xmp_packet(meta).as_bytes());
 
-        let has_info = meta.title.is_some()
-            || meta.author.is_some()
-            || meta.subject.is_some()
-            || meta.keywords.is_some()
-            || meta.creator.is_some()
-            || meta.created.is_some()
-            || meta.modified.is_some();
-        let info_ref = has_info.then(|| self.alloc());
+        // Always written: it carries the Producer.
+        let info_ref = self.alloc();
 
         let mut catalog = self.pdf.catalog(self.catalog);
         catalog.pages(self.page_tree).metadata(metadata_ref);
@@ -185,13 +206,7 @@ impl DocumentWriter {
         }
         catalog.finish();
 
-        let mut info = match info_ref {
-            Some(r) => self.pdf.document_info(r),
-            None => {
-                let r = self.alloc();
-                self.pdf.document_info(r)
-            }
-        };
+        let mut info = self.pdf.document_info(info_ref);
         if let Some(t) = &meta.title {
             info.title(TextStr(t));
         }
@@ -320,7 +335,7 @@ mod tests {
             },
         );
         let mut second = Content::new();
-        second.set_fill_alpha(50);
+        second.set_fill_alpha(50).set_stroke_alpha(50);
         doc.add_page([842.0, f32::NAN], second, &PageResources::default());
         assert_eq!(doc.page_count(), 2);
         let pdf = unpacked(&doc.finish(&Metadata {
@@ -339,6 +354,9 @@ mod tests {
         // Named in both pages' resources (the other 3 are `gs` operators).
         assert_eq!(count(&pdf, b"/GSa50") - count(&pdf, b"/GSa50 gs"), 2);
         assert_eq!(count(&pdf, b"/GSa25") - count(&pdf, b"/GSa25 gs"), 1);
+        // A stroke opacity is its own ExtGState, apart from the fill's.
+        assert_eq!(count(&pdf, b"/CA 0.5"), 1);
+        assert_eq!(count(&pdf, b"/GSs50") - count(&pdf, b"/GSs50 gs"), 1);
         assert_eq!(count(&pdf, b"/Lang (pt-BR)"), 1);
         assert_eq!(count(&pdf, b"/Producer (office-pdf)"), 1);
         assert_eq!(count(&pdf, b"/Creator (Microsoft Excel)"), 1);

@@ -221,6 +221,8 @@ pub struct Content {
     rec: Option<Box<Recorder>>,
     /// The `GSa{pct}` ExtGStates `set_fill_alpha` named.
     fill_alphas: BTreeSet<u8>,
+    /// The `GSs{pct}` ExtGStates `set_stroke_alpha` named.
+    stroke_alphas: BTreeSet<u8>,
 }
 
 impl Content {
@@ -229,6 +231,7 @@ impl Content {
             inner: pdf_writer::Content::new(),
             rec: recording().then(|| Box::new(Recorder::new())),
             fill_alphas: BTreeSet::new(),
+            stroke_alphas: BTreeSet::new(),
         }
     }
 
@@ -240,6 +243,12 @@ impl Content {
     /// ExtGStates its resources must name.
     pub fn fill_alphas(&self) -> &BTreeSet<u8> {
         &self.fill_alphas
+    }
+
+    /// The stroke opacities (percent) this stream used, whose `GSs{pct}`
+    /// ExtGStates its resources must name.
+    pub fn stroke_alphas(&self) -> &BTreeSet<u8> {
+        &self.stroke_alphas
     }
 
     /// What was drawn so far, groups left open closed; recording starts
@@ -335,6 +344,17 @@ impl Content {
         self.inner
             .set_parameters(Name(format!("GSa{pct}").as_bytes()));
         self.record(|r| r.state.fill_alpha = f32::from(pct) / 100.0);
+        self
+    }
+
+    /// `gs` with the page's `GSs{pct}` ExtGState (see assembly): stroke at
+    /// `pct` percent opacity (`/CA`).
+    pub fn set_stroke_alpha(&mut self, pct: u8) -> &mut Self {
+        let pct = pct.min(100);
+        self.stroke_alphas.insert(pct);
+        self.inner
+            .set_parameters(Name(format!("GSs{pct}").as_bytes()));
+        self.record(|r| r.state.stroke_alpha = f32::from(pct) / 100.0);
         self
     }
 
@@ -600,6 +620,7 @@ struct State {
     fill: FillColor,
     fill_alpha: f32,
     stroke: Color,
+    stroke_alpha: f32,
     line: StrokeStyle,
     font: Option<(String, f32)>,
     char_spacing: f32,
@@ -613,6 +634,7 @@ impl Default for State {
             fill: FillColor::Color(Color::Gray(0.0)),
             fill_alpha: 1.0,
             stroke: Color::Gray(0.0),
+            stroke_alpha: 1.0,
             line: StrokeStyle {
                 width: 1.0,
                 cap: LineCap::Butt,
@@ -643,7 +665,7 @@ impl State {
     fn stroke_paint(&self) -> RecPaint {
         RecPaint::Solid(Paint {
             color: self.stroke,
-            alpha: 1.0,
+            alpha: self.stroke_alpha,
         })
     }
 }
