@@ -39,4 +39,6 @@ mutool vem do `winget install ArtifexSoftware.mutool`; fora do PATH, aponte
 - Regras de layout se derivam de PDFs exportados pelo Excel e pelo PowerPoint,
   nunca de constantes ajustadas para um caso.
 - Variáveis: `OFFICE_PDF_FONTS` (diretórios extras, `;` no Windows),
-  `OFFICE_PDF_NO_FONT_CACHE=1`, `OFFICE_PDF_MUTOOL`.
+  `OFFICE_PDF_NO_FONT_CACHE=1`, `OFFICE_PDF_MUTOOL`, `OFFICE_PDF_REQUIRE_MUTOOL=1`
+  (sem o mutool, os testes visuais falham em vez de pular; use no CI e antes
+  de aceitar baselines).

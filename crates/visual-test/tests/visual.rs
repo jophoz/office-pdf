@@ -1,6 +1,7 @@
 //! Visual comparison of every fixture against its Office reference, and a
-//! self-check of the pipeline. Without mutool the tests skip (with a note);
-//! fixtures without a converter for their format are listed and skipped.
+//! self-check of the pipeline. Without mutool the tests skip (with a note),
+//! or fail when `OFFICE_PDF_REQUIRE_MUTOOL=1`; fixtures without a converter
+//! for their format are listed and skipped.
 
 use visual_test::{compare_pdfs, converter_for, discover_fixtures, mutool_available, write_scores};
 
@@ -8,6 +9,11 @@ fn mutool_or_skip(test: &str) -> bool {
     if mutool_available() {
         return true;
     }
+    let required = std::env::var_os("OFFICE_PDF_REQUIRE_MUTOOL").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "{test}: mutool not found (PATH or OFFICE_PDF_MUTOOL) and OFFICE_PDF_REQUIRE_MUTOOL=1"
+    );
     eprintln!("{test}: mutool not found (PATH or OFFICE_PDF_MUTOOL); skipped");
     false
 }

@@ -37,7 +37,7 @@ Conclusões:
   cor chapada fica em Flate; `Interpolate` só nos JPEG; alfa vira SMask. É a
   mesma regra que o `ImageEmbedder` copiou do docxide.
 - **A regra de 192 ppi do Word não vale aqui.** Para o Excel, use
-  `ImageEmbedder::new(false)`, porque os pixels guardados já são os da
+  `ImageEmbedder::new(None)`, porque os pixels guardados já são os da
   exportação. Para o PowerPoint o alvo parece ser cerca de 200 ppi; confirmar
   com mais tamanhos antes de fixar a constante.
 
