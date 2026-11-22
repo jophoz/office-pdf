@@ -143,3 +143,38 @@ Modelo que reproduz todos os pontos dentro de 0,15 pt:
 - `spcBef` 12 pt e `spcAft` 6 pt somam ao passo entre parágrafos (42 =
   24 + 12 + 6), mas **o `spcBef` do primeiro parágrafo não entra no topo da
   caixa**: a primeira baseline fica a 19,46 pt, como sem espaçamento.
+
+## Kerning
+
+Casos `xlsx/probe-kerning` e `pptx/probe-kerning`: "AVATAR Tomorrow, WAVE"
+(pares AV, VA, AT, To, w, e WA) em Calibri e Arial. A leitura é a folga entre o
+fim do avanço de um caractere e a origem do seguinte, nas posições do
+`mutool draw -F stext`, o que independe de como o Office codifica o texto
+(`Tj` por trecho, `TJ` ou `Tm` por glyph). Os pares de referência são os que o
+`office-fonts` extrai (`kern` e GPOS); a 24 pt, em Calibri: AV −1,04, VA −1,13,
+AT e TA −1,88, To −2,13 pt.
+
+| Caso | `a:rPr` | Folgas nos pares |
+|---|---|---|
+| Excel, Calibri e Arial, 11, 24 e 40 pt | — | até ±0,16 pt a 24 e 40 pt; a 11 pt até +0,49 (WA, na Arial), sem relação com os pares |
+| PowerPoint, caixa nova, 24 pt | `sz=2400` (herda `kern=1200`) | AV −1,06, VA −1,13, AT −1,90, To −2,23 |
+| PowerPoint, `kern=0`, 24 pt | `kern="0"` | nenhuma |
+| PowerPoint, 10 pt | `sz=1000` (herda `kern=1200`) | nenhuma |
+| PowerPoint, `kern=2400`, 24 pt | `kern="2400"` | as dos pares |
+| PowerPoint, `kern=3000`, 24 pt | `kern="3000"` | nenhuma |
+| PowerPoint, `kern=3000`, 40 pt | `kern="3000"` | as dos pares (AV −1,68) |
+| PowerPoint, Arial, caixa nova, 24 pt | `sz=2400` | AV −1,85, To −2,66 |
+
+Conclusões:
+- **O Excel não aplica kerning nas células.** Nem os pares mais fortes (AV,
+  To a 40 pt) apertam. As folgas parecem arredondamento das posições; a de
+  +0,49 pt em WA a 11 pt vai no sentido contrário ao do kerning. Medir junto
+  com a largura das colunas (X3/X4).
+- **O PowerPoint aplica os pares da própria fonte quando `sz ≥ kern`**, com
+  `kern` herdado (o `defaultTextStyle` da apresentação e o mestre gravam
+  `kern="1200"`, ou seja, 12 pt). `kern="0"` desliga. Os valores batem com os
+  pares do arquivo da fonte dentro de ~0,1 pt (grade de posições do
+  PowerPoint), exceto " T" na Arial (−0,19 contra −0,43 pt). No código:
+  `text_layout::powerpoint_kerns`; o `Span::new` vem sem kerning.
+- `Font2.Kerning = 12` pelo COM não grava `kern` quando o valor herdado já é
+  1200.

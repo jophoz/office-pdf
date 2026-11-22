@@ -45,10 +45,6 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Achados da revisão de 2026-11-19
 
-- [ ] **Padrão de kerning:** `Span::new` liga o kerning (o `text-layout` já
-  mede e desenha com os mesmos pares, em `TJ`). Medir antes de fixar:
-  pelo que se sabe, o Excel não aplica kerning, e o PowerPoint só aplica a
-  partir do tamanho dado em `a:rPr kern` (em centésimos de ponto).
 - [ ] **Sem remoto:** o histórico só existe nesta máquina. Enviar para um
   repositório privado.
 

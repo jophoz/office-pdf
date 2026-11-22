@@ -97,12 +97,13 @@ pub struct Span<'a> {
     pub size: f32,
     pub color: [u8; 3],
     pub line_box: LineBox,
-    /// Apply the font's kerning pairs.
+    /// Apply the font's kerning pairs: Excel never does in cells,
+    /// PowerPoint from a size on ([`powerpoint_kerns`]).
     pub kern: bool,
 }
 
 impl<'a> Span<'a> {
-    /// Black, kerned, with the font's own line box.
+    /// Black, unkerned, with the font's own line box.
     pub fn new(text: &'a str, font: &'a FontEntry, size: f32) -> Self {
         Self {
             text,
@@ -110,9 +111,19 @@ impl<'a> Span<'a> {
             size,
             color: [0, 0, 0],
             line_box: LineBox::from_font(font, size),
-            kern: true,
+            kern: false,
         }
     }
+}
+
+/// Whether PowerPoint kerns a run of `sz` (`a:rPr sz`) with kerning from
+/// `kern` (`a:rPr kern`, as inherited: 1200 in the default text styles),
+/// both in hundredths of a point: from that size up, and never at 0.
+/// Measured with Calibri at 10, 24 and 40 pt (docs/MEASUREMENTS.md,
+/// "Kerning"): `kern` 2400 kerns at 24 pt, 3000 does not, 1200 does not at
+/// 10 pt.
+pub fn powerpoint_kerns(sz: u32, kern: u32) -> bool {
+    kern > 0 && sz >= kern
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -921,9 +932,21 @@ B
     }
 
     #[test]
+    fn powerpoint_kerns_from_its_threshold() {
+        assert!(powerpoint_kerns(2400, 1200));
+        assert!(powerpoint_kerns(2400, 2400));
+        assert!(!powerpoint_kerns(2400, 3000));
+        assert!(!powerpoint_kerns(1000, 1200));
+        assert!(!powerpoint_kerns(2400, 0));
+    }
+
+    #[test]
     fn measures_what_it_draws_with_kerning() {
         let f = kerned_font();
-        let spans = [span("AVA VA", &f)];
+        let spans = [Span {
+            kern: true,
+            ..span("AVA VA", &f)
+        }];
         let style = ParagraphStyle {
             align: Align::Right,
             ..ParagraphStyle::default()
@@ -939,10 +962,7 @@ B
         assert_eq!(s.matches("TJ").count(), 1, "{s}");
         assert!(s.contains(")80("), "{s}");
 
-        let plain = [Span {
-            kern: false,
-            ..span("AVA", &f)
-        }];
+        let plain = [span("AVA", &f)];
         let p = layout(&plain, 100.0, true, &ParagraphStyle::default());
         assert_eq!(p.lines[0].fragments[0].width, 15.0);
     }
