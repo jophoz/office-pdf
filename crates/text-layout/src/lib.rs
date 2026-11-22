@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use office_fonts::FontEntry;
-use pdf_out::canvas::Content;
+use pdf_out::canvas::{Content, TjItem};
 use pdf_writer::{Name, Str};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
@@ -261,8 +261,50 @@ fn space_width(span: &Span, text: &str) -> f32 {
         .sum()
 }
 
+/// Width of `text` as [`draw_paragraph`] draws it: the widths the PDF's
+/// font dictionary holds (`FontEntry::pen_width_1000`) plus the kerning
+/// adjustments of [`kern_moves`].
 fn measure(span: &Span, text: &str) -> f32 {
-    span.font.word_width(text, span.size, span.kern)
+    let advances: f32 = text.chars().map(|ch| span.font.pen_width_1000(ch)).sum();
+    let adjusts: f32 = kern_moves(span, text).map(|(_, adjust)| adjust).sum();
+    (advances - adjusts) * span.size / 1000.0
+}
+
+/// Each character of `text` with the TJ adjustment its pair kerning puts
+/// before it, zero when the span is not kerned. TJ subtracts: a negative
+/// kern (tighter) is a positive adjustment.
+fn kern_moves<'a>(span: &'a Span, text: &'a str) -> impl Iterator<Item = (&'a str, f32)> + 'a {
+    let mut prev: Option<char> = None;
+    text.char_indices().map(move |(i, ch)| {
+        let kern = match prev {
+            Some(p) if span.kern => span.font.kern_1000(p, ch),
+            _ => 0.0,
+        };
+        prev = Some(ch);
+        (&text[i..i + ch.len_utf8()], -kern)
+    })
+}
+
+/// Shows `text` with its kerning as TJ adjustments, or as a plain Tj when
+/// no pair applies.
+fn show_kerned(content: &mut Content, span: &Span, text: &str) {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut at = 0;
+    for (ch, adjust) in kern_moves(span, text) {
+        if adjust != 0.0 {
+            items.push(TjItem::Text(span.font.encode(&text[start..at])));
+            items.push(TjItem::Adjust(adjust));
+            start = at;
+        }
+        at += ch.len();
+    }
+    if items.is_empty() {
+        content.show(Str(&span.font.encode(text)));
+    } else {
+        items.push(TjItem::Text(span.font.encode(&text[start..])));
+        content.show_array(&items);
+    }
 }
 
 /// A piece of `span` covering `range`, split into drawn text and trailing
@@ -555,7 +597,7 @@ pub fn draw_paragraph(
                 font = Some(wanted);
             }
             content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + f.x, top - line.baseline]);
-            content.show(Str(&span.font.encode(&span.text[f.range.clone()])));
+            show_kerned(content, span, &span.text[f.range.clone()]);
         }
         content.end_text();
     }
@@ -866,5 +908,42 @@ B
         assert!(s.contains("1 0 0 1 100 692 Tm"), "{s}");
         assert!(s.contains("1 0 0 1 100 682 Tm"), "{s}");
         assert_eq!(s.matches("/F1 10 Tf").count(), 2, "{s}");
+    }
+
+    /// A stub with glyph ids, a kerned pair "AV" (-80) and a width the
+    /// PDF's `/W` array rounds ("V" 500.4 → 500).
+    fn kerned_font() -> FontEntry {
+        let mut f = FontEntry::stub();
+        f.char_to_gid = Some([('A', 1), ('V', 2), (' ', 3)].into());
+        f.char_widths_1000 = Some([('A', 500.0), ('V', 500.4), (' ', 500.0)].into());
+        f.kern_pairs = Some([((1, 2), -80.0)].into());
+        f
+    }
+
+    #[test]
+    fn measures_what_it_draws_with_kerning() {
+        let f = kerned_font();
+        let spans = [span("AVA VA", &f)];
+        let style = ParagraphStyle {
+            align: Align::Right,
+            ..ParagraphStyle::default()
+        };
+        let p = layout(&spans, 100.0, true, &style);
+        // "AVA": 1500 - 80 = 1420 units; "VA" is not a pair: 1000.
+        let fr = &p.lines[0].fragments;
+        assert_eq!((fr[0].width, fr[1].width), (14.2, 10.0));
+        assert!((fr[1].x + fr[1].width - 100.0).abs() < 1e-4);
+        let mut c = Content::new();
+        draw_paragraph(&mut c, &p, &spans, 0.0, 700.0);
+        let s = String::from_utf8_lossy(&c.finish()).into_owned();
+        assert_eq!(s.matches("TJ").count(), 1, "{s}");
+        assert!(s.contains(")80("), "{s}");
+
+        let plain = [Span {
+            kern: false,
+            ..span("AVA", &f)
+        }];
+        let p = layout(&plain, 100.0, true, &ParagraphStyle::default());
+        assert_eq!(p.lines[0].fragments[0].width, 15.0);
     }
 }
