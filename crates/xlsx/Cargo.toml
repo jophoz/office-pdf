@@ -1,0 +1,15 @@
+[package]
+name = "xlsx"
+description = "SpreadsheetML reader for the XLSX converter: workbook, sheets, shared strings, styles, page setup and defined names"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opc.workspace = true
+drawingml.workspace = true
+roxmltree.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

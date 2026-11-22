@@ -36,6 +36,6 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
+Código escrito aqui, sem origem no docxide: `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

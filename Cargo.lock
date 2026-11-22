@@ -1238,6 +1238,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xlsx"
+version = "0.1.0"
+dependencies = [
+ "drawingml",
+ "opc",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"

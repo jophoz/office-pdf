@@ -26,6 +26,7 @@ office-fonts = { path = "crates/office-fonts" }
 pdf-out = { path = "crates/pdf-out" }
 drawingml = { path = "crates/drawingml" }
 text-layout = { path = "crates/text-layout" }
+xlsx = { path = "crates/xlsx" }
 
 # Same as docxide-pdf: image and font work is far slower unoptimized.
 [profile.dev.package."*"]

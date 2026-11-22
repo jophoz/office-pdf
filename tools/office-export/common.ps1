@@ -7,6 +7,15 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
+# Set a COM property under the en-US locale. A plain assignment passes the
+# thread's locale, so under pt-BR Excel reads NumberFormat '#,##0.00' as a
+# local code and stores '#.##000'; setting CurrentCulture does not help,
+# PowerShell 5.1 restores it after each pipeline.
+function Set-ComInvariant($Object, [string]$Property, $Value) {
+    [void]$Object.GetType().InvokeMember($Property, [Reflection.BindingFlags]::SetProperty,
+        $null, $Object, @($Value), [Globalization.CultureInfo]'en-US')
+}
+
 function Release-Com($obj) {
     if ($null -ne $obj) {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj)

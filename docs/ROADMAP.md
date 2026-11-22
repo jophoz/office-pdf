@@ -25,8 +25,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## XLSX MVP (X1–X6)
 
-- [ ] X1 Parse: workbook, sheets, sharedStrings, styles (fonts, fills,
-  borders, cellXfs, numFmts), cols, rows, merges, pageSetup, margins, defined names.
+- [x] **X1 Parse**: crate `xlsx` (`Workbook::from_bytes`), testado contra
+  `xlsx/parse-basics` e as outras fixtures do Excel.
 - [ ] X2 Formatação de números (geral, decimais, milhar, %, datas, IDs
   embutidos 0–49, uma localidade).
 - [ ] X3 Grade: largura pela *maximum digit width* da fonte Normal, alturas
@@ -49,6 +49,12 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   repositório privado.
 
 ## Pendências pequenas
+
+- `xlsx`: a planilha é lida inteira num DOM do roxmltree (até o limite de
+  256 MB por parte do `opc`); planilhas enormes vão pedir leitura em fluxo.
+  Fora do X1: `dxfs` e formatação condicional, validação de dados,
+  `sheetViews`, comentários, tabelas. As margens sem `pageMargins` usam as
+  "Normais" do Excel sem medição (o Excel sempre grava o elemento).
 
 - `text-layout`: tab stops (tab = um espaço), distribuição (`dist`), quebra CJK
   sem espaços com justificação, autofit/shrink e texto vertical. A entrelinha do

@@ -1,0 +1,221 @@
+//! The reader against workbooks Excel wrote (tests/fixtures/xlsx), and
+//! against damaged packages.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use xlsx::sheet::{Orientation, PageOrder};
+use xlsx::styles::{BorderStyle, Fill, HAlign, Pattern};
+use xlsx::{CellRange, CellRef, CellValue, ColorKind, SheetKind, SheetState, Workbook};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/xlsx")
+}
+
+fn open(case: &str) -> Workbook {
+    let bytes = std::fs::read(fixtures().join(case).join("input.xlsx")).unwrap();
+    Workbook::from_bytes(bytes, Default::default()).unwrap()
+}
+
+fn at(s: &str) -> CellRef {
+    CellRef::parse(s).unwrap()
+}
+
+#[test]
+fn every_fixture_reads() {
+    let mut read = 0;
+    for entry in std::fs::read_dir(fixtures()).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("input.xlsx").exists() {
+            continue;
+        }
+        let case = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let wb = open(&case);
+        assert!(!wb.sheets.is_empty(), "{case}");
+        for s in &wb.sheets {
+            assert_eq!(s.error, None, "{case}/{}", s.name);
+        }
+        assert!(!wb.styles.cell_xfs.is_empty(), "{case}");
+        assert!(wb.styles.normal_font().is_some(), "{case}");
+        assert!(!wb.theme.colors.is_empty(), "{case}");
+        read += 1;
+    }
+    assert!(read >= 5, "{read} fixtures");
+}
+
+#[test]
+fn parse_basics() {
+    let wb = open("parse-basics");
+    let names: Vec<_> = wb
+        .sheets
+        .iter()
+        .map(|s| (s.name.as_str(), s.state))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Dados", SheetState::Visible),
+            ("Oculta", SheetState::Hidden),
+            ("It's", SheetState::Visible),
+        ]
+    );
+    assert!(wb.sheets.iter().all(|s| s.kind == SheetKind::Worksheet));
+    assert!(!wb.date1904);
+
+    let s = &wb.sheets[0].data;
+    let value = |a| &s.cell(at(a)).unwrap().value;
+    let text = |a| match value(a) {
+        CellValue::Text(t) => t.text(),
+        v => panic!("{a}: {v:?}"),
+    };
+    assert_eq!(text("A1"), "Produto");
+    assert_eq!(text("C1"), "Preço");
+    assert_eq!(value("B2"), &CellValue::Number(10.0));
+    assert_eq!(value("C3"), &CellValue::Number(18.9));
+    assert_eq!(value("D3"), &CellValue::Number(56.699999999999996));
+    assert!(s.cell(at("D3")).unwrap().formula);
+    assert_eq!(value("E2"), &CellValue::Number(45678.0));
+    assert_eq!(value("E3"), &CellValue::Bool(true));
+    assert_eq!(value("E4"), &CellValue::Error("#DIV/0!".into()));
+    assert_eq!(value("B8"), &CellValue::Empty, "kept for its format");
+
+    // Rich text: "Total " plain, "geral" bold red.
+    let CellValue::Text(rich) = value("A6") else {
+        panic!()
+    };
+    assert_eq!(rich.text(), "Total geral");
+    let geral = rich.runs[1].font.as_ref().unwrap();
+    assert!(geral.bold);
+    assert_eq!(
+        geral.color.unwrap().kind,
+        ColorKind::Argb([0xFF, 0xFF, 0, 0])
+    );
+
+    // Styles: the header, the number formats, the merge's centring.
+    let st = &wb.styles;
+    let head = st.xf(s.cell(at("A1")).unwrap().style);
+    assert!(st.font(head.font_id).unwrap().bold);
+    let Fill::Pattern { pattern, fg, .. } = st.fill(head.fill_id) else {
+        panic!("{:?}", st.fill(head.fill_id));
+    };
+    assert_eq!(*pattern, Pattern::Solid);
+    assert_eq!(fg.unwrap().kind, ColorKind::Theme(4));
+    let border = st.border(head.border_id).unwrap();
+    assert!(
+        [border.left, border.right, border.top, border.bottom]
+            .iter()
+            .all(|e| e.style == BorderStyle::Thin)
+    );
+    let money = st.xf(s.cell(at("C2")).unwrap().style).num_fmt_id;
+    // "#,##0.00" is built-in 4: Excel writes no code for it.
+    assert_eq!((money, st.num_fmt_code(money)), (4, None));
+    let date = st.xf(s.cell(at("E2")).unwrap().style).num_fmt_id;
+    assert_eq!(st.num_fmt_code(date), Some("dd/mm/yyyy"));
+    let merged = st.xf(s.cell(at("A8")).unwrap().style);
+    assert_eq!(merged.alignment.horizontal, HAlign::Center);
+
+    // Grid.
+    assert_eq!(s.merges, [CellRange::parse("A8:D9").unwrap()]);
+    let b = s.col(1).unwrap();
+    assert!(b.custom_width && (b.width.unwrap() - 15.78).abs() < 0.01);
+    assert!(s.col(5).unwrap().hidden);
+    assert!(s.col(6).is_none());
+    assert_eq!(s.rows[&4].height, Some(30.0));
+    assert!(s.rows[&4].custom_height);
+    assert!(s.rows[&6].hidden);
+    assert_eq!(s.format.default_row_height, Some(14.4));
+
+    // Page.
+    let p = &s.page_setup;
+    assert_eq!(p.paper_size, 9);
+    assert_eq!(p.orientation, Orientation::Landscape);
+    assert!(p.fit_to_page);
+    assert_eq!((p.fit_to_width, p.fit_to_height), (1, 0));
+    assert_eq!(p.page_order, PageOrder::DownThenOver);
+    assert!(s.print_options.horizontal_centered);
+    assert_eq!(s.margins.left, 0.5);
+    assert_eq!(s.header_footer.odd_header.as_deref(), Some("&C&A"));
+    assert_eq!(
+        s.header_footer.odd_footer.as_deref(),
+        Some("&CPágina &P de &N")
+    );
+    assert_eq!(s.row_breaks.len(), 1);
+    assert_eq!((s.row_breaks[0].id, s.row_breaks[0].manual), (5, true));
+
+    // Defined names.
+    assert_eq!(
+        wb.print_area(0),
+        Some(vec![CellRange::parse("A1:E9").unwrap()])
+    );
+    assert_eq!(wb.print_area(1), None);
+    assert_eq!(
+        wb.print_area(2),
+        Some(vec![CellRange::parse("B2:C3").unwrap()])
+    );
+    let (rows, cols) = wb.print_titles(0);
+    assert_eq!(rows, CellRange::parse("1:1"));
+    assert_eq!(cols, None);
+    assert_eq!(wb.defined_name("taxa", 0).unwrap().formula, "Dados!$C$2");
+
+    let hidden = &wb.sheets[1].data;
+    assert_eq!(hidden.cells.len(), 1);
+}
+
+fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+
+#[test]
+fn damaged_packages_do_not_panic() {
+    let read = |parts: &[(&str, &str)]| Workbook::from_bytes(zip(parts), Default::default());
+    assert!(Workbook::from_bytes(b"not a zip".to_vec(), Default::default()).is_err());
+    assert!(
+        read(&[("_rels/.rels", ROOT_RELS)]).is_err(),
+        "no workbook part"
+    );
+    assert!(read(&[("_rels/.rels", ROOT_RELS), ("xl/workbook.xml", "<a>")]).is_err());
+    assert!(
+        read(&[
+            ("_rels/.rels", ROOT_RELS),
+            ("xl/workbook.xml", "<document/>")
+        ])
+        .is_err(),
+        "not a workbook"
+    );
+
+    // A sheet with no relationship, one whose part is missing and one
+    // whose part is not XML: the workbook still reads, each sheet says why.
+    let wb = read(&[
+        ("_rels/.rels", ROOT_RELS),
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets><sheet name="a" r:id="rId9"/><sheet name="b" r:id="rId1"/><sheet name="c" r:id="rId2"/></sheets>
+<definedNames><definedName name="_xlnm.Print_Area" localSheetId="77">#REF!</definedName></definedNames></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/missing.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/bad.xml"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#,
+        ),
+        ("xl/worksheets/bad.xml", "<worksheet><sheetData>"),
+        ("xl/styles.xml", "<styleSheet><cellXfs><xf fontId='x'/></cellXfs></styleSheet>"),
+    ])
+    .unwrap();
+    assert_eq!(wb.sheets.len(), 3);
+    assert!(wb.sheets.iter().all(|s| s.error.is_some()));
+    assert_eq!(wb.styles.xf(0).font_id, 0);
+    assert_eq!(wb.defined_names[0].local_sheet, None);
+    assert_eq!(wb.print_area(0), None);
+}
