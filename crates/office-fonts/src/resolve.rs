@@ -1017,7 +1017,16 @@ mod tests {
                 &ctx,
             );
             let path = entry.font_path.expect("resolved to a file");
-            path.file_name().unwrap().to_string_lossy().to_lowercase()
+            // Office cloud fonts sit in a folder named after the family,
+            // in files named by number.
+            let cloud = path
+                .parent()
+                .and_then(|dir| Some((dir.parent()?.file_name()?, dir.file_name()?)))
+                .filter(|(parent, _)| parent.eq_ignore_ascii_case("CloudFonts"));
+            match cloud {
+                Some((_, family)) => format!("{}.ttf", family.to_string_lossy().to_lowercase()),
+                None => path.file_name().unwrap().to_string_lossy().to_lowercase(),
+            }
         };
         use FontFamily::*;
         let aptos = Some("Aptos");
@@ -1057,12 +1066,14 @@ mod tests {
             resolve("Arial Bold", Some(("Arial Bold", Roman, None))),
             "arialbd.ttf"
         );
-        assert_eq!(
-            resolve(
-                "Arial Bold",
-                Some(("Arial Bold", Auto, Some("Courier New")))
-            ),
-            "courier new.ttf"
+        // Courier New is cour.ttf in Windows' fonts folder.
+        let courier = resolve(
+            "Arial Bold",
+            Some(("Arial Bold", Auto, Some("Courier New"))),
+        );
+        assert!(
+            matches!(courier.as_str(), "courier new.ttf" | "cour.ttf"),
+            "{courier}"
         );
     }
 }

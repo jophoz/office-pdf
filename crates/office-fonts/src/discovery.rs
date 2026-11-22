@@ -164,6 +164,14 @@ fn font_directories(extra: &[PathBuf]) -> Vec<PathBuf> {
         } else {
             dirs.push("C:\\Windows\\Fonts".into());
         }
+        // Fonts installed for the user only, and the Office cloud fonts
+        // (one folder per family: Aptos, Aptos Narrow, the Office 2023+
+        // defaults), which Excel and PowerPoint draw with.
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            let local = PathBuf::from(local).join("Microsoft");
+            dirs.push(local.join("FontCache").join("4").join("CloudFonts"));
+            dirs.push(local.join("Windows").join("Fonts"));
+        }
     }
 
     // The conversion's own directories (`ConvertOptions::font_dirs`) pushed last
