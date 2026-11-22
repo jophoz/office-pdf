@@ -73,8 +73,10 @@ O Excel grava `TintAndShade` como `tint` (−0,499984740745262 …) e aplica uma
 fórmula HLS diferente da do DrawingML: com tint 0,4, a célula sai `44B3E1` e a
 forma sai `46B1E1`. A fórmula do ECMA-376 (18.8.19, HLS em ponto flutuante)
 erra de 1 a 3 unidades em 35 das 42 células; o HLS inteiro do Windows (0–240)
-erra mais. Diferenças de até 3/255 não aparecem nas métricas visuais. Fica para
-o X4, com esta tabela como teste (linhas = tint, colunas = accent1–6):
+erra mais. Diferenças de até 3/255 não aparecem nas métricas visuais. O
+conversor usa HLS com cada componente arredondado na escala 0–240 do
+`ColorRGBToHLS`: dentro de 2/255 nas 36 células, a melhor das variantes
+testadas (`xlsx_pdf::color::tint`; linhas = tint, colunas = accent1–6):
 
 | tint | 1 | 2 | 3 | 4 | 5 | 6 |
 |---|---|---|---|---|---|---|
@@ -277,3 +279,49 @@ Conclusões:
 - As margens não escalam: a coluna A começa na margem esquerda.
 - A imagem de `probe-images` impressa 4,5 % maior é a mesma escala das
   colunas (47/45 em Aptos Narrow 11).
+
+## Desenho das células
+
+Caso `xlsx/probe-cells` (Aptos Narrow 11, A4, margens pt-BR de 1,3 e 2 cm):
+alinhamentos, recuo, transbordo, números que não cabem, quebra, fontes,
+preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
+`pdf-probe ops` (textos, `rect` das bordas e preenchimentos) e comparar com
+`cargo test -p visual-test -- --nocapture`.
+
+- **Origem**: a grade começa 0,48 pt (4 px a 600 dpi) para dentro do canto
+  das margens, e a impressão vai de A1 até a última célula usada.
+- **Tamanho da fonte**: arredondado ao ppem da impressora (11 → 11,04;
+  20 → 20,04; 8 → 8,04).
+- **Texto na horizontal**: 1,92 pt (16 px) da borda esquerda até a origem do
+  texto; à direita, a mesma folga. Um nível de recuo soma 6,12 pt (51 px,
+  com MDW 47). Um texto de 20 pt ficou com 3,12 pt de folga: a folga cresce
+  com a fonte, ainda sem regra.
+- **Texto na vertical**: em cima, linha de base a 0,48 pt + ascendente
+  abaixo da borda; no meio, o bloco ascendente + descendente centralizado;
+  embaixo, a linha de base fica a (passo da linha − ascendente) acima da
+  borda, **a mesma para todas as células da linha**, pela maior fonte
+  (o "Base" de 11 pt divide a linha de base com o "Ag" de 20 pt). O passo
+  das linhas quebradas é a linha padrão impressa da fonte (15,24 pt em
+  Aptos Narrow 11). Ascendente e descendente vêm da VDMX quando a fonte
+  tem uma, como no GDI.
+- **Transbordo**: texto sem quebra avança pelas vizinhas vazias (à direita,
+  à esquerda se alinhado à direita, aos dois lados se centralizado) e é
+  cortado pela primeira cheia; **as divisas verticais que ele cruza não são
+  desenhadas**; e a área impressa cresce até onde o texto vai (o "s" de
+  "Times" em I8 vai sozinho para uma segunda página).
+- **Números que não cabem**: o Geral encurta até caber (`0,1235`, `1E+07`);
+  os outros formatos, datas e booleanos viram `#` na largura da célula.
+- **Recorte do texto**: 0,48 pt para dentro das bordas da célula.
+- **Bordas**: retângulos centrados na divisa: fina 0,96 pt (8 px), média
+  1,92, grossa 2,88, fio (hair) 0,12; dupla, duas finas com 0,96 entre
+  elas; tracejada, 2,88 traço e 0,96 espaço; pontilhada desenhada com
+  padrão. O Excel grava cada divisa num lado só (a borda direita de B13
+  some quando se define a esquerda de C13), então não há conflito em
+  arquivos dele.
+- **Preenchimento**: de divisa a divisa; os padrões (`gray125`,
+  `lightGray`, `darkGrid`) são padrões de PDF. O tint das células confere
+  com a tabela de "Cores do tema" dentro de 2/255 com HLS em escala 240.
+- **Sublinhado**: retângulo de 0,24 pt 0,72 pt abaixo da linha de base, da
+  largura do texto; duplo, outro 0,48 pt abaixo.
+- **Mesclagem**: o texto se alinha no retângulo inteiro; cada célula da
+  borda da mesclagem guarda o seu lado.

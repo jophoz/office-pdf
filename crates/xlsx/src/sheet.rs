@@ -110,8 +110,9 @@ pub enum PageOrder {
 /// `pageSetup`, with `sheetPr/pageSetUpPr@fitToPage`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageSetup {
-    /// `ST_PaperSize`: 1 Letter, 9 A4, … (the table is X5's).
-    pub paper_size: u32,
+    /// `ST_PaperSize`: 1 Letter, 9 A4, … `None` when the file does not
+    /// say: Excel then prints on the default printer's paper.
+    pub paper_size: Option<u32>,
     /// Percent, 10–400; used unless `fit_to_page`.
     pub scale: u32,
     /// With `fit_to_page`: pages across and down, 0 = as many as needed.
@@ -129,7 +130,7 @@ pub struct PageSetup {
 impl Default for PageSetup {
     fn default() -> Self {
         Self {
-            paper_size: 1,
+            paper_size: None,
             scale: 100,
             fit_to_width: 1,
             fit_to_height: 1,
@@ -430,7 +431,7 @@ fn parse_page_setup(root: El) -> PageSetup {
         return setup;
     };
     let d = PageSetup::default();
-    setup.paper_size = u32_attr(p, "paperSize").unwrap_or(d.paper_size);
+    setup.paper_size = u32_attr(p, "paperSize");
     setup.scale = u32_attr(p, "scale").map_or(d.scale, |s| s.clamp(10, 400));
     setup.fit_to_width = u32_attr(p, "fitToWidth")
         .unwrap_or(d.fit_to_width)
@@ -570,7 +571,7 @@ mod tests {
         );
         assert_eq!(s.margins.footer, 0.3, "unparsable: the default");
         let p = &s.page_setup;
-        assert_eq!((p.paper_size, p.scale), (9, 400));
+        assert_eq!((p.paper_size, p.scale), (Some(9), 400));
         assert!(p.fit_to_page);
         assert_eq!((p.fit_to_width, p.fit_to_height), (1, 0));
         assert_eq!(p.orientation, Orientation::Landscape);

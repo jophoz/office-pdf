@@ -32,8 +32,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [x] **X3 Grade**: `xlsx_pdf::grid` (larguras e alturas impressas,
   autoajuste, ocultos), conferido com 17 fontes Normais. O autoajuste de
   texto quebrado recebe o número de linhas do X4.
-- [ ] X4 Desenho: preenchimentos, bordas (com conflito), texto (alinhamento,
-  wrap, transbordo, `####`), mesclagens.
+- [x] **X4 Desenho**: `xlsx_pdf::render` (`convert`): preenchimentos,
+  bordas, texto (alinhamentos, recuo, quebra, transbordo, `####` e Geral
+  encurtado, rich text, sublinhado e tachado), mesclagens e cores com tint.
+  Todas as fixtures saem com o número de páginas do Excel; o `visual-test`
+  converte o XLSX.
 - [ ] X5 Paginação: área de impressão, ordem de páginas, `fitTo`/`scale`,
   quebras manuais, centralização, cabeçalho e rodapé básicos.
 - [ ] X6 Corpus e testes.
@@ -51,6 +54,15 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Pendências pequenas
 
+- `xlsx_pdf::render`, a medir ou fazer: a folga do texto cresce com a
+  fonte (3,12 pt a 20 pt, contra 1,92 a 11); a largura do texto no Excel
+  usa avanços com hinting (o centralizado sai até 0,6 pt deslocado);
+  padrões de preenchimento saem como cor chapada misturada; gradientes, a
+  média das paradas; rotação de texto, `shrinkToFit`, `fill` e
+  `centerContinuous` reais; linhas de grade impressas; imagens e gráficos;
+  o conflito entre bordas definidas nos dois lados (o Excel não grava).
+  A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
+  que no Excel e Segoe UI 6 px: o erro acumula na página.
 - `xlsx_pdf::grid`: a dpi da tela de quem gravou o arquivo não fica no
   arquivo e muda a largura das colunas; `DEFAULT_SCREEN_DPI` é 120, a da
   máquina das referências. Medir uma exportação a 96 dpi. A linha padrão

@@ -1098,6 +1098,7 @@ name = "visual-test"
 version = "0.1.0"
 dependencies = [
  "image",
+ "xlsx-pdf",
 ]
 
 [[package]]
@@ -1251,7 +1252,12 @@ dependencies = [
 name = "xlsx-pdf"
 version = "0.1.0"
 dependencies = [
+ "drawingml",
+ "lopdf",
  "office-fonts",
+ "pdf-out",
+ "pdf-writer",
+ "text-layout",
  "ttf-parser",
  "xlsx",
 ]

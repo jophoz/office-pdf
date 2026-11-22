@@ -16,8 +16,8 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | `drawingml` | As 187 geometrias predefinidas, geometria custom, text warps, desenho dos paths; tema (`a:theme`) e cores com transformações; imagens (JPEG/PNG/BMP/GIF/TIFF, crop, `a:lum`, duotone, reamostragem) | copiado do docxide, 80 testes |
 | `text-layout` | Layout de parágrafo para células e caixas de texto: quebra de linha UAX #14, alinhamento e justificação, recuos, espaçamento, kerning (medido e desenhado com os mesmos pares); `draw_paragraph` | novo, 17 testes |
 | `xlsx` | Leitura do SpreadsheetML: planilhas, shared strings e rich text, `styles.xml` (formatos de número, fontes, preenchimentos, bordas, `cellXfs`), colunas, linhas, células, mesclagens, configuração de página, margens, cabeçalho e rodapé, quebras, nomes definidos (área de impressão, títulos); `numfmt`: formatos de número como o Excel pt-BR os mostra | novo (X1, X2), 19 testes |
-| `xlsx-pdf` | Conversor XLSX → PDF: por enquanto a grade impressa (larguras pela largura de dígito da fonte Normal a 600 dpi, alturas escaladas pela linha padrão, autoajuste, ocultos) | novo (X3), 5 testes |
-| `visual-test` | Compara PDFs gerados com as referências exportadas pelo Office (mutool, Jaccard e SSIM por página) | novo, 3 testes + autoteste |
+| `xlsx-pdf` | Conversor XLSX → PDF (`convert`): grade impressa (larguras pela largura de dígito da fonte Normal a 600 dpi, alturas pela linha padrão e pela VDMX), desenho das células (preenchimentos, bordas, texto com alinhamento, quebra e transbordo, mesclagens, cores com tint) e uma paginação inicial | novo (X3, X4), 13 testes |
+| `visual-test` | Converte as fixtures XLSX e compara com as referências exportadas pelo Office (mutool, Jaccard e SSIM por página) | novo, 3 testes + autoteste |
 | `pdf-probe` | Inspeciona PDFs exportados pelo Office: imagens (filtro, ppi, qualidade do JPEG), cores e posições de texto | ferramenta |
 | `smoke` | Gera um PDF de uma página com texto embutido e quebrado, duas formas e uma imagem (inteira e recortada), para provar que a base funciona de ponta a ponta | binário |
 

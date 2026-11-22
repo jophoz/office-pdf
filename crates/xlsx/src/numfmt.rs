@@ -715,9 +715,25 @@ fn group(int: &str, sep: char) -> String {
 /// General: up to 11 characters besides the sign, else scientific with up
 /// to 6 significant digits (probe-number-formats rows 1, 62 and 66).
 fn general(v: f64, locale: &Locale) -> String {
-    const WIDTH: usize = 11;
+    general_digits(v, 11, locale).unwrap_or_else(|| "#".into())
+}
+
+/// A number in General within `max_chars` characters besides the sign, as
+/// Excel shortens it to fit a narrow column (0,123456789 in six characters
+/// is `0,1235`; 12345678,9 in five is `1E+07`). `None` when even the
+/// shortest scientific form is longer. The sign is added in front.
+pub fn general_number(v: f64, max_chars: usize, locale: &Locale) -> Option<String> {
+    let s = general_digits(v.abs(), max_chars, locale)?;
+    Some(if v < 0.0 && s != "0" {
+        format!("-{s}")
+    } else {
+        s
+    })
+}
+
+fn general_digits(v: f64, width: usize, locale: &Locale) -> Option<String> {
     let Some((_, exp)) = sig_digits(v) else {
-        return "0".into();
+        return Some("0".into());
     };
     let plain = |decimals: usize| {
         let (int, frac) = round_decimal(v, decimals);
@@ -730,21 +746,29 @@ fn general(v: f64, locale: &Locale) -> String {
         }
         s
     };
+    let fits = |s: &String| s.chars().count() <= width;
     let decimal = match exp {
         // Integer digits plus decimals fill the width (the point is one).
-        0..=10 => Some(plain((WIDTH - 1).saturating_sub(exp as usize + 1)))
-            .filter(|s| s.chars().count() <= WIDTH),
-        -4..=-1 => Some(plain(WIDTH - 2)),
+        0.. if (exp as usize) < width => {
+            Some(plain((width - 1).saturating_sub(exp as usize + 1))).filter(fits)
+        }
+        -4..=-1 => Some(plain(width.saturating_sub(2))).filter(fits),
         // Smaller numbers show as decimals only when nothing is lost.
-        _ if exp < 0 => Some(plain(12)).filter(|s| s.chars().count() <= WIDTH),
+        _ if exp < 0 => Some(plain(12)).filter(fits),
         _ => None,
     };
     if let Some(s) = decimal.filter(|s| s != "0") {
-        return s;
+        return Some(s);
     }
     let mut exp = exp;
     loop {
-        let decimals = if exp.abs() >= 100 { 4 } else { 5 };
+        // Mantissa digit, point, "E", sign and the exponent's digits.
+        let exp_digits = exp.unsigned_abs().to_string().len().max(2);
+        let room = width as isize - 4 - exp_digits as isize;
+        if room < -1 {
+            return None;
+        }
+        let decimals = room.clamp(0, 5) as usize;
         let (int, frac) = round_decimal(v / 10f64.powi(exp), decimals);
         if int.len() > 1 {
             exp += 1;
@@ -757,7 +781,7 @@ fn general(v: f64, locale: &Locale) -> String {
             s.push_str(frac);
         }
         let sign = if exp < 0 { '-' } else { '+' };
-        return format!("{s}E{sign}{:02}", exp.abs());
+        return Some(format!("{s}E{sign}{:02}", exp.abs()));
     }
 }
 
@@ -1334,6 +1358,26 @@ mod tests {
         assert_eq!(fmt("dd/mm/yyyy", 59.0), "28/02/1900");
         let f = format_value(&CellValue::Number(0.0), "dd/mm/yyyy dddd", true, &PT_BR);
         assert_eq!(f.plain(), "01/01/1904 sexta-feira");
+    }
+
+    #[test]
+    fn general_shortens_to_a_width() {
+        // probe-cells row 6: what Excel shows in narrow columns.
+        assert_eq!(
+            general_number(0.123456789, 6, &PT_BR).as_deref(),
+            Some("0,1235")
+        );
+        assert_eq!(
+            general_number(12345678.9, 5, &PT_BR).as_deref(),
+            Some("1E+07")
+        );
+        assert_eq!(
+            general_number(12345678.9, 11, &PT_BR).as_deref(),
+            Some("12345678,9")
+        );
+        assert_eq!(general_number(-0.5, 3, &PT_BR).as_deref(), Some("-0,5"));
+        assert_eq!(general_number(123456.0, 3, &PT_BR), None);
+        assert_eq!(general_number(0.0, 1, &PT_BR).as_deref(), Some("0"));
     }
 
     #[test]

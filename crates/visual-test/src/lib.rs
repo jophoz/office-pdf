@@ -16,11 +16,19 @@ pub use metrics::{compare_and_diff, mutool_available, ssim_score};
 /// Converts `input` to a PDF at `output`.
 pub type Converter = fn(input: &Path, output: &Path) -> Result<(), String>;
 
-/// The converter for a fixture format (`xlsx`, `pptx`). None until one exists:
-/// the X1 converter registers here.
+/// The converter for a fixture format (`xlsx`, `pptx`); None for formats
+/// without one yet.
 pub fn converter_for(format: &str) -> Option<Converter> {
-    let _ = format;
-    None
+    match format {
+        "xlsx" => Some(convert_xlsx),
+        _ => None,
+    }
+}
+
+fn convert_xlsx(input: &Path, output: &Path) -> Result<(), String> {
+    let bytes = fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let pdf = xlsx_pdf::convert(bytes, &xlsx_pdf::Options::default()).map_err(|e| e.to_string())?;
+    fs::write(output, pdf).map_err(|e| format!("{}: {e}", output.display()))
 }
 
 /// The workspace root (two levels above this crate).

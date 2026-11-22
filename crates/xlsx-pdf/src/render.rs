@@ -1,0 +1,1149 @@
+//! Drawing a sheet's cells (roadmap X4): fills, text and borders, page by
+//! page, as Excel prints them. The placement rules come from
+//! `xlsx/probe-cells` (docs/MEASUREMENTS.md, "Desenho das células").
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use drawingml::Theme;
+use office_fonts::table::FontTable;
+use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
+use pdf_out::canvas::Content;
+use pdf_out::document::{DocumentWriter, Metadata, PageResources};
+use pdf_writer::Ref;
+use text_layout::{Align, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
+use xlsx::numfmt::{self, FormatColor, Locale, Part};
+use xlsx::sheet::SheetData;
+use xlsx::styles::{
+    Alignment, BorderStyle, Edge, Fill, Font, FontScheme, HAlign, Pattern, Underline, VAlign,
+};
+use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
+
+use crate::color::{self, Role};
+use crate::grid::{FontMetrics, Grid, PRINT_DPI};
+use crate::page::{self, Page, Sizes};
+
+/// Blank between a cell's edge and its text: 16 printer pixels.
+const TEXT_PAD: f32 = 1.92;
+/// From a top-aligned cell's edge to the text's ascent.
+const TOP_PAD: f32 = 0.48;
+/// Text is clipped this far inside the cell's edges (inside a thin border).
+const EDGE_INSET: f32 = 0.48;
+/// One indent level, in Normal-font digit widths: 51 printer pixels with
+/// Aptos Narrow 11's 47 (one font measured).
+const INDENT_PER_DIGIT: f32 = 51.0 / 47.0;
+/// Printer pixels a font's text line adds to its GDI height (the default
+/// row of that font, `grid`).
+const LINE_PADDING: f32 = 8.0;
+
+const PX: f32 = 72.0 / PRINT_DPI;
+
+pub struct Options<'a> {
+    pub screen_dpi: f32,
+    pub locale: &'a Locale,
+    pub font_setup: FontSetup,
+}
+
+impl Default for Options<'static> {
+    fn default() -> Self {
+        Self {
+            screen_dpi: crate::grid::DEFAULT_SCREEN_DPI,
+            locale: &numfmt::PT_BR,
+            font_setup: FontSetup::from_env(),
+        }
+    }
+}
+
+/// A font the document draws with, by face.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FontKey {
+    name: String,
+    bold: bool,
+    italic: bool,
+}
+
+/// A cell font resolved: face, size in points (rounded to the printer's
+/// pixels, as Excel prints 11 pt at 11.04), colour and decorations.
+#[derive(Clone, Debug)]
+struct TextStyle {
+    key: FontKey,
+    size: f32,
+    color: [u8; 3],
+    underline: Underline,
+    strike: bool,
+}
+
+fn printer_size(size: f32) -> f32 {
+    (size * PRINT_DPI / 72.0).round().max(1.0) * PX
+}
+
+fn font_name(font: &Font, theme: &Theme, normal: &str) -> String {
+    match (&font.name, font.scheme) {
+        (Some(n), _) if !n.is_empty() => n.clone(),
+        (_, Some(FontScheme::Major)) => theme.major.clone(),
+        (_, Some(FontScheme::Minor)) => theme.minor.clone(),
+        _ => normal.to_string(),
+    }
+}
+
+fn text_style(font: Option<&Font>, wb: &Workbook, normal: &str) -> TextStyle {
+    let default = Font::default();
+    let f = font.unwrap_or(&default);
+    TextStyle {
+        key: FontKey {
+            name: font_name(f, &wb.theme, normal),
+            bold: f.bold,
+            italic: f.italic,
+        },
+        size: printer_size(f.size.unwrap_or(11.0)),
+        color: color::resolve(f.color.as_ref(), Role::Foreground, &wb.styles, &wb.theme),
+        underline: f.underline,
+        strike: f.strike,
+    }
+}
+
+/// A run's style: its `rPr` over the cell's font.
+fn run_style(run: &Font, cell: &TextStyle, wb: &Workbook) -> TextStyle {
+    TextStyle {
+        key: FontKey {
+            name: run
+                .name
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| cell.key.name.clone()),
+            bold: run.bold,
+            italic: run.italic,
+        },
+        size: run.size.map_or(cell.size, printer_size),
+        color: run.color.as_ref().map_or(cell.color, |c| {
+            color::resolve(Some(c), Role::Foreground, &wb.styles, &wb.theme)
+        }),
+        underline: run.underline,
+        strike: run.strike,
+    }
+}
+
+/// The registered fonts with their grid metrics per em.
+struct Fonts {
+    entries: Vec<(FontEntry, FontMetrics)>,
+    by_key: HashMap<FontKey, usize>,
+}
+
+impl Fonts {
+    fn get(&self, key: &FontKey) -> &(FontEntry, FontMetrics) {
+        &self.entries[self.by_key[key]]
+    }
+}
+
+/// A line of text in `style`: ascent and the line step, as Excel spaces
+/// wrapped lines (the font's default row height).
+fn line_box(m: &FontMetrics, size: f32) -> (LineBox, f32) {
+    let m = m.with_size(size);
+    let (ascent, descent) = m.ascent_descent(PRINT_DPI);
+    let (ascent, descent) = (ascent as f32 * PX, descent as f32 * PX);
+    let step = (m.text_height(PRINT_DPI) as f32 + LINE_PADDING) * PX;
+    (
+        LineBox {
+            ascent,
+            descent: step - ascent,
+        },
+        descent,
+    )
+}
+
+/// What a cell shows.
+enum Shown {
+    /// Text that wraps or overflows into empty neighbours.
+    Text(Vec<(String, TextStyle)>),
+    /// A number, date, boolean or error on one line: never overflows;
+    /// shortened (General) or `#`-filled when too wide.
+    Value {
+        parts: Vec<Part>,
+        general: Option<f64>,
+        style: TextStyle,
+    },
+}
+
+fn format_color(c: FormatColor) -> [u8; 3] {
+    match c {
+        FormatColor::Black => [0, 0, 0],
+        FormatColor::Blue => [0, 0, 255],
+        FormatColor::Cyan => [0, 255, 255],
+        FormatColor::Green => [0, 255, 0],
+        FormatColor::Magenta => [255, 0, 255],
+        FormatColor::Red => [255, 0, 0],
+        FormatColor::White => [255, 255, 255],
+        FormatColor::Yellow => [255, 255, 0],
+        FormatColor::Indexed(n) => {
+            let c = xlsx::Color {
+                kind: xlsx::ColorKind::Indexed(n + 7),
+                tint: 0.0,
+            };
+            color::resolve(
+                Some(&c),
+                Role::Foreground,
+                &Styles::default(),
+                &Theme::default(),
+            )
+        }
+    }
+}
+
+struct Ctx<'a> {
+    wb: &'a Workbook,
+    locale: &'a Locale,
+    normal: String,
+}
+
+impl Ctx<'_> {
+    fn shown(&self, cell: &Cell) -> Option<Shown> {
+        let wb = self.wb;
+        let xf = wb.styles.xf(cell.style);
+        let style = text_style(wb.styles.font(xf.font_id), wb, &self.normal);
+        match &cell.value {
+            CellValue::Empty => None,
+            CellValue::Text(rich) => {
+                let f = numfmt::format_cell(cell, &wb.styles, wb.date1904, self.locale);
+                let color = f.color.map(format_color);
+                // A text section (`"x"@`) changes the text; plain text keeps
+                // its runs.
+                let plain_text = f.plain() == rich.text();
+                let runs = if plain_text && rich.is_rich() {
+                    rich.runs
+                        .iter()
+                        .map(|r| {
+                            let s = r
+                                .font
+                                .as_ref()
+                                .map_or(style.clone(), |f| run_style(f, &style, wb));
+                            (r.text.clone(), s)
+                        })
+                        .collect()
+                } else {
+                    vec![(f.plain(), style.clone())]
+                };
+                Some(Shown::Text(
+                    runs.into_iter()
+                        .map(|(t, mut s)| {
+                            if let Some(c) = color {
+                                s.color = c;
+                            }
+                            (t, s)
+                        })
+                        .collect(),
+                ))
+            }
+            value => {
+                let f = numfmt::format_cell(cell, &wb.styles, wb.date1904, self.locale);
+                let mut style = style;
+                if let Some(c) = f.color {
+                    style.color = format_color(c);
+                }
+                let code = numfmt::format_code(&wb.styles, xf.num_fmt_id, self.locale).to_string();
+                let general = match value {
+                    CellValue::Number(n) if code.eq_ignore_ascii_case("general") => Some(*n),
+                    _ => None,
+                };
+                let parts = if f.hashes {
+                    vec![Part::Fill('#')]
+                } else {
+                    f.parts
+                };
+                Some(Shown::Value {
+                    parts,
+                    general,
+                    style,
+                })
+            }
+        }
+    }
+
+    /// The style a cell or an empty cell of its row and column takes.
+    fn style_at(&self, sheet: &SheetData, at: CellRef) -> u32 {
+        if let Some(c) = sheet.cell(at) {
+            return c.style;
+        }
+        sheet
+            .rows
+            .get(&at.row)
+            .and_then(|r| r.style)
+            .or_else(|| sheet.col(at.col).and_then(|c| c.style))
+            .unwrap_or(0)
+    }
+}
+
+/// Every character the document may draw in each face: the cells' text,
+/// and what shortening and `#` fills add.
+fn collect_fonts(ctx: &Ctx, sheets: &[&SheetData]) -> (HashSet<FontKey>, HashSet<char>) {
+    let mut keys = HashSet::new();
+    let mut chars: HashSet<char> = "0123456789#E+-.,% ".chars().collect();
+    chars.insert(ctx.locale.decimal);
+    for sheet in sheets {
+        for cell in sheet.cells.values() {
+            match ctx.shown(cell) {
+                Some(Shown::Text(runs)) => {
+                    for (t, s) in runs {
+                        chars.extend(t.chars());
+                        keys.insert(s.key);
+                    }
+                }
+                Some(Shown::Value { parts, style, .. }) => {
+                    for p in parts {
+                        match p {
+                            Part::Text(t) => chars.extend(t.chars()),
+                            Part::Space(c) | Part::Fill(c) => {
+                                chars.insert(c);
+                            }
+                        }
+                    }
+                    keys.insert(style.key);
+                }
+                None => {}
+            }
+        }
+    }
+    (keys, chars)
+}
+
+/// The cells a sheet prints: its print area, else A1 to the last cell with
+/// a value or a visible format (fill or border), merges included.
+pub fn print_range(wb: &Workbook, index: usize) -> Option<CellRange> {
+    if let Some(area) = wb.print_area(index).and_then(|a| a.into_iter().next()) {
+        return Some(area);
+    }
+    let sheet = &wb.sheets[index].data;
+    let mut range: Option<CellRange> = None;
+    let mut grow = |at: CellRef| {
+        range = Some(match range {
+            None => CellRange {
+                first: at,
+                last: at,
+            },
+            Some(r) => CellRange {
+                first: CellRef::new(r.first.row.min(at.row), r.first.col.min(at.col)),
+                last: CellRef::new(r.last.row.max(at.row), r.last.col.max(at.col)),
+            },
+        });
+    };
+    for (at, cell) in &sheet.cells {
+        let xf = wb.styles.xf(cell.style);
+        let visible_format = *wb.styles.fill(xf.fill_id) != Fill::None
+            || wb.styles.border(xf.border_id).is_some_and(|b| {
+                [b.left, b.right, b.top, b.bottom]
+                    .iter()
+                    .any(|e| e.style != BorderStyle::None)
+            });
+        if cell.value != CellValue::Empty || visible_format {
+            grow(*at);
+        }
+    }
+    for m in &sheet.merges {
+        grow(m.first);
+        grow(m.last);
+    }
+    // Excel prints from A1 to the last used cell.
+    range.map(|r| CellRange {
+        first: CellRef::new(0, 0),
+        last: r.last,
+    })
+}
+
+/// Convert a workbook to PDF.
+pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, xlsx::Error> {
+    let wb = Workbook::from_bytes(bytes, Default::default())?;
+    Ok(render(&wb, options))
+}
+
+/// Draw a workbook's visible worksheets.
+pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
+    let normal_font = wb.styles.normal_font();
+    let normal = normal_font
+        .map(|f| font_name(f, &wb.theme, &wb.theme.minor))
+        .unwrap_or_else(|| "Calibri".into());
+    let normal_size = normal_font.and_then(|f| f.size).unwrap_or(11.0);
+    let ctx = Ctx {
+        wb,
+        locale: options.locale,
+        normal: normal.clone(),
+    };
+    let index = FontIndex::for_setup(&options.font_setup);
+    let printed: Vec<usize> = (0..wb.sheets.len())
+        .filter(|&i| {
+            let s = &wb.sheets[i];
+            s.state == SheetState::Visible && s.kind == SheetKind::Worksheet
+        })
+        .collect();
+    let sheets: Vec<&SheetData> = printed.iter().map(|&i| &wb.sheets[i].data).collect();
+
+    let mut doc = DocumentWriter::new();
+    let (keys, chars) = collect_fonts(&ctx, &sheets);
+    let mut keys: Vec<FontKey> = keys.into_iter().collect();
+    keys.sort_by(|a, b| (&a.name, a.bold, a.italic).cmp(&(&b.name, b.bold, b.italic)));
+    let embedded = EmbeddedFonts::new();
+    let table = FontTable::new();
+    let files = RefCell::default();
+    let font_ctx = FontContext {
+        embedded_fonts: &embedded,
+        font_table: &table,
+        used_chars: &chars,
+        word_text: false,
+        extra_glyphs: None,
+        font_index: index,
+        font_files: &files,
+    };
+    let mut fonts = Fonts {
+        entries: Vec::new(),
+        by_key: HashMap::new(),
+    };
+    for (i, key) in keys.iter().enumerate() {
+        let entry = doc.with_parts(|pdf, alloc| {
+            register_font(
+                pdf,
+                &key.name,
+                key.bold,
+                key.italic,
+                format!("F{}", i + 1),
+                &mut || alloc(),
+                &font_ctx,
+            )
+        });
+        let metrics = entry
+            .font_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|data| FontMetrics::from_font_data(&data, entry.face_index, 1.0))
+            .unwrap_or_else(|| FontMetrics::arial(1.0));
+        fonts.by_key.insert(key.clone(), fonts.entries.len());
+        fonts.entries.push((entry, metrics));
+    }
+    let resources = PageResources {
+        fonts: fonts
+            .entries
+            .iter()
+            .map(|(e, _)| (e.pdf_name.clone(), e.font_ref))
+            .collect::<Vec<(String, Ref)>>(),
+        ..Default::default()
+    };
+
+    let normal_metrics = FontMetrics::find(&normal, normal_size, index);
+    let mut pages = 0;
+    for &i in &printed {
+        let sheet = &wb.sheets[i].data;
+        let Some(range) = print_range(wb, i) else {
+            continue;
+        };
+        let grid = Grid::new(normal_metrics.clone(), &sheet.format, options.screen_dpi);
+        let range = if wb.print_area(i).is_some() {
+            range
+        } else {
+            overflow_range(&ctx, sheet, range, &fonts, &grid)
+        };
+        let cols: Vec<f32> = (range.first.col..=range.last.col)
+            .map(|c| grid.col_width(sheet, c))
+            .collect();
+        let rows: Vec<f32> = (range.first.row..=range.last.row)
+            .map(|r| grid.row_height(sheet, r, None))
+            .collect();
+        let sizes = Sizes {
+            first_col: range.first.col,
+            first_row: range.first.row,
+            cols: &cols,
+            rows: &rows,
+        };
+        let indent = normal_metrics.max_digit_width(PRINT_DPI) as f32 * PX * INDENT_PER_DIGIT;
+        for page in page::paginate(sheet, &sizes) {
+            let mut content = Content::new();
+            let drawer = PageDrawer {
+                ctx: &ctx,
+                sheet,
+                fonts: &fonts,
+                page: &page,
+                sizes: &sizes,
+                indent,
+                hidden_edges: RefCell::default(),
+            };
+            drawer.draw(&mut content);
+            doc.add_page([page.width, page.height], content, &resources);
+            pages += 1;
+        }
+    }
+    if pages == 0 {
+        // Excel refuses to print an empty workbook; a blank page keeps the
+        // output a valid PDF.
+        let (w, h) = page::paper_points(page::DEFAULT_PAPER).unwrap_or((595.32, 841.92));
+        doc.add_page([w, h], Content::new(), &PageResources::default());
+    }
+    doc.finish(&Metadata::default())
+}
+
+/// The print range grown to the columns that unwrapped text overflows
+/// into: Excel prints them (probe-cells: "Times" in I8 puts its "s" on a
+/// second page).
+fn overflow_range(
+    ctx: &Ctx,
+    sheet: &SheetData,
+    mut range: CellRange,
+    fonts: &Fonts,
+    grid: &Grid,
+) -> CellRange {
+    let empty = |at: CellRef| {
+        sheet.cell(at).is_none_or(|c| c.value == CellValue::Empty) && sheet.merge_at(at).is_none()
+    };
+    for (at, cell) in &sheet.cells {
+        if at.row < range.first.row || at.row > range.last.row || sheet.merge_at(*at).is_some() {
+            continue;
+        }
+        let align = ctx.wb.styles.xf(cell.style).alignment;
+        let leftish = matches!(
+            align.horizontal,
+            HAlign::General | HAlign::Left | HAlign::Center
+        );
+        if align.wrap_text || !leftish {
+            continue;
+        }
+        let Some(Shown::Text(runs)) = ctx.shown(cell) else {
+            continue;
+        };
+        let mut need: f32 = runs
+            .iter()
+            .map(|(t, s)| fonts.get(&s.key).0.word_width(t.trim_end(), s.size, false))
+            .sum::<f32>()
+            + TEXT_PAD;
+        if align.horizontal == HAlign::Center {
+            need = (need + grid.col_width(sheet, at.col)) / 2.0;
+        }
+        let mut have = grid.col_width(sheet, at.col);
+        let mut c = at.col;
+        while have < need && c + 1 < xlsx::refs::MAX_COLS && empty(CellRef::new(at.row, c + 1)) {
+            c += 1;
+            have += grid.col_width(sheet, c);
+        }
+        range.last.col = range.last.col.max(c);
+    }
+    range
+}
+
+struct PageDrawer<'a> {
+    ctx: &'a Ctx<'a>,
+    sheet: &'a SheetData,
+    fonts: &'a Fonts,
+    page: &'a Page,
+    sizes: &'a Sizes<'a>,
+    indent: f32,
+    /// Vertical edges (row, column on their right) that overflowing text
+    /// covers.
+    hidden_edges: RefCell<HashSet<(u32, u32)>>,
+}
+
+impl PageDrawer<'_> {
+    fn col_w(&self, c: u32) -> f32 {
+        self.sizes
+            .cols
+            .get((c.wrapping_sub(self.sizes.first_col)) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    fn row_h(&self, r: u32) -> f32 {
+        self.sizes
+            .rows
+            .get((r.wrapping_sub(self.sizes.first_row)) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Left edge of column `c` from the page's first column (may be
+    /// outside the page for merges that start before it).
+    fn x(&self, c: u32) -> f32 {
+        let first = self.page.range.first.col;
+        if c >= first {
+            (first..c).map(|k| self.col_w(k)).sum()
+        } else {
+            -(c..first).map(|k| self.col_w(k)).sum::<f32>()
+        }
+    }
+
+    /// Top edge of row `r`, downward from the page's first row.
+    fn y(&self, r: u32) -> f32 {
+        let first = self.page.range.first.row;
+        if r >= first {
+            (first..r).map(|k| self.row_h(k)).sum()
+        } else {
+            -(r..first).map(|k| self.row_h(k)).sum::<f32>()
+        }
+    }
+
+    /// The merge a cell belongs to.
+    fn merge(&self, at: CellRef) -> Option<&CellRange> {
+        self.sheet.merge_at(at)
+    }
+
+    /// A cell's rectangle (its merge's when merged): x, y down, w, h.
+    fn rect(&self, at: CellRef) -> (f32, f32, f32, f32) {
+        let (first, last) = match self.merge(at) {
+            Some(m) => (m.first, m.last),
+            None => (at, at),
+        };
+        let x = self.x(first.col);
+        let y = self.y(first.row);
+        (x, y, self.x(last.col + 1) - x, self.y(last.row + 1) - y)
+    }
+
+    fn draw(&self, content: &mut Content) {
+        let p = self.page;
+        let s = p.scale;
+        let r = p.range;
+        let width = self.x(r.last.col + 1);
+        let height = self.y(r.last.row + 1);
+        content.save_state();
+        content.transform([s, 0.0, 0.0, s, p.origin.0, p.origin.1]);
+        // Grid space: x right, y down from the page's first cell (flip).
+        content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+        content.rect(-2.0, -2.0, width + 4.0, height + 4.0);
+        content.clip_nonzero();
+        content.end_path();
+        self.draw_fills(content);
+        self.draw_text(content);
+        self.draw_borders(content);
+        content.restore_state();
+    }
+
+    fn cells(&self) -> impl Iterator<Item = CellRef> + '_ {
+        let r = self.page.range;
+        (r.first.row..=r.last.row)
+            .flat_map(move |row| (r.first.col..=r.last.col).map(move |col| CellRef::new(row, col)))
+            .filter(|at| self.row_h(at.row) > 0.0 && self.col_w(at.col) > 0.0)
+    }
+
+    fn draw_fills(&self, content: &mut Content) {
+        let wb = self.ctx.wb;
+        for at in self.cells() {
+            // A merge takes its top-left cell's fill, drawn once.
+            let owner = match self.merge(at) {
+                Some(m) if m.first != at => {
+                    let r = self.page.range;
+                    // Drawn at the merge's first visible cell on this page.
+                    let first_here =
+                        CellRef::new(m.first.row.max(r.first.row), m.first.col.max(r.first.col));
+                    if at != first_here {
+                        continue;
+                    }
+                    m.first
+                }
+                _ => at,
+            };
+            let xf = wb.styles.xf(self.ctx.style_at(self.sheet, owner));
+            let Some(rgb) = fill_color(wb.styles.fill(xf.fill_id), wb) else {
+                continue;
+            };
+            let (x, y, w, h) = self.rect(owner);
+            set_fill(content, rgb);
+            content.rect(x, y, w, h);
+            content.fill_nonzero();
+        }
+    }
+
+    fn draw_text(&self, content: &mut Content) {
+        let r = self.page.range;
+        for row in r.first.row..=r.last.row {
+            if self.row_h(row) <= 0.0 {
+                continue;
+            }
+            // Bottom-aligned single lines share the row's lowest baseline.
+            let mut row_descent: f32 = 0.0;
+            let mut items = Vec::new();
+            for (at, cell) in self
+                .sheet
+                .cells
+                .range(CellRef::new(row, 0)..=CellRef::new(row, u32::MAX))
+            {
+                if self.col_w(at.col) <= 0.0 && self.merge(*at).is_none() {
+                    continue;
+                }
+                if let Some(m) = self.merge(*at)
+                    && m.first != *at
+                {
+                    continue;
+                }
+                let Some(shown) = self.ctx.shown(cell) else {
+                    continue;
+                };
+                let align = self.ctx.wb.styles.xf(cell.style).alignment;
+                if align.vertical == VAlign::Bottom && !align.wrap_text {
+                    let styles: Vec<&TextStyle> = match &shown {
+                        Shown::Text(runs) => runs.iter().map(|(_, s)| s).collect(),
+                        Shown::Value { style, .. } => vec![style],
+                    };
+                    for s in styles {
+                        let (lb, _) = line_box(&self.fonts.get(&s.key).1, s.size);
+                        row_descent = row_descent.max(lb.descent);
+                    }
+                }
+                items.push((*at, shown, align));
+            }
+            for (at, shown, align) in items {
+                self.draw_cell(content, at, shown, align, row_descent);
+            }
+        }
+    }
+
+    fn is_empty(&self, at: CellRef) -> bool {
+        self.sheet
+            .cell(at)
+            .is_none_or(|c| c.value == CellValue::Empty)
+            && self.merge(at).is_none()
+    }
+
+    fn draw_cell(
+        &self,
+        content: &mut Content,
+        at: CellRef,
+        shown: Shown,
+        align: Alignment,
+        row_descent: f32,
+    ) {
+        let (x, y, w, h) = self.rect(at);
+        let numeric = matches!(shown, Shown::Value { .. });
+        let halign = match align.horizontal {
+            // General: numbers and dates right, booleans and errors centred,
+            // text left.
+            HAlign::General => match &shown {
+                Shown::Value { .. } if is_number(self.sheet.cell(at).map(|c| &c.value)) => {
+                    Align::Right
+                }
+                Shown::Value { .. } => Align::Center,
+                Shown::Text(_) => Align::Left,
+            },
+            HAlign::Left | HAlign::Fill => Align::Left,
+            HAlign::Center | HAlign::CenterContinuous => Align::Center,
+            HAlign::Right => Align::Right,
+            HAlign::Justify | HAlign::Distributed => Align::Justify,
+        };
+        let indent = align.indent as f32 * self.indent;
+        let inner = (w - 2.0 * TEXT_PAD - indent).max(0.0);
+        let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
+
+        let (spans_src, mut clip) = match shown {
+            Shown::Text(runs) => {
+                // Unwrapped text runs on into empty neighbours.
+                let mut left = x;
+                let mut right = x + w;
+                if !wrap && self.merge(at).is_none() {
+                    // Across the whole print range: text from a cell on
+                    // another page continues on this one.
+                    let page_first = self.sizes.first_col;
+                    let page_last = page_first + self.sizes.cols.len() as u32 - 1;
+                    if matches!(halign, Align::Left | Align::Center) {
+                        let mut c = at.col + 1;
+                        while c <= page_last && self.is_empty(CellRef::new(at.row, c)) {
+                            right += self.col_w(c);
+                            c += 1;
+                        }
+                    }
+                    if matches!(halign, Align::Right | Align::Center) {
+                        let mut c = at.col;
+                        while c > page_first && self.is_empty(CellRef::new(at.row, c - 1)) {
+                            c -= 1;
+                            left -= self.col_w(c);
+                        }
+                    }
+                }
+                (runs, (left, right))
+            }
+            Shown::Value {
+                parts,
+                general,
+                style,
+            } => {
+                let text = self.fit_value(&parts, general, &style, inner);
+                (vec![(text, style)], (x, x + w))
+            }
+        };
+        clip.0 += EDGE_INSET;
+        clip.1 -= EDGE_INSET;
+
+        let spans: Vec<Span> = spans_src
+            .iter()
+            .map(|(t, s)| {
+                let (font, metrics) = self.fonts.get(&s.key);
+                let (lb, _) = line_box(metrics, s.size);
+                Span {
+                    text: t,
+                    font,
+                    size: s.size,
+                    color: s.color,
+                    line_box: lb,
+                    kern: false,
+                }
+            })
+            .collect();
+        let style = ParagraphStyle {
+            align: halign,
+            ..ParagraphStyle::default()
+        };
+        let para = layout(&spans, inner, wrap && !numeric, &style);
+        let Some(first) = para.lines.first() else {
+            return;
+        };
+        let (first_style, first_metrics) = {
+            let s = &spans_src[0].1;
+            (s, &self.fonts.get(&s.key).1)
+        };
+        let (_, gdi_descent) = line_box(first_metrics, first_style.size);
+        let top = match align.vertical {
+            VAlign::Top | VAlign::Justify | VAlign::Distributed => y + TOP_PAD,
+            VAlign::Center => {
+                let last = para.lines.last().unwrap_or(first);
+                let block = last.baseline + gdi_descent;
+                y + (h - block) / 2.0
+            }
+            VAlign::Bottom if para.lines.len() == 1 && !wrap => {
+                y + h - row_descent.max(first.height - first.baseline) - first.baseline
+            }
+            VAlign::Bottom => y + h - para.height,
+        };
+        let left = x + TEXT_PAD + if halign == Align::Right { 0.0 } else { indent };
+
+        content.save_state();
+        content.rect(clip.0, y, (clip.1 - clip.0).max(0.0), h);
+        content.clip_nonzero();
+        content.end_path();
+        // draw_paragraph works in PDF space (y up): flip back around the
+        // paragraph's top.
+        content.save_state();
+        content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * top]);
+        draw_paragraph(content, &para, &spans, left, top);
+        content.restore_state();
+        self.decorate(content, &para, &spans_src, left, top);
+        content.restore_state();
+        // Text that runs past its cell hides the vertical edges it crosses.
+        if let Some((l, r)) = para.extent() {
+            let (l, r) = ((left + l).max(clip.0), (left + r).min(clip.1));
+            let range = self.page.range;
+            let mut hidden = self.hidden_edges.borrow_mut();
+            for c in range.first.col..=range.last.col + 1 {
+                let edge = self.x(c);
+                if edge > l + 0.01 && edge < r - 0.01 {
+                    hidden.insert((at.row, c));
+                }
+            }
+        }
+    }
+
+    /// A number's text, or what Excel shows when it does not fit: General
+    /// with fewer digits, else `#` repeated across the cell.
+    fn fit_value(
+        &self,
+        parts: &[Part],
+        general: Option<f64>,
+        style: &TextStyle,
+        room: f32,
+    ) -> String {
+        let (font, _) = self.fonts.get(&style.key);
+        let width = |s: &str| font.word_width(s, style.size, false);
+        let char_w = |c: char| font.char_width_1000(c) * style.size / 1000.0;
+        let fixed: f32 = parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) => width(t),
+                Part::Space(c) => char_w(*c),
+                Part::Fill(_) => 0.0,
+            })
+            .sum();
+        let hashes = || {
+            let n = (room / char_w('#').max(0.1)).floor().max(1.0) as usize;
+            "#".repeat(n.min(255))
+        };
+        if parts == [Part::Fill('#')] {
+            return hashes();
+        }
+        if fixed > room + 0.01 {
+            if let Some(v) = general {
+                for chars in (1..11).rev() {
+                    if let Some(s) = numfmt::general_number(v, chars, self.ctx.locale)
+                        && width(&s) <= room + 0.01
+                    {
+                        return s;
+                    }
+                }
+            }
+            return hashes();
+        }
+        let mut out = String::new();
+        let mut filled = false;
+        for p in parts {
+            match p {
+                Part::Text(t) => out.push_str(t),
+                // Blank as wide as the character: spaces come close.
+                Part::Space(c) => {
+                    let n = (char_w(*c) / char_w(' ').max(0.1)).round().max(1.0) as usize;
+                    out.extend(std::iter::repeat_n(' ', n));
+                }
+                Part::Fill(c) if !filled => {
+                    filled = true;
+                    let n = ((room - fixed) / char_w(*c).max(0.1)).floor().max(0.0) as usize;
+                    out.extend(std::iter::repeat_n(*c, n.min(512)));
+                }
+                Part::Fill(_) => {}
+            }
+        }
+        out
+    }
+
+    /// Underlines and strikethroughs, from the font's own metrics.
+    fn decorate(
+        &self,
+        content: &mut Content,
+        para: &text_layout::Paragraph,
+        runs: &[(String, TextStyle)],
+        left: f32,
+        top: f32,
+    ) {
+        for line in &para.lines {
+            for frag in &line.fragments {
+                let s = &runs[frag.span].1;
+                if s.underline == Underline::None && !s.strike {
+                    continue;
+                }
+                let (font, _) = self.fonts.get(&s.key);
+                let baseline = top + line.baseline;
+                let x = left + frag.x;
+                set_fill(content, s.color);
+                let round = |v: f32| ((v / PX).round().max(1.0)) * PX;
+                let (pos, thick) = font.underline.map_or((0.065, 0.022), |(p, t, _)| (p, t));
+                let pos = round(pos * s.size);
+                let thick = round(thick * s.size);
+                match s.underline {
+                    Underline::None => {}
+                    Underline::Single | Underline::SingleAccounting => {
+                        content.rect(x, baseline + pos, frag.width, thick);
+                    }
+                    Underline::Double | Underline::DoubleAccounting => {
+                        content.rect(x, baseline + pos, frag.width, thick);
+                        content.rect(x, baseline + pos + 2.0 * thick, frag.width, thick);
+                    }
+                }
+                if s.strike {
+                    let (pos, size) = font.strikeout.unwrap_or((0.26, 0.05));
+                    content.rect(
+                        x,
+                        baseline - round(pos * s.size),
+                        frag.width,
+                        round(size * s.size),
+                    );
+                }
+                content.fill_nonzero();
+            }
+        }
+    }
+
+    /// The edge between `a` and `b` (`a` left of or above `b`): `b`'s own
+    /// side wins over `a`'s (Excel stores one of them; for files that set
+    /// both, unmeasured).
+    fn edge(&self, a: Option<CellRef>, b: Option<CellRef>, vertical: bool) -> Option<Edge> {
+        if let (Some(a), Some(b)) = (a, b)
+            && let (Some(ma), Some(mb)) = (self.merge(a), self.merge(b))
+            && ma == mb
+        {
+            return None;
+        }
+        let border = |at: CellRef| {
+            let xf = self.ctx.wb.styles.xf(self.ctx.style_at(self.sheet, at));
+            self.ctx.wb.styles.border(xf.border_id).cloned()
+        };
+        let from_b = b
+            .and_then(border)
+            .map(|bd| if vertical { bd.left } else { bd.top });
+        let from_a = a
+            .and_then(border)
+            .map(|bd| if vertical { bd.right } else { bd.bottom });
+        [from_b, from_a]
+            .into_iter()
+            .flatten()
+            .find(|e| e.style != BorderStyle::None)
+    }
+
+    /// Borders, each run of equal edges along a grid line as one line (so
+    /// dashes keep their phase and joints do not overlap). Vertical edges
+    /// that overflowing text crosses are not drawn, as in Excel.
+    fn draw_borders(&self, content: &mut Content) {
+        let r = self.page.range;
+        let prev = |v: u32| v.checked_sub(1);
+        let hidden = self.hidden_edges.borrow();
+        for col in r.first.col..=r.last.col + 1 {
+            let x = self.x(col);
+            let mut run: Option<(Edge, f32, f32)> = None;
+            for row in r.first.row..=r.last.row {
+                let h = self.row_h(row);
+                if h <= 0.0 {
+                    continue;
+                }
+                let y = self.y(row);
+                let a = prev(col).map(|c| CellRef::new(row, c));
+                let b = Some(CellRef::new(row, col));
+                let edge = if hidden.contains(&(row, col)) {
+                    None
+                } else {
+                    self.edge(a, b, true)
+                };
+                run = self.extend_run(content, run, edge, y, y + h, |c, e, from, to| {
+                    self.stroke_edge(c, e, (x, from), (x, to))
+                });
+            }
+            if let Some((e, from, to)) = run {
+                self.stroke_edge(content, e, (x, from), (x, to));
+            }
+        }
+        for row in r.first.row..=r.last.row + 1 {
+            let y = self.y(row);
+            let mut run: Option<(Edge, f32, f32)> = None;
+            for col in r.first.col..=r.last.col {
+                let w = self.col_w(col);
+                if w <= 0.0 {
+                    continue;
+                }
+                let x = self.x(col);
+                let a = prev(row).map(|rw| CellRef::new(rw, col));
+                let edge = self.edge(a, Some(CellRef::new(row, col)), false);
+                run = self.extend_run(content, run, edge, x, x + w, |c, e, from, to| {
+                    self.stroke_edge(c, e, (from, y), (to, y))
+                });
+            }
+            if let Some((e, from, to)) = run {
+                self.stroke_edge(content, e, (from, y), (to, y));
+            }
+        }
+    }
+
+    /// Continue `run` with the edge from `from` to `to`, drawing the run
+    /// when the edge differs or there is none.
+    fn extend_run(
+        &self,
+        content: &mut Content,
+        run: Option<(Edge, f32, f32)>,
+        edge: Option<Edge>,
+        from: f32,
+        to: f32,
+        draw: impl Fn(&mut Content, Edge, f32, f32),
+    ) -> Option<(Edge, f32, f32)> {
+        match (run, edge) {
+            (Some((e, a, b)), Some(next)) if e == next && (b - from).abs() < 0.01 => {
+                Some((e, a, to))
+            }
+            (run, edge) => {
+                if let Some((e, a, b)) = run {
+                    draw(content, e, a, b);
+                }
+                edge.map(|e| (e, from, to))
+            }
+        }
+    }
+
+    fn stroke_edge(&self, content: &mut Content, e: Edge, from: (f32, f32), to: (f32, f32)) {
+        let wb = self.ctx.wb;
+        let rgb = color::resolve(e.color.as_ref(), Role::Foreground, &wb.styles, &wb.theme);
+        let [cr, cg, cb] = rgb.map(|v| f32::from(v) / 255.0);
+        let thin = 8.0 * PX;
+        let (width, dash): (f32, &[f32]) = match e.style {
+            BorderStyle::None => return,
+            BorderStyle::Thin => (thin, &[]),
+            BorderStyle::Medium => (2.0 * thin, &[]),
+            BorderStyle::Thick => (3.0 * thin, &[]),
+            BorderStyle::Hair => (PX, &[]),
+            BorderStyle::Double => (thin, &[]),
+            BorderStyle::Dashed => (thin, &[2.88, 0.96]),
+            BorderStyle::Dotted => (thin, &[0.96, 0.96]),
+            BorderStyle::MediumDashed => (2.0 * thin, &[5.76, 1.92]),
+            BorderStyle::DashDot => (thin, &[2.88, 0.96, 0.96, 0.96]),
+            BorderStyle::MediumDashDot | BorderStyle::SlantDashDot => {
+                (2.0 * thin, &[5.76, 1.92, 1.92, 1.92])
+            }
+            BorderStyle::DashDotDot => (thin, &[2.88, 0.96, 0.96, 0.96, 0.96, 0.96]),
+            BorderStyle::MediumDashDotDot => (2.0 * thin, &[5.76, 1.92, 1.92, 1.92, 1.92, 1.92]),
+        };
+        let horizontal = from.1 == to.1;
+        // Solid lines run half their width past each end to close corners.
+        let ext = if dash.is_empty() { width / 2.0 } else { 0.0 };
+        let line = |content: &mut Content, offset: f32| {
+            let (a, b) = if horizontal {
+                ((from.0 - ext, from.1 + offset), (to.0 + ext, to.1 + offset))
+            } else {
+                ((from.0 + offset, from.1 - ext), (to.0 + offset, to.1 + ext))
+            };
+            content.move_to(a.0, a.1);
+            content.line_to(b.0, b.1);
+        };
+        content.save_state();
+        content.set_stroke_rgb(cr, cg, cb);
+        content.set_line_width(width);
+        if !dash.is_empty() {
+            content.set_dash_pattern(dash.iter().copied(), 0.0);
+        }
+        if e.style == BorderStyle::Double {
+            line(content, -thin);
+            line(content, thin);
+        } else {
+            line(content, 0.0);
+        }
+        content.stroke();
+        content.restore_state();
+    }
+}
+
+fn is_number(v: Option<&CellValue>) -> bool {
+    matches!(v, Some(CellValue::Number(_) | CellValue::Date(_)))
+}
+
+fn set_fill(content: &mut Content, rgb: [u8; 3]) {
+    let [r, g, b] = rgb.map(|v| f32::from(v) / 255.0);
+    content.set_fill_rgb(r, g, b);
+}
+
+/// A fill's colour; patterns blend their colour over the background by the
+/// pattern's ink coverage (drawn as a flat tint, not the dot pattern).
+fn fill_color(fill: &Fill, wb: &Workbook) -> Option<[u8; 3]> {
+    let res = |c, role| color::resolve(c, role, &wb.styles, &wb.theme);
+    match fill {
+        Fill::None => None,
+        Fill::Pattern { pattern, fg, bg } => {
+            let fg = res(fg.as_ref(), Role::Foreground);
+            if *pattern == Pattern::Solid {
+                return Some(fg);
+            }
+            let bg = res(bg.as_ref(), Role::Background);
+            let coverage = match pattern {
+                Pattern::Gray0625 => 0.0625,
+                Pattern::Gray125 => 0.125,
+                Pattern::LightGray => 0.25,
+                Pattern::MediumGray => 0.5,
+                Pattern::DarkGray => 0.75,
+                Pattern::LightHorizontal
+                | Pattern::LightVertical
+                | Pattern::LightDown
+                | Pattern::LightUp => 0.25,
+                Pattern::LightGrid | Pattern::LightTrellis => 0.44,
+                Pattern::DarkHorizontal
+                | Pattern::DarkVertical
+                | Pattern::DarkDown
+                | Pattern::DarkUp => 0.5,
+                Pattern::DarkGrid | Pattern::DarkTrellis => 0.75,
+                Pattern::None | Pattern::Solid => 1.0,
+            };
+            let mix = |f: u8, b: u8| {
+                (f32::from(f) * coverage + f32::from(b) * (1.0 - coverage)).round() as u8
+            };
+            Some([mix(fg[0], bg[0]), mix(fg[1], bg[1]), mix(fg[2], bg[2])])
+        }
+        Fill::Gradient(g) => {
+            let n = g.stops.len().max(1) as f32;
+            let mut sum = [0.0f32; 3];
+            for (_, c) in &g.stops {
+                let rgb = res(Some(c), Role::Background);
+                for k in 0..3 {
+                    sum[k] += f32::from(rgb[k]);
+                }
+            }
+            (!g.stops.is_empty()).then(|| sum.map(|v| (v / n).round() as u8))
+        }
+    }
+}

@@ -10,3 +10,10 @@ publish.workspace = true
 xlsx.workspace = true
 office-fonts.workspace = true
 ttf-parser.workspace = true
+drawingml.workspace = true
+pdf-out.workspace = true
+pdf-writer.workspace = true
+text-layout.workspace = true
+
+[dev-dependencies]
+lopdf = "0.47"

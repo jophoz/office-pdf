@@ -8,3 +8,4 @@ publish.workspace = true
 
 [dependencies]
 image.workspace = true
+xlsx-pdf.workspace = true

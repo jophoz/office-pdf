@@ -127,7 +127,7 @@ fn parse_basics() {
 
     // Page.
     let p = &s.page_setup;
-    assert_eq!(p.paper_size, 9);
+    assert_eq!(p.paper_size, Some(9));
     assert_eq!(p.orientation, Orientation::Landscape);
     assert!(p.fit_to_page);
     assert_eq!((p.fit_to_width, p.fit_to_height), (1, 0));
