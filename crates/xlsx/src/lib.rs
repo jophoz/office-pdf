@@ -1,16 +1,18 @@
-//! SpreadsheetML reader for the XLSX converter (roadmap X1).
+//! SpreadsheetML reader for the XLSX converter (roadmap X1), and the number
+//! formatter ([`numfmt`], X2).
 //!
-//! [`Workbook::open`] reads a package through `opc` (which caps part sizes):
-//! `xl/workbook.xml` (sheets, defined names, `date1904`), the shared string
-//! table, `styles.xml`, the theme and every worksheet. Values are the cached
-//! results Excel wrote (`<v>`); formulas are not evaluated. Colours and
-//! number formats stay as written: resolving them is X2 and X4.
+//! [`Workbook::from_bytes`] (or [`Workbook::read`]) reads a package through
+//! `opc` (which caps part sizes): `xl/workbook.xml` (sheets, defined names,
+//! `date1904`), the shared string table, `styles.xml`, the theme and every
+//! worksheet. Values are the cached results Excel wrote (`<v>`); formulas
+//! are not evaluated. Colours stay as written: resolving them is X4.
 //!
 //! Malformed input never panics. A missing or unreadable workbook part is an
 //! error; a missing styles, strings or theme part reads as empty, and a
 //! sheet whose part is missing or not XML is kept empty with
 //! [`Sheet::error`] saying why.
 
+pub mod numfmt;
 pub mod refs;
 pub mod sheet;
 pub mod strings;

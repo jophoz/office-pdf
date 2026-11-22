@@ -27,8 +27,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 - [x] **X1 Parse**: crate `xlsx` (`Workbook::from_bytes`), testado contra
   `xlsx/parse-basics` e as outras fixtures do Excel.
-- [ ] X2 Formatação de números (geral, decimais, milhar, %, datas, IDs
-  embutidos 0–49, uma localidade).
+- [x] **X2 Formatação de números**: `xlsx::numfmt` (pt-BR), conferido com
+  568 valores exibidos pelo Excel (`xlsx/probe-number-formats`).
 - [ ] X3 Grade: largura pela *maximum digit width* da fonte Normal, alturas
   automáticas, ocultos.
 - [ ] X4 Desenho: preenchimentos, bordas (com conflito), texto (alinhamento,
@@ -50,6 +50,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Pendências pequenas
 
+- `xlsx::numfmt`: sem medição ainda os embutidos de moeda (5–8, 41–44 sem
+  código), os do Leste Asiático (27–36, 50–81), a troca de idioma
+  `[$-409]` (os nomes de mês ficam os do pt-BR), `[DBNum]`, calendários e
+  `am/pm` minúsculo. O código é analisado a cada célula; cachear por id se
+  pesar.
 - `xlsx`: a planilha é lida inteira num DOM do roxmltree (até o limite de
   256 MB por parte do `opc`); planilhas enormes vão pedir leitura em fluxo.
   Fora do X1: `dxfs` e formatação condicional, validação de dados,

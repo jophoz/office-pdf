@@ -178,3 +178,52 @@ Conclusões:
   `text_layout::powerpoint_kerns`; o `Span::new` vem sem kerning.
 - `Font2.Kerning = 12` pelo COM não grava `kern` quando o valor herdado já é
   1200.
+
+## Formatos de número
+
+Caso `xlsx/probe-number-formats`: 71 formatos (os embutidos e códigos
+próprios, gravados em sintaxe en-US por `Set-ComInvariant`) aplicados a
+séries de valores. O `generate.ps1` grava em `expected.tsv` o `Range.Text` de
+cada célula, e `crates/xlsx/tests/numfmt.rs` compara o formatador com ele (os
+568 valores conferem). Os textos do `reference.pdf` são os mesmos do
+`Range.Text`.
+
+Conclusões (Excel pt-BR):
+- **Separadores**: vírgula decimal, ponto de milhar. Booleanos `VERDADEIRO` e
+  `FALSO`; erros traduzidos (`#N/D`, `#NÚM!`, `#VALOR!`, `#NOME?`, `#NULO!`;
+  `#DIV/0!` igual). O arquivo guarda os nomes em inglês.
+- **Embutidos que o Excel grava sem código**: 0–4, 9–22 e 45–49. Os 14–22
+  dependem do idioma: 14 `dd/mm/yyyy`, 15 `dd/mmm/yy`, 16 `dd/mmm`, 17
+  `mmm/yy`, 18 `h:mm AM/PM`, 19 `h:mm:ss AM/PM`, 20 `hh:mm`, 21 `hh:mm:ss`,
+  22 `dd/mm/yyyy hh:mm`. Os de 37–44 (contábil) ele grava com o código
+  explícito, já em pt-BR (`_-* #,##0_-;…`).
+- **Arredondamento**: meio para longe do zero, sobre 15 dígitos
+  significativos (0,125 com `0.00` dá `0,13`; o `{:.2}` do Rust daria 0,12).
+- **Sinal**: com uma seção, o `-` vai antes de tudo (`-R$ 1.234,57`); a
+  segunda seção de um código sem condição recebe o valor absoluto
+  (`0;[Red]-0`); com condições, o valor vai com sinal (`[>=1000]…;0` mostra
+  `-1235`). **Um valor que arredonda para zero perde o sinal** (`#,##0,,"M"`
+  com −1234 dá `0M`; `0.00` com −0,001 dá `0,00`).
+- **Geral**: 11 caracteres sem contar o sinal (`-0,333333333`). Se o
+  arredondamento passa de 11 dígitos, vira científico com até 6 dígitos
+  significativos (`99999999999,5` → `1E+11`; `123456789012` →
+  `1,23457E+11`); abaixo de 10⁻⁴, decimal só quando nada se perde
+  (`0,00001234`, mas `1E-10`). A redução pela largura da coluna fica para o X4.
+- **Científico**: o expoente é múltiplo do número de casas inteiras
+  (`##0.0E+0` → `125,0E-3`); zero mostra todas como `0` (`000,0E+0`); `E-`
+  omite o `+`.
+- **Frações**: a mais próxima com denominador de até tantos dígitos quantos
+  `?` (`# ?/?`: 0,5678 → `4/7`; `# ??/??` → `46/81`); denominador fixo sem
+  simplificar (`?/8`: 0,75 → `6/8`). Fração zero vira espaços da mesma
+  largura, e a parte inteira zero aparece como `0` só nesse caso (`0    `,
+  mas ` 1/8`).
+- **Datas**: serial 0 é `00/01/1900` e 60 é `29/02/1900`; o dia da semana
+  conta o serial 1 como domingo. Fora de 0 ≤ serial < 2958466 (31/12/9999),
+  `####` na largura da célula. O tempo arredonda para a menor unidade
+  mostrada antes de separar data e hora (45678,99999999 → `22/01/2025`).
+- **Texto**: com 4 seções, a quarta; senão, a seção que tem `@`; senão o
+  texto puro. Booleanos passam pela seção de texto (`"x"@` → `xVERDADEIRO`).
+  Um número sob uma seção de texto (`"Pre"@"Pós"`) sai em Geral, sem os
+  literais.
+- No PDF de `parse-basics`, o `VERDADEIRO` que não coube na coluna saiu
+  `#########`, como um número: o X4 trata texto de booleano como número.

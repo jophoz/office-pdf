@@ -41,10 +41,8 @@ impl Color {
             ColorKind::Argb(argb)
         } else if let Some(t) = u32_attr(node, "theme") {
             ColorKind::Theme(t)
-        } else if let Some(i) = u32_attr(node, "indexed") {
-            ColorKind::Indexed(i)
         } else {
-            return None;
+            ColorKind::Indexed(u32_attr(node, "indexed")?)
         };
         Some(Self {
             kind,
