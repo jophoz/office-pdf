@@ -1,0 +1,142 @@
+use crate::common;
+
+use crate::common::text_boundary::TextBoundary;
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::path::Path;
+
+struct CaseResult {
+    name: String,
+    tb: TextBoundary,
+}
+
+fn analyze_fixture(fixture_dir: &Path) -> Option<CaseResult> {
+    let name = common::case_key(fixture_dir);
+    let reference_pdf = fixture_dir.join("reference.pdf");
+    if !reference_pdf.exists() {
+        println!("  [SKIP] {name}: no reference.pdf");
+        return None;
+    }
+    let generated_pdf = common::generated_pdf_or_skip(fixture_dir, &name)?;
+    let cache = common::output_dir(fixture_dir).join("text_boundary.json");
+    let tb = common::cached(&cache, &[&reference_pdf, &generated_pdf], || {
+        Some(common::text_boundary::analyze(
+            &reference_pdf,
+            &generated_pdf,
+        ))
+    })?;
+    Some(CaseResult { name, tb })
+}
+
+#[test]
+fn text_boundaries_match() {
+    let _ = env_logger::try_init();
+    let fixtures = common::discover_fixtures().expect("Failed to read tests/fixtures");
+    if fixtures.is_empty() {
+        return;
+    }
+
+    let baselines = common::read_baselines();
+    let prev_scores: HashMap<String, f64> = baselines
+        .iter()
+        .filter_map(|(k, v)| v.text_boundary.map(|t| (k.clone(), t)))
+        .collect();
+
+    let mut results: Vec<CaseResult> = fixtures
+        .par_iter()
+        .filter_map(|fixture_dir| analyze_fixture(fixture_dir))
+        .collect();
+    results.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let name_w = common::name_width(results.iter().map(|r| r.name.as_str()), 4);
+    println!(
+        "\n  {:<name_w$}  Pages  Breaks  Max drift      Lines  Match  Delta",
+        "Case"
+    );
+
+    for r in &results {
+        let pages_str = if r.tb.ref_pages == r.tb.gen_pages {
+            format!("{}", r.tb.ref_pages)
+        } else {
+            format!("{}/{}", r.tb.ref_pages, r.tb.gen_pages)
+        };
+
+        let breaks_str = if r.tb.ref_pages <= 1 {
+            "-".to_string()
+        } else if r.tb.max_break_drift == 0 {
+            "OK".to_string()
+        } else {
+            "MISS".to_string()
+        };
+
+        let drift_str = if r.tb.ref_pages <= 1 {
+            "-".to_string()
+        } else if r.tb.max_break_drift == 0 {
+            "0".to_string()
+        } else {
+            let abs = r.tb.max_break_drift.unsigned_abs();
+            let pct = abs as f64 / r.tb.total_words.max(1) as f64 * 100.0;
+            format!("{abs}w ({pct:.1}%)")
+        };
+
+        let line_pct = r.tb.line_match_pct();
+        let line_pct_str = line_pct.map_or("n/a".to_string(), |p| format!("{:.0}%", p * 100.0));
+        let delta = line_pct.map_or(String::new(), |p| {
+            common::delta_str(p, prev_scores.get(&r.name).copied())
+        });
+
+        println!(
+            "  {:<name_w$}  {:>5}  {:>6}  {:>12}  {:>5}  {:>5}  {:<9}",
+            r.name, pages_str, breaks_str, drift_str, r.tb.total_lines, line_pct_str, delta
+        );
+    }
+
+    let mut baseline_updates: HashMap<String, common::Baselines> = HashMap::new();
+    for r in &results {
+        baseline_updates.insert(
+            r.name.clone(),
+            common::Baselines {
+                text_boundary: r.tb.line_match_pct(),
+                ..Default::default()
+            },
+        );
+    }
+    common::write_latest_scores(&baseline_updates);
+
+    let regressions = common::regressions(
+        results
+            .iter()
+            .filter_map(|r| Some((r.name.as_str(), r.tb.line_match_pct()?))),
+        &prev_scores,
+    );
+    if !regressions.is_empty() {
+        println!("  REGRESSION in: {}", regressions.join(", "));
+    }
+
+    let page_mismatches: Vec<String> = results
+        .iter()
+        .filter(|r| r.tb.ref_pages != r.tb.gen_pages)
+        .map(|r| {
+            format!(
+                "{} (ref={}, gen={})",
+                r.name, r.tb.ref_pages, r.tb.gen_pages
+            )
+        })
+        .collect();
+    if !page_mismatches.is_empty() {
+        println!("  PAGE COUNT MISMATCH: {}", page_mismatches.join(", "));
+    }
+}
+
+#[test]
+fn an_actual_pdf_self_comparison_measures_text_lines() {
+    let reference = Path::new("tests/fixtures/cases/case1/reference.pdf");
+    let metrics = common::text_boundary::analyze(reference, reference);
+    assert!(metrics.total_words > 0);
+    assert!(
+        metrics.total_lines > 0,
+        "a successful mutool run must measure actual lines"
+    );
+    assert_eq!(metrics.ref_pages, metrics.gen_pages);
+    assert_eq!(metrics.line_match_pct(), Some(1.0));
+}

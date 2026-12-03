@@ -1,0 +1,10 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": true,
+    "filesystem": {
+      "allowWrite": ["./", "//tmp", "~/Library/Caches/docxide-pdf", "~/.cargo"],
+      "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"]
+    }
+  }
+}
