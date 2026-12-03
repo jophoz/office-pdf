@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use docxide_pdf;
 pub use xlsx_pdf;
@@ -30,6 +31,9 @@ pub enum Error {
     Unsupported(Format),
     Docx(docxide_pdf::Error),
     Xlsx(xlsx_pdf::Error),
+    /// Um bug: o conversor do DOCX entrou em pânico com esta mensagem (o do
+    /// XLSX devolve [`xlsx_pdf::Error::Panic`]).
+    Panic(String),
 }
 
 impl fmt::Display for Error {
@@ -40,6 +44,7 @@ impl fmt::Display for Error {
             Error::Unsupported(format) => write!(f, "{format:?} conversion is not available yet"),
             Error::Docx(e) => e.fmt(f),
             Error::Xlsx(e) => e.fmt(f),
+            Error::Panic(m) => write!(f, "the converter failed: {m}"),
         }
     }
 }
@@ -111,7 +116,18 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
             let options = docxide_pdf::ConvertOptions::new()
                 .font_dirs(fonts.dirs)
                 .font_cache(fonts.cache);
-            Ok(docxide_pdf::convert(&bytes, &options)?.pdf)
+            // O docxide não captura pânicos: a entrada malformada não pode
+            // derrubar o processo.
+            let result = catch_unwind(AssertUnwindSafe(|| docxide_pdf::convert(&bytes, &options)))
+                .map_err(|payload| {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    Error::Panic(message)
+                })?;
+            Ok(result?.pdf)
         }
         Format::Xlsx => Ok(xlsx_pdf::convert(bytes, &xlsx_pdf::Options::default())?),
         Format::Pptx => Err(Error::Unsupported(Format::Pptx)),

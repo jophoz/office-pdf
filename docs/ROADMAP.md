@@ -23,8 +23,19 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 - [ ] **Robustez**: o XLSX já tem a fronteira (`xlsx_pdf::error`: pânico
   vira erro, limite de páginas e prazo cooperativo no desenho) e testes de
   mutação das fixtures (`crates/xlsx-pdf/tests/robustness.rs`,
-  `OFFICE_PDF_FUZZ_ROUNDS`). Falta: prazo durante a leitura, fuzz guiado
-  por cobertura (cargo-fuzz, em Linux) e o mesmo para o PPTX.
+  `OFFICE_PDF_FUZZ_ROUNDS`). Na entrada única (`office_pdf::convert`), um
+  pânico do docxide vira `Error::Panic`, e `crates/office-pdf/tests/robustness.rs`
+  danifica uma amostra dos casos do docxide (`OFFICE_PDF_FUZZ_CASES`) e
+  lista os pânicos dele (`OFFICE_PDF_FUZZ_TRACE=<arquivo>` guarda o
+  documento em conversão, para achar um travamento). Em 1028 conversões
+  danificadas, nenhum pânico, mas um travamento: `w:spacing
+  w:lineRule="exact"` com `w:line` de -20000 twips ou menos (-1000 pt) faz
+  o docxide não terminar (de -100 passa; `parse_line_spacing` não limita o
+  valor). Reproduz trocando `w:line="240"` por `w:line="-20000"` no
+  `document.xml` do caso `hf-table-band-even-page`. Corrigir no upstream e
+  trazer com `subtree pull`. Falta: prazo durante a leitura, prazo para o
+  DOCX (o docxide não tem), fuzz guiado por cobertura (cargo-fuzz, em
+  Linux) e o mesmo para o PPTX.
 
 ## XLSX MVP (X1–X6)
 
