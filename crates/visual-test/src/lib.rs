@@ -8,6 +8,7 @@
 
 pub mod metrics;
 
+use image::GenericImageView;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -143,6 +144,16 @@ pub fn compare_pdfs(reference: &Path, generated: &Path, out: &Path) -> Result<Co
     for (i, (r, g)) in ref_pages.iter().zip(&gen_pages).enumerate() {
         let open = |p: &Path| image::open(p).map_err(|e| format!("{}: {e}", p.display()));
         let (img_ref, img_gen) = (open(r)?, open(g)?);
+        // A page of another size (or orientation) is wrong as a whole.
+        let (a, b) = (img_ref.dimensions(), img_gen.dimensions());
+        if a.0.abs_diff(b.0) > 2 || a.1.abs_diff(b.1) > 2 {
+            pages.push(PageScore {
+                page: i + 1,
+                jaccard: 0.0,
+                ssim: 0.0,
+            });
+            continue;
+        }
         let page = metrics::compare_and_diff(&img_ref, &img_gen)?;
         page.diff_img
             .save(diff_dir.join(format!("page_{:03}.png", i + 1)))

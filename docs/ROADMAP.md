@@ -74,7 +74,14 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 ## PPTX (só depois de medir o office2pdf no seu corpus)
 
 - [ ] Medir o office2pdf contra PDFs exportados pelo PowerPoint, com o
-  `visual-test` e casos PPTX gerados por `tools/office-export`.
+  `visual-test` e casos PPTX gerados por `tools/office-export`. Feito num
+  corpus sintético (`pptx/corpus-features`, um slide por recurso de P1–P7;
+  `visual-test --test engines`): Jaccard 0,87, com SmartArt, imagens,
+  fundos, tabela e formas perto de 1 e erros de texto (espaçamento do
+  mestre, autofit, justificação) e de gradiente (docs/MEASUREMENTS.md,
+  "office2pdf contra o Office"). No XLSX ele fica abaixo do nosso em todas
+  as fixtures. Falta: rodar no corpus real de PPTX e decidir entre P1–P8
+  e contribuir com o office2pdf.
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
 ## Pendências pequenas

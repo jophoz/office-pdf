@@ -14,6 +14,7 @@ cargo build | cargo test --workspace | cargo clippy --workspace --all-targets | 
 cargo run -p office-pdf -- entrada.docx|xlsx [saída.pdf]
 cargo run -p smoke -- target/smoke.pdf [Fonte]
 cargo test -p visual-test -- --nocapture         # compara com as referências (precisa do mutool)
+cargo test -p visual-test --test engines -- --ignored --nocapture  # o office2pdf nas mesmas fixtures
 cargo run -p pdf-probe -- images|ops <pdf> [pág] # imagens, cores e posições de texto de um PDF
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\office-export\generate-all.ps1 [-Case nome]
 ```

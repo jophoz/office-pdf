@@ -408,3 +408,39 @@ coluna larga, linha alta e coluna oculta. Em pixels de 600 dpi:
   fora do bloco da página, também a qualquer escala; é o último desenho.
 - **Intervalo**: sem área de impressão, de A1 à última célula usada,
   todas com linhas (planilha "Esparsa").
+
+## office2pdf contra o Office
+
+`cargo test -p visual-test --test engines -- --ignored --nocapture` converte
+cada fixture com o office2pdf (`cargo install office2pdf-cli`; aqui a
+0.11.1, com `--xlsx-ui-script latin` e, nas planilhas, `--paper a4`) e
+grava `target/visual-office2pdf/summary.tsv` ao lado das pontuações do
+nosso conversor. Medido em 2026-12-03, Jaccard médio / SSIM médio:
+
+| Fixture | Nosso | office2pdf |
+|---|---|---|
+| pptx/corpus-features (10 slides) | — | 0,8669 / 0,9058 |
+| pptx/probe-kerning | — | 0,8006 / 0,9671 |
+| pptx/probe-line-spacing | — | 0,7653 / 0,9003 |
+| xlsx (14 fixtures) | 0,18–0,98 | 0,00–0,63; abaixo do nosso em todas |
+
+No PPTX, por slide do `corpus-features`: SmartArt 1,00, fundo com imagem
+1,00, imagens 1,00, tabela 0,98, formas 0,97, gráfico 0,93, título 0,90,
+texto 0,90, gradiente 0,79, marcadores 0,21. O que erra:
+
+- **Marcadores**: ignora o espaço antes dos parágrafos do `bodyStyle` do
+  mestre (`spcBef` de 10 pt): as linhas saem coladas, e o resto do slide
+  sobe.
+- **Gradiente de fundo**: interpola as cores de outro jeito (o meio sai
+  mais claro que no PowerPoint).
+- **Texto**: encolheu uma caixa com `spAutoFit` (ajustar a forma ao
+  texto) e formatação mista como se fosse `normAutofit`; a última linha
+  cheia de um parágrafo justificado não sai justificada.
+- **Gráfico**: certo, com o eixo e a legenda alguns pontos deslocados.
+
+No XLSX ele não segue a impressão do Excel (larguras de coluna, alturas
+de linha, paginação, cabeçalhos e rodapés), e algumas páginas saem em
+paisagem: `probe-pagination` dá 16 páginas contra 19.
+
+O corpus é sintético (um slide por recurso de P1 a P7). Falta repetir no
+corpus real de PPTX.
