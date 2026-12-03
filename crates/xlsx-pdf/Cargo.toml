@@ -17,3 +17,4 @@ text-layout.workspace = true
 
 [dev-dependencies]
 lopdf = "0.47"
+zip.workspace = true

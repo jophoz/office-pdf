@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use drawingml::Theme;
 use office_fonts::table::FontTable;
@@ -20,9 +21,10 @@ use xlsx::styles::{
 use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
 
 use crate::color::{self, Role};
+use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
-use crate::page::{self, Block, Sizes, Titles};
+use crate::page::{self, Block, Layout, Sizes, Titles};
 
 /// Blank between a cell's edge and its text: 16 printer pixels.
 const TEXT_PAD: f32 = 1.92;
@@ -49,6 +51,10 @@ pub struct Options<'a> {
     /// The print time for `&D` and `&T`, as an Excel serial date in local
     /// time (the converter does not read the clock); blank when `None`.
     pub now: Option<f64>,
+    /// The most pages a job may print.
+    pub max_pages: usize,
+    /// How long drawing may take; checked between print areas and pages.
+    pub timeout: Option<Duration>,
 }
 
 impl Default for Options<'static> {
@@ -60,6 +66,8 @@ impl Default for Options<'static> {
             file_name: None,
             file_path: None,
             now: None,
+            max_pages: DEFAULT_MAX_PAGES,
+            timeout: Some(Duration::from_secs(60)),
         }
     }
 }
@@ -369,14 +377,18 @@ fn used_range(wb: &Workbook, index: usize) -> Option<CellRange> {
     })
 }
 
-/// Convert a workbook to PDF.
-pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, xlsx::Error> {
-    let wb = Workbook::from_bytes(bytes, Default::default())?;
-    Ok(render(&wb, options))
+/// Convert a workbook to PDF. A panic on the way is returned as
+/// [`Error::Panic`], never propagated.
+pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, Error> {
+    guard(|| {
+        let wb = Workbook::from_bytes(bytes, Default::default())?;
+        render(&wb, options)
+    })
 }
 
 /// Draw a workbook's visible worksheets.
-pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
+pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
+    let deadline = Deadline::new(options.timeout);
     let normal_font = wb.styles.normal_font();
     let normal = normal_font
         .map(|f| font_name(f, &wb.theme, &wb.theme.minor))
@@ -478,6 +490,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
             cols: title_cols.map(|r| (r.first.col, r.last.col)),
         };
         for area in print_ranges(wb, i) {
+            deadline.check()?;
             let area = if has_area {
                 area
             } else {
@@ -506,7 +519,10 @@ pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
                     .map(|r| grid.row_height(sheet, r, None))
                     .collect(),
             };
-            jobs.push((i, page::paginate(sheet, area, titles, &sizes)));
+            let used: usize = jobs.iter().map(|(_, l): &(_, Layout)| l.pages.len()).sum();
+            let layout = page::paginate(sheet, area, titles, &sizes, options.max_pages - used)
+                .ok_or(Error::TooManyPages(options.max_pages))?;
+            jobs.push((i, layout));
         }
     }
     let job_pages: u32 = jobs.iter().map(|(_, l)| l.pages.len() as u32).sum();
@@ -534,6 +550,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
             scale: layout.scale,
         };
         for page in &layout.pages {
+            deadline.check()?;
             let mut content = Content::new();
             for block in &page.blocks {
                 let drawer = PageDrawer {
@@ -579,7 +596,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Vec<u8> {
         let (w, h) = page::paper_points(page::DEFAULT_PAPER).unwrap_or((595.32, 841.92));
         doc.add_page([w, h], Content::new(), &PageResources::default());
     }
-    doc.finish(&Metadata::default())
+    Ok(doc.finish(&Metadata::default()))
 }
 
 /// The print range grown to the columns that unwrapped text overflows

@@ -27,6 +27,11 @@ novos fixam a fonte Normal (Calibri 11, como `probe-pagination`). O
 mutool vem do `winget install ArtifexSoftware.mutool`; fora do PATH, aponte
 `OFFICE_PDF_MUTOOL` para ele. Medições contra o Office: `docs/MEASUREMENTS.md`.
 
+Pontuações aceitas em `tests/baselines.tsv`: o `visual-test` falha se
+uma cair ou faltar; grave as novas com `OFFICE_PDF_ACCEPT_BASELINES=1`
+(junto de `OFFICE_PDF_REQUIRE_MUTOOL=1`). Elas dependem das fontes da
+máquina.
+
 ## Regras
 
 - **Código copiado do docxide-pdf**: toda mudança num arquivo listado em

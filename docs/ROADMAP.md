@@ -20,8 +20,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `tools/office-export` (referências pelo Excel e PowerPoint via COM),
   `pdf-probe` e os casos-sonda de docs/MEASUREMENTS.md. Baselines de
   pontuação entram com o primeiro conversor (X6).
-- [ ] **Robustez**: `catch_unwind` + timeout na fronteira de cada conversor;
-  fuzz do `opc` e dos parsers.
+- [ ] **Robustez**: o XLSX já tem a fronteira (`xlsx_pdf::error`: pânico
+  vira erro, limite de páginas e prazo cooperativo no desenho) e testes de
+  mutação das fixtures (`crates/xlsx-pdf/tests/robustness.rs`,
+  `OFFICE_PDF_FUZZ_ROUNDS`). Falta: prazo durante a leitura, fuzz guiado
+  por cobertura (cargo-fuzz, em Linux) e o mesmo para o PPTX.
 
 ## XLSX MVP (X1–X6)
 
@@ -45,7 +48,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `&P`/`&N` contados no trabalho inteiro). Casos `xlsx/probe-pagination`
   e `xlsx/probe-header-footer`: mesmas páginas e mesmos textos que o
   Excel, posições a 0,2 pt sem escala.
-- [ ] X6 Corpus e testes.
+- [ ] X6 Corpus e testes: feitos os baselines de pontuação
+  (`tests/baselines.tsv`) e a robustez acima; falta o corpus de planilhas
+  reais com referências do Excel.
 
 ## PPTX (só depois de medir o office2pdf no seu corpus)
 

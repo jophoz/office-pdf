@@ -3,9 +3,11 @@
 //! headers and footers ([`headfoot`], X5).
 
 pub mod color;
+pub mod error;
 pub mod grid;
 pub mod headfoot;
 pub mod page;
 pub mod render;
 
+pub use error::Error;
 pub use render::{Options, convert, render};

@@ -8,6 +8,7 @@
 
 pub mod metrics;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -159,6 +160,71 @@ pub fn compare_pdfs(reference: &Path, generated: &Path, out: &Path) -> Result<Co
     })
 }
 
+/// How far a score may fall below its baseline before it is a regression.
+pub const TOLERANCE: f64 = 0.002;
+
+/// A fixture's accepted scores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Baseline {
+    pub pages: usize,
+    pub jaccard: f64,
+    pub ssim: f64,
+}
+
+impl Baseline {
+    pub fn of(cmp: &Comparison) -> Self {
+        Self {
+            pages: cmp.generated_pages,
+            jaccard: cmp.mean(|p| p.jaccard),
+            ssim: cmp.mean(|p| p.ssim),
+        }
+    }
+
+    /// Why `now` is worse than this baseline, if it is.
+    pub fn regression(&self, now: &Self) -> Option<String> {
+        if now.pages != self.pages {
+            return Some(format!("{} pages, baseline {}", now.pages, self.pages));
+        }
+        let fell = |name, now: f64, base: f64| {
+            (now < base - TOLERANCE).then(|| format!("{name} {now:.4}, baseline {base:.4}"))
+        };
+        fell("jaccard", now.jaccard, self.jaccard).or_else(|| fell("ssim", now.ssim, self.ssim))
+    }
+}
+
+/// `tests/baselines.tsv`: fixture key, pages, Jaccard, SSIM.
+pub fn baselines_path() -> PathBuf {
+    workspace_root().join("tests").join("baselines.tsv")
+}
+
+pub fn parse_baselines(text: &str) -> BTreeMap<String, Baseline> {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((
+                f.next()?.to_string(),
+                Baseline {
+                    pages: f.next()?.parse().ok()?,
+                    jaccard: f.next()?.parse().ok()?,
+                    ssim: f.next()?.trim().parse().ok()?,
+                },
+            ))
+        })
+        .collect()
+}
+
+pub fn format_baselines(baselines: &BTreeMap<String, Baseline>) -> String {
+    let mut out = String::from("# fixture\tpages\tjaccard\tssim\n");
+    for (key, b) in baselines {
+        out.push_str(&format!(
+            "{key}\t{}\t{:.4}\t{:.4}\n",
+            b.pages, b.jaccard, b.ssim
+        ));
+    }
+    out
+}
+
 /// `scores.json` for one comparison, written next to its images.
 pub fn write_scores(out: &Path, cmp: &Comparison) -> Result<(), String> {
     let pages: Vec<String> = cmp
@@ -212,6 +278,26 @@ mod tests {
         assert!((r.jaccard - 5.0 / 11.0).abs() < 1e-9, "{}", r.jaccard);
         let s = ssim_score(&page(0), &page(3)).unwrap();
         assert!(s > 0.99, "{s}");
+    }
+
+    #[test]
+    fn baselines_round_trip_and_catch_regressions() {
+        let base = Baseline {
+            pages: 2,
+            jaccard: 0.5,
+            ssim: 0.9,
+        };
+        let map = BTreeMap::from([("xlsx/a".to_string(), base)]);
+        assert_eq!(parse_baselines(&format_baselines(&map)), map);
+        let with = |pages, jaccard, ssim| Baseline {
+            pages,
+            jaccard,
+            ssim,
+        };
+        assert_eq!(base.regression(&with(2, 0.499, 0.95)), None);
+        assert!(base.regression(&with(2, 0.49, 0.9)).is_some());
+        assert!(base.regression(&with(2, 0.5, 0.89)).is_some());
+        assert!(base.regression(&with(3, 0.5, 0.9)).is_some());
     }
 
     #[test]

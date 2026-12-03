@@ -3,7 +3,10 @@
 //! or fail when `OFFICE_PDF_REQUIRE_MUTOOL=1`; fixtures without a converter
 //! for their format are listed and skipped.
 
-use visual_test::{compare_pdfs, converter_for, discover_fixtures, mutool_available, write_scores};
+use visual_test::{
+    Baseline, baselines_path, compare_pdfs, converter_for, discover_fixtures, format_baselines,
+    mutool_available, parse_baselines, write_scores,
+};
 
 fn mutool_or_skip(test: &str) -> bool {
     if mutool_available() {
@@ -42,13 +45,18 @@ fn references_match_themselves() {
 }
 
 /// Converts each fixture that has a converter and writes its scores to
-/// `target/visual/<format>/<case>/scores.json`.
+/// `target/visual/<format>/<case>/scores.json`. A score below
+/// `tests/baselines.tsv` or a fixture missing from it fails;
+/// `OFFICE_PDF_ACCEPT_BASELINES=1` writes the current scores there.
 #[test]
 fn fixtures_against_references() {
     if !mutool_or_skip("fixtures_against_references") {
         return;
     }
     let mut failures = Vec::new();
+    let accept = std::env::var_os("OFFICE_PDF_ACCEPT_BASELINES").is_some_and(|v| v == "1");
+    let mut baselines =
+        parse_baselines(&std::fs::read_to_string(baselines_path()).unwrap_or_default());
     for f in discover_fixtures() {
         let Some(convert) = converter_for(&f.format) else {
             eprintln!("{}: no {} converter yet; skipped", f.key(), f.format);
@@ -70,11 +78,22 @@ fn fixtures_against_references() {
                     cmp.mean(|p| p.jaccard),
                     cmp.mean(|p| p.ssim)
                 );
-                Ok(())
+                let now = Baseline::of(&cmp);
+                if accept {
+                    baselines.insert(f.key(), now);
+                    return Ok(());
+                }
+                match baselines.get(&f.key()) {
+                    Some(base) => base.regression(&now).map_or(Ok(()), Err),
+                    None => Err("no baseline".to_string()),
+                }
             });
         if let Err(e) = result {
             failures.push(format!("{}: {e}", f.key()));
         }
+    }
+    if accept && failures.is_empty() {
+        std::fs::write(baselines_path(), format_baselines(&baselines)).unwrap();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

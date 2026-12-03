@@ -147,8 +147,15 @@ pub struct Layout {
     pub pages: Vec<Page>,
 }
 
-/// Lay `area` out on pages. `sizes` must cover `area` and `titles`.
-pub fn paginate(sheet: &SheetData, area: CellRange, titles: Titles, sizes: &Sizes) -> Layout {
+/// Lay `area` out on pages. `sizes` must cover `area` and `titles`. `None`
+/// when it would take more than `max_pages` pages.
+pub fn paginate(
+    sheet: &SheetData,
+    area: CellRange,
+    titles: Titles,
+    sizes: &Sizes,
+    max_pages: usize,
+) -> Option<Layout> {
     let setup = &sheet.page_setup;
     let (w, h) = paper_size(setup);
     let m = &sheet.margins;
@@ -219,6 +226,10 @@ pub fn paginate(sheet: &SheetData, area: CellRange, titles: Titles, sizes: &Size
     let scale = percent as f32 / 100.0;
     let sizes = sizes.snapped(scale);
     let (col_chunks, row_chunks) = split(&sizes, scale);
+    // Counted before building: a huge print area makes billions of pages.
+    if col_chunks.len().saturating_mul(row_chunks.len()) > max_pages {
+        return None;
+    }
 
     let mut order = Vec::new();
     match setup.page_order {
@@ -295,11 +306,11 @@ pub fn paginate(sheet: &SheetData, area: CellRange, titles: Titles, sizes: &Size
             }
         })
         .collect();
-    Layout {
+    Some(Layout {
         scale,
         sizes,
         pages,
-    }
+    })
 }
 
 /// Consecutive runs of `items` that fit in `room(first item of the run)`,
