@@ -325,3 +325,60 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   largura do texto; duplo, outro 0,48 pt abaixo.
 - **Mesclagem**: o texto se alinha no retângulo inteiro; cada célula da
   borda da mesclagem guarda o seu lado.
+
+## Paginação
+
+Caso `xlsx/probe-pagination` (Calibri 11, A4, margens padrão do pt-BR):
+escala de 70 %, ajuste a 1 página de largura, quebras manuais com ordem
+"da esquerda para a direita" e centralização, duas áreas de impressão,
+títulos de impressão (linhas 1:2 e coluna A) em paisagem, cabeçalho e
+rodapé com campos, e primeira página/pares/ímpares com `firstPageNumber`.
+Cada célula guarda o próprio endereço, então o texto de cada página diz
+quais células ela recebeu:
+
+    cargo run -p pdf-probe -- ops tests/fixtures/xlsx/probe-pagination/reference.pdf 4
+
+- **Margens** em pixels de impressora truncados (0,5118" → 307 px); a grade
+  começa 4 px para dentro, e as bordas conferem exatamente com isso.
+- **Escala**: cada coluna e cada linha sai com `round(px × escala)`
+  (418 → 293 px e 121 → 85 px a 70 %), não com uma escala contínua; a fonte
+  vai a `round(tamanho × escala)` no ppem da impressora (11 pt → 7,68). As
+  bordas não escalam (fina = 8 px em qualquer escala).
+- **Ajuste à página**: o maior percentual **inteiro** em que as páginas
+  cabem (64 % onde o ajuste exato seria 64,9 %).
+- **Centralização**: `margem + (espaço entre as margens − tamanho)/2 − 4 px`
+  nos dois eixos.
+- **Várias áreas de impressão**: cada uma começa página nova, no canto da
+  margem, na ordem do nome definido.
+- **Títulos de impressão**: repetidos nas páginas que começam depois deles,
+  ocupando espaço da página (33 linhas na primeira página e 2 + 31 nas
+  seguintes).
+- **Numeração**: `&P` conta as páginas do trabalho inteiro (a planilha
+  "Cabecalho" imprime 14 a 16) e `&N` é o total do trabalho; com
+  `firstPageNumber` a planilha conta a partir dele. Pares e ímpares seguem
+  a página do trabalho, não o `&P` (`firstPageNumber` 5 na página 16 usou o
+  rodapé par).
+
+## Cabeçalho e rodapé
+
+Caso `xlsx/probe-header-footer` (Calibri 11, A4): tamanhos 8, 11 e 20 nas
+três seções, várias linhas, outras fontes, sublinhado e tachado, escala de
+50 % com e sem `scaleWithDoc`, margens largas com e sem
+`alignWithMargins`, e primeira página diferente numa planilha que não abre
+o trabalho. Em pixels de 600 dpi, com a margem truncada:
+
+- **Duas diagramações.** Seção de uma linha num formato só: linha de base
+  a `margem do cabeçalho + 8 + entrelinha externa + ascendente` do topo
+  (8, 11 e 20 pt conferem); no rodapé, a `margem do rodapé + 15 +
+  descendente` da base. Seção com várias linhas ou vários formatos: 8 px
+  mais para fora nos dois casos. As linhas avançam pela linha padrão da
+  fonte (altura do texto + 8 px; 121 px na Calibri 11).
+- **Horizontal**: esquerda e direita a 8 px para dentro das margens; sem
+  `alignWithMargins`, a 0,75" das bordas do papel. Centro: no meio das
+  margens (só medido com margens simétricas).
+- **Escala**: com `scaleWithDoc` o tamanho escala como o das células
+  (11 pt a 50 % → 5,52); folgas e margens não.
+- **Primeira página diferente**: só na primeira página do trabalho; a
+  planilha "Segunda" (página 10) usou o cabeçalho normal.
+- **Formatação**: a fonte padrão é a Normal; `&K` vale até o fim da seção;
+  o sublinhado sai com a posição e a espessura da fonte.

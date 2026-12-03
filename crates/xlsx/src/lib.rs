@@ -1,5 +1,6 @@
-//! SpreadsheetML reader for the XLSX converter (roadmap X1), and the number
-//! formatter ([`numfmt`], X2).
+//! SpreadsheetML reader for the XLSX converter (roadmap X1), the number
+//! formatter ([`numfmt`], X2) and the header and footer codes
+//! ([`headfoot`], X5).
 //!
 //! [`Workbook::from_bytes`] (or [`Workbook::read`]) reads a package through
 //! `opc` (which caps part sizes): `xl/workbook.xml` (sheets, defined names,
@@ -12,6 +13,7 @@
 //! sheet whose part is missing or not XML is kept empty with
 //! [`Sheet::error`] saying why.
 
+pub mod headfoot;
 pub mod numfmt;
 pub mod refs;
 pub mod sheet;

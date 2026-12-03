@@ -21,7 +21,9 @@ PowerPoint (COM) e exporta a referência com o exportador do Office. Nunca edite
 `input.*` ou `reference.pdf` à mão: mude o script e regenere. Propriedades
 que dependem do idioma (`NumberFormat`, fórmulas) vão por `Set-ComInvariant`
 (`common.ps1`): uma atribuição direta passa o pt-BR da thread ao Office. Scripts `.ps1`
-ficam em UTF-8 **com BOM** (o PowerShell 5.1 lê os sem BOM como ANSI). O
+ficam em UTF-8 **com BOM** (o PowerShell 5.1 lê os sem BOM como ANSI). O Excel
+desta máquina (LTSC) não acha a Aptos Narrow e imprime com Arial: casos
+novos fixam a fonte Normal (Calibri 11, como `probe-pagination`). O
 mutool vem do `winget install ArtifexSoftware.mutool`; fora do PATH, aponte
 `OFFICE_PDF_MUTOOL` para ele. Medições contra o Office: `docs/MEASUREMENTS.md`.
 

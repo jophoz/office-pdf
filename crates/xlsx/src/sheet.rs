@@ -181,7 +181,8 @@ pub struct PrintOptions {
 }
 
 /// `headerFooter`: each text in Excel's `&` code language (`&P`, `&N`,
-/// `&D`, `&A`, `&L`/`&C`/`&R` sections …), parsed in X5.
+/// `&D`, `&A`, `&L`/`&C`/`&R` sections …), as written; parsed by
+/// [`crate::headfoot::HeaderFooterText::parse`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderFooter {
     pub odd_header: Option<String>,

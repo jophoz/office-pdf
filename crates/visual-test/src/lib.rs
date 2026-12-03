@@ -27,7 +27,12 @@ pub fn converter_for(format: &str) -> Option<Converter> {
 
 fn convert_xlsx(input: &Path, output: &Path) -> Result<(), String> {
     let bytes = fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let pdf = xlsx_pdf::convert(bytes, &xlsx_pdf::Options::default()).map_err(|e| e.to_string())?;
+    // `&F` in headers prints the workbook's file name, as Excel does.
+    let options = xlsx_pdf::Options {
+        file_name: input.file_name().and_then(|n| n.to_str()),
+        ..Default::default()
+    };
+    let pdf = xlsx_pdf::convert(bytes, &options).map_err(|e| e.to_string())?;
     fs::write(output, pdf).map_err(|e| format!("{}: {e}", output.display()))
 }
 

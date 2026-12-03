@@ -37,8 +37,14 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   encurtado, rich text, sublinhado e tachado), mesclagens e cores com tint.
   Todas as fixtures saem com o número de páginas do Excel; o `visual-test`
   converte o XLSX.
-- [ ] X5 Paginação: área de impressão, ordem de páginas, `fitTo`/`scale`,
-  quebras manuais, centralização, cabeçalho e rodapé básicos.
+- [x] **X5 Paginação**: `xlsx_pdf::page` (várias áreas de impressão, uma
+  após a outra; títulos de impressão repetidos; escala e `fitTo` em
+  percentual inteiro, com colunas e linhas arredondadas ao pixel da
+  impressora; quebras manuais, ordem e centralização) e `headfoot`
+  (`xlsx::headfoot` lê os códigos `&`; primeira página, pares e ímpares,
+  `&P`/`&N` contados no trabalho inteiro). Casos `xlsx/probe-pagination`
+  e `xlsx/probe-header-footer`: mesmas páginas e mesmos textos que o
+  Excel, posições a 0,2 pt sem escala.
 - [ ] X6 Corpus e testes.
 
 ## PPTX (só depois de medir o office2pdf no seu corpus)
@@ -63,6 +69,18 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   o conflito entre bordas definidas nos dois lados (o Excel não grava).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
+- `xlsx_pdf::page` e `headfoot`, a medir: a folga do texto e a linha de
+  base em escala (12 px a 70 % e a 64 %, contra 16 × escala; o texto sai
+  até 0,6 pt deslocado); a primeira página diferente só foi vista na
+  página 1 do trabalho (falta separar "página 1 do trabalho" de "`&P` = 1");
+  `&P` numa planilha depois de outra com `firstPageNumber`; a seção central
+  com margens assimétricas; o tamanho padrão do cabeçalho com uma fonte
+  Normal que não seja de 11 pt; `&G` (imagem), sobrescrito e subscrito
+  (só o tamanho); `&D`/`&T` dependem de `Options::now`.
+- Referências: o Excel desta máquina (LTSC) não acha a Aptos Narrow (fonte
+  de nuvem) e imprime com Arial; os casos novos fixam a Calibri 11 como
+  fonte Normal. Os casos antigos (Aptos) não podem ser regenerados aqui
+  sem instalar a família Aptos.
 - `xlsx_pdf::grid`: a dpi da tela de quem gravou o arquivo não fica no
   arquivo e muda a largura das colunas; `DEFAULT_SCREEN_DPI` é 120, a da
   máquina das referências. Medir uma exportação a 96 dpi. A linha padrão
