@@ -6,13 +6,14 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use drawingml::Theme;
+use drawingml::{ImageEmbedder, Theme};
 use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
-use pdf_writer::Ref;
+use pdf_writer::{Name, Ref};
 use text_layout::{Align, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
+use xlsx::drawing::{Anchor, Marker};
 use xlsx::numfmt::{self, FormatColor, Locale, Part};
 use xlsx::sheet::SheetData;
 use xlsx::styles::{
@@ -468,12 +469,32 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         fonts.by_key.insert(key.clone(), fonts.entries.len());
         fonts.entries.push((entry, metrics));
     }
+    // Pictures as stored: Excel already reduced them to 220 ppi on saving,
+    // and its export keeps those pixels (docs/MEASUREMENTS.md, "Imagens").
+    let mut embedder = ImageEmbedder::new(None);
+    let pictures: HashMap<usize, Vec<(Anchor, String)>> = printed
+        .iter()
+        .map(|&i| {
+            let named = wb.sheets[i]
+                .pictures
+                .iter()
+                .map(|p| {
+                    let name = doc.with_parts(|pdf, alloc| {
+                        embedder.embed(pdf, alloc, &p.picture, (72.0, 72.0))
+                    });
+                    (p.anchor, name)
+                })
+                .collect();
+            (i, named)
+        })
+        .collect();
     let resources = PageResources {
         fonts: fonts
             .entries
             .iter()
             .map(|(e, _)| (e.pdf_name.clone(), e.font_ref))
             .collect::<Vec<(String, Ref)>>(),
+        xobjects: embedder.xobjects().to_vec(),
         ..Default::default()
     };
 
@@ -489,7 +510,25 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             rows: title_rows.map(|r| (r.first.row, r.last.row)),
             cols: title_cols.map(|r| (r.first.col, r.last.col)),
         };
-        for area in print_ranges(wb, i) {
+        let no_pictures = Vec::new();
+        let sheet_pictures = pictures.get(&i).unwrap_or(&no_pictures);
+        let mut areas = print_ranges(wb, i);
+        if !has_area {
+            // Excel prints the pictures too: the range grows to hold them.
+            if let Some(p) = picture_range(sheet, &grid, sheet_pictures) {
+                areas = vec![match areas.first() {
+                    Some(a) => CellRange {
+                        first: CellRef::new(0, 0),
+                        last: CellRef::new(a.last.row.max(p.0), a.last.col.max(p.1)),
+                    },
+                    None => CellRange {
+                        first: CellRef::new(0, 0),
+                        last: CellRef::new(p.0, p.1),
+                    },
+                }];
+            }
+        }
+        for area in areas {
             deadline.check()?;
             let area = if has_area {
                 area
@@ -519,13 +558,16 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     .map(|r| grid.row_height(sheet, r, None))
                     .collect(),
             };
-            let used: usize = jobs.iter().map(|(_, l): &(_, Layout)| l.pages.len()).sum();
+            let used: usize = jobs
+                .iter()
+                .map(|(_, l, ..): &(_, Layout, _, _)| l.pages.len())
+                .sum();
             let layout = page::paginate(sheet, area, titles, &sizes, options.max_pages - used)
                 .ok_or(Error::TooManyPages(options.max_pages))?;
-            jobs.push((i, layout));
+            jobs.push((i, layout, grid.col_scale(), grid.row_scale()));
         }
     }
-    let job_pages: u32 = jobs.iter().map(|(_, l)| l.pages.len() as u32).sum();
+    let job_pages: u32 = jobs.iter().map(|(_, l, ..)| l.pages.len() as u32).sum();
     let fields = Fields::new(
         options.file_name,
         options.file_path,
@@ -537,8 +579,11 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let mut pages = 0;
     let mut sheet_page = 0;
     let mut last_sheet = None;
-    for (i, layout) in &jobs {
+    for (i, layout, col_scale, row_scale) in &jobs {
         let sheet = &wb.sheets[*i].data;
+        let grid = Grid::new(normal_metrics.clone(), &sheet.format, options.screen_dpi);
+        let no_pictures = Vec::new();
+        let sheet_pictures = pictures.get(i).unwrap_or(&no_pictures);
         if last_sheet != Some(*i) {
             sheet_page = 0;
             last_sheet = Some(*i);
@@ -552,7 +597,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         for page in &layout.pages {
             deadline.check()?;
             let mut content = Content::new();
-            for block in &page.blocks {
+            for (b, block) in page.blocks.iter().enumerate() {
+                // Pictures print with the body, not in repeated titles.
+                let body = b + 1 == page.blocks.len();
                 let drawer = PageDrawer {
                     ctx: &sheet_ctx,
                     sheet,
@@ -562,6 +609,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     sizes: &layout.sizes,
                     indent,
                     hidden_edges: RefCell::default(),
+                    grid: &grid,
+                    pictures: if body { sheet_pictures } else { &[] },
+                    picture_scale: (*col_scale, *row_scale),
                 };
                 drawer.draw(&mut content);
             }
@@ -597,6 +647,66 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         doc.add_page([w, h], Content::new(), &PageResources::default());
     }
     Ok(doc.finish(&Metadata::default()))
+}
+
+/// The last row and column a sheet's pictures reach, for the print range of
+/// a sheet without a print area.
+fn picture_range(
+    sheet: &SheetData,
+    grid: &Grid,
+    pictures: &[(Anchor, String)],
+) -> Option<(u32, u32)> {
+    let (sx, sy) = (grid.col_scale(), grid.row_scale());
+    // The cell `len` printed points past the start of `first`.
+    let walk = |first: u32, len: f32, size: &dyn Fn(u32) -> f32, max: u32| {
+        let mut at = first;
+        let mut used = size(at);
+        while used < len && at + 1 < max {
+            at += 1;
+            used += size(at);
+        }
+        at
+    };
+    let col_w = |c: u32| grid.col_width(sheet, c);
+    let row_h = |r: u32| grid.row_height(sheet, r, None);
+    let mut last: Option<(u32, u32)> = None;
+    for (anchor, _) in pictures {
+        let (row, col) = match anchor {
+            // A corner at offset 0 does not reach into its cell.
+            Anchor::TwoCell { from, to } => (
+                if to.row_off > 0.0 {
+                    to.row
+                } else {
+                    to.row.saturating_sub(1).max(from.row)
+                },
+                if to.col_off > 0.0 {
+                    to.col
+                } else {
+                    to.col.saturating_sub(1).max(from.col)
+                },
+            ),
+            Anchor::OneCell { from, size } => (
+                walk(
+                    from.row,
+                    from.row_off * sy + size.1 * sy,
+                    &row_h,
+                    xlsx::refs::MAX_ROWS,
+                ),
+                walk(
+                    from.col,
+                    from.col_off * sx + size.0 * sx,
+                    &col_w,
+                    xlsx::refs::MAX_COLS,
+                ),
+            ),
+            Anchor::Absolute { at, size } => (
+                walk(0, (at.1 + size.1) * sy, &row_h, xlsx::refs::MAX_ROWS),
+                walk(0, (at.0 + size.0) * sx, &col_w, xlsx::refs::MAX_COLS),
+            ),
+        };
+        last = Some(last.map_or((row, col), |(r, c)| (r.max(row), c.max(col))));
+    }
+    last
 }
 
 /// The print range grown to the columns that unwrapped text overflows
@@ -659,15 +769,28 @@ struct PageDrawer<'a> {
     /// Vertical edges (row, column on their right) that overflowing text
     /// covers.
     hidden_edges: RefCell<HashSet<(u32, u32)>>,
+    /// For columns and rows outside the print range (merges and pictures
+    /// that reach past it).
+    grid: &'a Grid,
+    /// Embedded pictures with their anchors.
+    pictures: &'a [(Anchor, String)],
+    /// Printed points per stored point, across and down.
+    picture_scale: (f32, f32),
 }
 
 impl PageDrawer<'_> {
     fn col_w(&self, c: u32) -> f32 {
-        self.sizes.col(c)
+        match c.checked_sub(self.sizes.first_col) {
+            Some(i) if (i as usize) < self.sizes.cols.len() => self.sizes.cols[i as usize],
+            _ => self.grid.col_width(self.sheet, c),
+        }
     }
 
     fn row_h(&self, r: u32) -> f32 {
-        self.sizes.row(r)
+        match r.checked_sub(self.sizes.first_row) {
+            Some(i) if (i as usize) < self.sizes.rows.len() => self.sizes.rows[i as usize],
+            _ => self.grid.row_height(self.sheet, r, None),
+        }
     }
 
     /// Left edge of column `c` from the page's first column (may be
@@ -723,7 +846,69 @@ impl PageDrawer<'_> {
         self.draw_fills(content);
         self.draw_text(content);
         self.draw_borders(content);
+        if !self.pictures.is_empty() {
+            // Pictures stop at the page's cells.
+            content.save_state();
+            content.rect(0.0, 0.0, width, height);
+            content.clip_nonzero();
+            content.end_path();
+            self.draw_pictures(content, width, height);
+            content.restore_state();
+        }
         content.restore_state();
+    }
+
+    /// A marker's point in grid space: the cell's corner plus the offset,
+    /// which scales like the grid (probe-images).
+    fn marker_point(&self, m: &Marker) -> (f32, f32) {
+        let (sx, sy) = self.picture_scale;
+        (
+            self.x(m.col) + m.col_off * sx,
+            self.y(m.row) + m.row_off * sy,
+        )
+    }
+
+    /// Pictures over the cells. Excel measures them from the margins'
+    /// corner, 4 printer pixels up and left of the grid.
+    fn draw_pictures(&self, content: &mut Content, width: f32, height: f32) {
+        let (sx, sy) = self.picture_scale;
+        let r = self.block.range;
+        let inset = page::GRID_INSET / self.scale;
+        for (anchor, name) in self.pictures {
+            // Skip pictures that start past the block before measuring.
+            if let Some((row, col)) = anchor.first_cell()
+                && (row > r.last.row || col > r.last.col)
+            {
+                continue;
+            }
+            let (x, y, w, h) = match anchor {
+                Anchor::TwoCell { from, to } => {
+                    let (x0, y0) = self.marker_point(from);
+                    let (x1, y1) = self.marker_point(to);
+                    (x0, y0, x1 - x0, y1 - y0)
+                }
+                Anchor::OneCell { from, size } => {
+                    let (x0, y0) = self.marker_point(from);
+                    (x0, y0, size.0 * sx, size.1 * sy)
+                }
+                // From the sheet's corner, cell A1.
+                Anchor::Absolute { at, size } => (
+                    self.x(0) + at.0 * sx,
+                    self.y(0) + at.1 * sy,
+                    size.0 * sx,
+                    size.1 * sy,
+                ),
+            };
+            let (x, y) = (x - inset, y - inset);
+            if w <= 0.0 || h <= 0.0 || x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0 {
+                continue;
+            }
+            // Grid space is y down: the image's top row goes at `y`.
+            content.save_state();
+            content.transform([w, 0.0, 0.0, -h, x, y + h]);
+            content.x_object(Name(name.as_bytes()));
+            content.restore_state();
+        }
     }
 
     fn cells(&self) -> impl Iterator<Item = CellRef> + '_ {

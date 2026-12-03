@@ -36,6 +36,14 @@ Conclusões:
   imagem é sempre recodificada. Imagem fotográfica vira DCT mesmo vinda de PNG;
   cor chapada fica em Flate; `Interpolate` só nos JPEG; alfa vira SMask. É a
   mesma regra que o `ImageEmbedder` copiou do docxide.
+- **Posição no Excel** (`xlsx/probe-images`, `xlsx/probe-picture-pages`):
+  a imagem escala como a grade, a largura pela das colunas
+  (MDW₆₀₀/MDW_tela) e a altura pela das linhas; a âncora conta do canto
+  das margens, 4 px antes da grade. Uma imagem que cruza a quebra sai
+  cortada nas duas páginas; imagens ocultas ou com "imprimir objeto"
+  desligado não saem; a área impressa sem área definida cresce até a
+  imagem (uma planilha só com imagem imprime). Recortada, o Excel grava
+  uma imagem nova só com a parte visível.
 - **A regra de 192 ppi do Word não vale aqui.** Para o Excel, use
   `ImageEmbedder::new(None)`, porque os pixels guardados já são os da
   exportação. Para o PowerPoint o alvo parece ser cerca de 200 ppi; confirmar

@@ -48,6 +48,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `&P`/`&N` contados no trabalho inteiro). Casos `xlsx/probe-pagination`
   e `xlsx/probe-header-footer`: mesmas páginas e mesmos textos que o
   Excel, posições a 0,2 pt sem escala.
+- [x] **Imagens das planilhas**: `xlsx::drawing` lê as âncoras e as
+  imagens do desenho (ocultas e não impressas ficam de fora); o conversor
+  as desenha sobre as células, escaladas como a grade e medidas do canto
+  das margens, cortadas entre páginas, e a área impressa cresce para
+  contê-las. Casos `xlsx/probe-images` e `xlsx/probe-picture-pages`.
 - [ ] X6 Corpus e testes: feitos os baselines de pontuação
   (`tests/baselines.tsv`) e a robustez acima; falta o corpus de planilhas
   reais com referências do Excel.
@@ -74,6 +79,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   o conflito entre bordas definidas nos dois lados (o Excel não grava).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
+- Imagens no XLSX, a fazer: formas, gráficos, grupos (`grpSp`), imagens
+  de cabeçalho (`&G`), EMF/WMF/SVG; com área de impressão, uma imagem que
+  passa dela usa as larguras sem arredondar à escala; imagens não se
+  repetem nos títulos de impressão (não medido).
 - `xlsx_pdf::page` e `headfoot`, a medir: a folga do texto e a linha de
   base em escala (12 px a 70 % e a 64 %, contra 16 × escala; o texto sai
   até 0,6 pt deslocado); a primeira página diferente só foi vista na

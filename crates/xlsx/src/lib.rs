@@ -1,6 +1,6 @@
 //! SpreadsheetML reader for the XLSX converter (roadmap X1), the number
-//! formatter ([`numfmt`], X2) and the header and footer codes
-//! ([`headfoot`], X5).
+//! formatter ([`numfmt`], X2), the header and footer codes ([`headfoot`],
+//! X5) and the sheets' pictures ([`drawing`]).
 //!
 //! [`Workbook::from_bytes`] (or [`Workbook::read`]) reads a package through
 //! `opc` (which caps part sizes): `xl/workbook.xml` (sheets, defined names,
@@ -13,6 +13,7 @@
 //! sheet whose part is missing or not XML is kept empty with
 //! [`Sheet::error`] saying why.
 
+pub mod drawing;
 pub mod headfoot;
 pub mod numfmt;
 pub mod refs;
@@ -62,6 +63,8 @@ pub struct Sheet {
     pub data: SheetData,
     /// The drawing part (`xl/drawings/drawingN.xml`), when the sheet has one.
     pub drawing: Option<String>,
+    /// The printed pictures of the drawing part.
+    pub pictures: Vec<drawing::SheetPicture>,
     /// Why the part could not be read, when it could not.
     pub error: Option<String>,
 }
@@ -186,6 +189,7 @@ impl Workbook {
                 part: rel.map(|r| r.target.clone()),
                 data: SheetData::default(),
                 drawing: None,
+                pictures: Vec::new(),
                 error: None,
             };
             if kind == SheetKind::Worksheet {
@@ -315,6 +319,14 @@ fn read_sheet<R: Read + Seek>(
             .into_iter()
             .find(|r| &r.id == id && !r.external)
             .map(|r| r.target);
+    }
+    if let Some(part) = &sheet.drawing {
+        // A damaged drawing loses its pictures, not the sheet.
+        match drawing::read_pictures(pkg, part) {
+            Ok(pictures) => sheet.pictures = pictures,
+            Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
+            Err(_) => {}
+        }
     }
     Ok(())
 }
