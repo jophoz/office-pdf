@@ -444,3 +444,9 @@ paisagem: `probe-pagination` dá 16 páginas contra 19.
 
 O corpus é sintético (um slide por recurso de P1 a P7). Falta repetir no
 corpus real de PPTX.
+
+## Estrutura da apresentação
+
+Caso `pptx/probe-structure` (slide 4:3, três slides, o segundo oculto):
+o PDF do PowerPoint tem 2 páginas (o oculto fica de fora) de exatamente
+720 × 540 pt, o tamanho do `sldSz`.

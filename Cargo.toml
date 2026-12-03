@@ -32,6 +32,7 @@ drawingml = { path = "crates/drawingml" }
 text-layout = { path = "crates/text-layout" }
 xlsx = { path = "crates/xlsx" }
 xlsx-pdf = { path = "crates/xlsx-pdf" }
+pptx = { path = "crates/pptx" }
 docxide-pdf = { path = "crates/docx-pdf", default-features = false }
 
 # Same as docxide-pdf: image and font work is far slower unoptimized.

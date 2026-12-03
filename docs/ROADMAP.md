@@ -71,18 +71,30 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   (`tests/baselines.tsv`) e a robustez acima; falta o corpus de planilhas
   reais com referências do Excel.
 
-## PPTX (só depois de medir o office2pdf no seu corpus)
+## PPTX (P1–P8, conforme REUSE_ANALYSIS.md 5.2)
 
-- [ ] Medir o office2pdf contra PDFs exportados pelo PowerPoint, com o
-  `visual-test` e casos PPTX gerados por `tools/office-export`. Feito num
-  corpus sintético (`pptx/corpus-features`, um slide por recurso de P1–P7;
-  `visual-test --test engines`): Jaccard 0,87, com SmartArt, imagens,
-  fundos, tabela e formas perto de 1 e erros de texto (espaçamento do
-  mestre, autofit, justificação) e de gradiente (docs/MEASUREMENTS.md,
-  "office2pdf contra o Office"). No XLSX ele fica abaixo do nosso em todas
-  as fixtures. Falta: rodar no corpus real de PPTX e decidir entre P1–P8
-  e contribuir com o office2pdf.
-- [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
+Decidido em 2026-12-03: conversor próprio, não o office2pdf. A medição dele
+(corpus sintético `pptx/corpus-features`, `visual-test --test engines`,
+docs/MEASUREMENTS.md "office2pdf contra o Office") fica como régua: Jaccard
+0,87, com erros de texto (espaçamento do mestre, autofit, justificação) e
+de gradiente.
+
+- [x] **P1 Parse**: crate `pptx` (`Presentation::from_bytes`): tamanho do
+  slide, slides na ordem do `sldIdLst` (ocultos marcados; a exportação os
+  omite), layouts e mestres (cada um lido uma vez), `clrMap` do mestre e
+  `clrMapOvr` de layout e slide (`Presentation::color_map`), tema por
+  mestre; o XML de cada parte fica guardado para o P2. Casos
+  `pptx/corpus-features` e `pptx/probe-structure`.
+- [ ] P2 Árvore de shapes: grupos e transformações, geometrias, fills,
+  linhas, pontas de seta, imagens com crop.
+- [ ] P3 Herança de texto em 7 níveis e placeholders.
+- [ ] P4 Texto em caixa: insets, ancoragem, quebra, espaçamentos,
+  marcadores e numeração, `normAutofit`.
+- [ ] P5 Fundo de slide.
+- [ ] P6 Tabelas e `tableStyles.xml`.
+- [ ] P7 Gráficos e SmartArt.
+- [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX.
+- [ ] Repetir a régua do office2pdf no corpus real de PPTX.
 
 ## Pendências pequenas
 
