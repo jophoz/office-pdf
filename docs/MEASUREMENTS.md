@@ -390,3 +390,21 @@ o trabalho. Em pixels de 600 dpi, com a margem truncada:
   planilha "Segunda" (página 10) usou o cabeçalho normal.
 - **Formatação**: a fonte padrão é a Normal; `&K` vale até o fim da seção;
   o sublinhado sai com a posição e a espessura da fonte.
+
+## Linhas de grade impressas
+
+Caso `xlsx/probe-print-gridlines` (Calibri 11, A4, `PrintGridlines`):
+grade simples, bordas e preenchimento, células esparsas, 50 %, mesclagem,
+coluna larga, linha alta e coluna oculta. Em pixels de 600 dpi:
+
+- **Linhas**: retângulos pretos de 1 px a qualquer escala, no pixel à
+  direita (verticais) ou abaixo (horizontais) da aresta da célula, que é
+  4 px (`GRID_INSET`) para fora do recorte do texto. Saem depois do texto
+  e antes das bordas.
+- **Onde não saem**: dentro de mesclagens, sob bordas e em toda aresta de
+  célula preenchida (as dos dois lados). A coluna oculta deixa uma linha
+  só.
+- **Moldura**: um traço de 8 px (a borda fina), centrado nas arestas de
+  fora do bloco da página, também a qualquer escala; é o último desenho.
+- **Intervalo**: sem área de impressão, de A1 à última célula usada,
+  todas com linhas (planilha "Esparsa").

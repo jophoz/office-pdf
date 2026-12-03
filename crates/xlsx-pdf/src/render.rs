@@ -840,12 +840,21 @@ impl PageDrawer<'_> {
         content.transform([s, 0.0, 0.0, s, b.origin.0, b.origin.1]);
         // Grid space: x right, y down from the page's first cell (flip).
         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
-        content.rect(-2.0, -2.0, width + 4.0, height + 4.0);
+        // Room for the borders and the gridline frame, which keep their
+        // printer widths at any scale.
+        let pad = (2.0f32).max(8.0 * PX / s);
+        content.rect(-pad, -pad, width + 2.0 * pad, height + 2.0 * pad);
         content.clip_nonzero();
         content.end_path();
         self.draw_fills(content);
         self.draw_text(content);
+        if self.sheet.print_options.grid_lines {
+            self.draw_gridlines(content);
+        }
         self.draw_borders(content);
+        if self.sheet.print_options.grid_lines {
+            self.draw_frame(content, width, height);
+        }
         if !self.pictures.is_empty() {
             // Pictures stop at the page's cells.
             content.save_state();
@@ -1304,6 +1313,124 @@ impl PageDrawer<'_> {
             .into_iter()
             .flatten()
             .find(|e| e.style != BorderStyle::None)
+    }
+
+    /// Whether a cell (its merge's first cell when merged) has a fill.
+    fn filled(&self, at: CellRef) -> bool {
+        let owner = self.merge(at).map_or(at, |m| m.first);
+        let wb = self.ctx.wb;
+        let xf = wb.styles.xf(self.ctx.style_at(self.sheet, owner));
+        fill_color(wb.styles.fill(xf.fill_id), wb).is_some()
+    }
+
+    /// Whether the gridline between `a` and `b` (either may be off the
+    /// page) prints: not inside a merge, not under a border, not next to
+    /// a filled cell and not under overflowing text (probe-print-gridlines).
+    fn gridline(&self, a: Option<CellRef>, b: Option<CellRef>, vertical: bool) -> bool {
+        if let (Some(a), Some(b)) = (a, b)
+            && let (Some(ma), Some(mb)) = (self.merge(a), self.merge(b))
+            && ma == mb
+        {
+            return false;
+        }
+        if vertical
+            && let Some(b) = b
+            && self.hidden_edges.borrow().contains(&(b.row, b.col))
+        {
+            return false;
+        }
+        self.edge(a, b, vertical).is_none() && ![a, b].into_iter().flatten().any(|c| self.filled(c))
+    }
+
+    /// Printed gridlines: one printer pixel wide at any scale, black, the
+    /// pixel right of or below each cell edge, drawn after the text and
+    /// under the borders (probe-print-gridlines).
+    fn draw_gridlines(&self, content: &mut Content) {
+        let r = self.block.range;
+        let px = PX / self.scale;
+        let cols: Vec<u32> = (r.first.col..=r.last.col)
+            .filter(|&c| self.col_w(c) > 0.0)
+            .collect();
+        let rows: Vec<u32> = (r.first.row..=r.last.row)
+            .filter(|&w| self.row_h(w) > 0.0)
+            .collect();
+        if cols.is_empty() || rows.is_empty() {
+            return;
+        }
+        // Each edge with the visible cells on its two sides.
+        let edges = |v: &[u32]| -> Vec<(Option<u32>, Option<u32>)> {
+            let mut out = vec![(None, Some(v[0]))];
+            out.extend(v.windows(2).map(|w| (Some(w[0]), Some(w[1]))));
+            out.push((v.last().copied(), None));
+            out
+        };
+        set_fill(content, [0, 0, 0]);
+        let segment =
+            |content: &mut Content, run: &mut Option<(f32, f32)>, at: f32, vertical: bool| {
+                if let Some((from, to)) = run.take() {
+                    if vertical {
+                        content.rect(at, from, px, to - from);
+                    } else {
+                        content.rect(from, at, to - from + px, px);
+                    }
+                }
+            };
+        for (a, b) in edges(&cols) {
+            let x = b.map_or_else(|| self.x(r.last.col + 1), |c| self.x(c));
+            let mut run: Option<(f32, f32)> = None;
+            for &row in &rows {
+                let (y, h) = (self.y(row), self.row_h(row));
+                let on = self.gridline(
+                    a.map(|c| CellRef::new(row, c)),
+                    b.map(|c| CellRef::new(row, c)),
+                    true,
+                );
+                match (&mut run, on) {
+                    (Some((_, to)), true) if (*to - y).abs() < 0.01 => *to = y + h,
+                    (_, true) => {
+                        segment(content, &mut run, x, true);
+                        run = Some((y, y + h));
+                    }
+                    (_, false) => segment(content, &mut run, x, true),
+                }
+            }
+            segment(content, &mut run, x, true);
+        }
+        for (a, b) in edges(&rows) {
+            let y = b.map_or_else(|| self.y(r.last.row + 1), |w| self.y(w));
+            let mut run: Option<(f32, f32)> = None;
+            for &col in &cols {
+                let (x, w) = (self.x(col), self.col_w(col));
+                let on = self.gridline(
+                    a.map(|w| CellRef::new(w, col)),
+                    b.map(|w| CellRef::new(w, col)),
+                    false,
+                );
+                match (&mut run, on) {
+                    (Some((_, to)), true) if (*to - x).abs() < 0.01 => *to = x + w,
+                    (_, true) => {
+                        segment(content, &mut run, y, false);
+                        run = Some((x, x + w));
+                    }
+                    (_, false) => segment(content, &mut run, y, false),
+                }
+            }
+            segment(content, &mut run, y, false);
+        }
+        content.fill_nonzero();
+    }
+
+    /// With printed gridlines, a frame round the page's cells: a thin
+    /// border (8 printer pixels at any scale) centred on the outer edges.
+    fn draw_frame(&self, content: &mut Content, width: f32, height: f32) {
+        let w = 8.0 * PX / self.scale;
+        set_fill(content, [0, 0, 0]);
+        let h = w / 2.0;
+        content.rect(-h, -h, width + w, w);
+        content.rect(-h, height - h, width + w, w);
+        content.rect(-h, -h, w, height + w);
+        content.rect(width - h, -h, w, height + w);
+        content.fill_nonzero();
     }
 
     /// Borders, each run of equal edges along a grid line as one line (so

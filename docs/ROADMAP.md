@@ -53,6 +53,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   as desenha sobre as células, escaladas como a grade e medidas do canto
   das margens, cortadas entre páginas, e a área impressa cresce para
   contê-las. Casos `xlsx/probe-images` e `xlsx/probe-picture-pages`.
+- [x] **Linhas de grade impressas** (`printOptions gridLines`): 1 px de
+  impressora, fora de mesclagens, bordas e células preenchidas, com a
+  moldura de 8 px. Caso `xlsx/probe-print-gridlines`.
 - [ ] X6 Corpus e testes: feitos os baselines de pontuação
   (`tests/baselines.tsv`) e a robustez acima; falta o corpus de planilhas
   reais com referências do Excel.
@@ -63,11 +66,6 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `visual-test` e casos PPTX gerados por `tools/office-export`.
 - [ ] P1–P8, conforme REUSE_ANALYSIS.md 5.2.
 
-## Achados da revisão de 2026-11-19
-
-- [ ] **Sem remoto:** o histórico só existe nesta máquina. Enviar para um
-  repositório privado.
-
 ## Pendências pequenas
 
 - `xlsx_pdf::render`, a medir ou fazer: a folga do texto cresce com a
@@ -75,7 +73,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   usa avanços com hinting (o centralizado sai até 0,6 pt deslocado);
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
   média das paradas; rotação de texto, `shrinkToFit`, `fill` e
-  `centerContinuous` reais; linhas de grade impressas; imagens e gráficos;
+  `centerContinuous` reais; títulos de linha e coluna impressos
+  (`headings`); a linha de grade sob texto que transborda (não medido);
+  gráficos;
   o conflito entre bordas definidas nos dois lados (o Excel não grava).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
