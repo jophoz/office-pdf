@@ -1,0 +1,16 @@
+[package]
+name = "office-pdf"
+description = "One entry point for DOCX, XLSX and PPTX to PDF: detects the format and calls its converter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+opc.workspace = true
+office-fonts.workspace = true
+docxide-pdf.workspace = true
+xlsx-pdf.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

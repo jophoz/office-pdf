@@ -68,6 +68,12 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
 
 ## Pendências pequenas
 
+- DOCX (`crates/docx-pdf`, subtree): o binário leva duas cópias do código
+  de fontes (`docx-pdf/src/fonts` e `office-fonts`), com índices de cache
+  separados. Unificar exige editar o subtree e torna cada `subtree pull`
+  conflituoso: só vale se o upstream extrair as fontes num crate próprio.
+  Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
+  de `crates/docx-pdf`, como no upstream).
 - `xlsx_pdf::render`, a medir ou fazer: a folga do texto cresce com a
   fonte (3,12 pt a 20 pt, contra 1,92 a 11); a largura do texto no Excel
   usa avanços com hinting (o centralizado sai até 0,6 pt deslocado);

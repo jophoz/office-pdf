@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# docx-pdf é o docxide-pdf por git subtree: fica como workspace próprio (perfis,
+# Cargo.lock, .cargo/config.toml e o harness dele funcionam como no upstream) e
+# entra aqui só como dependência do crate office-pdf.
+exclude = ["crates/docx-pdf"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,6 +32,7 @@ drawingml = { path = "crates/drawingml" }
 text-layout = { path = "crates/text-layout" }
 xlsx = { path = "crates/xlsx" }
 xlsx-pdf = { path = "crates/xlsx-pdf" }
+docxide-pdf = { path = "crates/docx-pdf", default-features = false }
 
 # Same as docxide-pdf: image and font work is far slower unoptimized.
 [profile.dev.package."*"]

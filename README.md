@@ -1,15 +1,18 @@
 # office-pdf
 
-Conversores de XLSX e PPTX para PDF em Rust, sobre uma base compartilhada de
-pacote OPC, DrawingML, fontes e escrita de PDF. DOCX fica com o
-[docxide-pdf](https://github.com/sverrejb/docxide-pdf), usado como dependência.
-A base foi copiada dele: veja [VENDORED.md](VENDORED.md). O motivo e o plano
+Conversores de DOCX, XLSX e PPTX para PDF em Rust. O DOCX é o
+[docxide-pdf](https://github.com/sverrejb/docxide-pdf), trazido inteiro por
+git subtree para `crates/docx-pdf`. XLSX e PPTX são próprios, sobre uma base
+compartilhada de pacote OPC, DrawingML, fontes e escrita de PDF, que também foi
+copiada do docxide-pdf: veja [VENDORED.md](VENDORED.md). O motivo e o plano
 estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
 ## Crates
 
 | Crate | O que faz | Estado |
 |---|---|---|
+| `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor; CLI `office-pdf entrada [saída.pdf]` | novo, 3 testes |
+| `docx-pdf` | O docxide-pdf (DOCX → PDF no estilo do export do Word), por git subtree; workspace próprio, veja o [CLAUDE.md](CLAUDE.md) | upstream |
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
 | `office-fonts` | Descoberta de fontes instaladas e das fontes de nuvem do Office (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
 | `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams, `DocumentWriter` (páginas, recursos, metadados) | copiado do docxide + montador próprio, 8 testes |
@@ -27,6 +30,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
+cargo run -p office-pdf -- planilha.xlsx         # ou .docx; grava planilha.pdf
 cargo run -p smoke -- target/smoke.pdf [Fonte]   # padrão: Calibri
 ```
 

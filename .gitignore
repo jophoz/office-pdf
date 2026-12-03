@@ -1,3 +1,4 @@
 /target
 *.pdf
 !tests/fixtures/**/*.pdf
+!crates/docx-pdf/tests/fixtures/**/*.pdf

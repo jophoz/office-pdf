@@ -1,7 +1,9 @@
 # CLAUDE.md
 
-office-pdf: conversores XLSX e PPTX → PDF em Rust, sobre crates compartilhadas
-copiadas do docxide-pdf (DOCX fica com o docxide-pdf, usado como dependência).
+office-pdf: conversores DOCX, XLSX e PPTX → PDF em Rust. O DOCX é o
+docxide-pdf inteiro em `crates/docx-pdf` (git subtree do upstream); XLSX e PPTX
+são próprios, sobre crates compartilhadas copiadas do docxide-pdf. O crate
+`office-pdf` é a entrada única (`office_pdf::convert`, CLI `office-pdf`).
 Leia [README.md](README.md), [docs/ROADMAP.md](docs/ROADMAP.md) e, para o
 porquê, [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
@@ -9,6 +11,7 @@ porquê, [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
 ```bash
 cargo build | cargo test --workspace | cargo clippy --workspace --all-targets | cargo fmt
+cargo run -p office-pdf -- entrada.docx|xlsx [saída.pdf]
 cargo run -p smoke -- target/smoke.pdf [Fonte]
 cargo test -p visual-test -- --nocapture         # compara com as referências (precisa do mutool)
 cargo run -p pdf-probe -- images|ops <pdf> [pág] # imagens, cores e posições de texto de um PDF
@@ -31,6 +34,24 @@ Pontuações aceitas em `tests/baselines.tsv`: o `visual-test` falha se
 uma cair ou faltar; grave as novas com `OFFICE_PDF_ACCEPT_BASELINES=1`
 (junto de `OFFICE_PDF_REQUIRE_MUTOOL=1`). Elas dependem das fontes da
 máquina.
+
+## `crates/docx-pdf` (DOCX)
+
+É o [docxide-pdf](https://github.com/sverrejb/docxide-pdf) trazido por
+`git subtree` com o histórico (remoto `docxide-upstream`). Fica **fora do
+workspace** (`exclude` no `Cargo.toml`): tem `Cargo.lock`, perfis,
+`.cargo/config.toml`, `CLAUDE.md` e harness de testes próprios, que valem
+quando o cargo roda de dentro de `crates/docx-pdf` (`./tools/run-tests.sh`, em
+bash; as fontes de teste vão em `crates/docx-pdf/fonts/`). O `cargo test
+--workspace` daqui não roda a suíte do Word.
+
+- Atualizar: `git subtree pull --prefix=crates/docx-pdf docxide-upstream main`
+  (com a árvore limpa) e atualizar o commit em [VENDORED.md](VENDORED.md).
+- Evite editar arquivos dele: cada mudança local pode virar conflito no
+  próximo pull. Correções de Word vão de preferência para o upstream. Quando
+  for inevitável, registre a mudança em VENDORED.md.
+- Não importe módulos internos dele nos crates de XLSX/PPTX: o que for comum
+  passa pelas crates compartilhadas (`office-fonts`, `drawingml`, `pdf-out`).
 
 ## Regras
 

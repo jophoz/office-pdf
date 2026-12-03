@@ -9,7 +9,15 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
   `git diff 6e305e96..<novo> -- <arquivos de origem abaixo>`, aplique as
   mudanças aqui e atualize o commit desta página.
 
-## Arquivos
+## `crates/docx-pdf`: o docxide-pdf inteiro (git subtree)
+
+- **Origem:** `sverrejb/docxide-pdf` `main`, commit `e5f47d47` (versão 0.23.0),
+  2026-12-03, com o histórico (`git log -- crates/docx-pdf`).
+- **Atualizar:** `git subtree pull --prefix=crates/docx-pdf docxide-upstream main`
+  e trocar o commit acima.
+- **Modificações locais:** nenhuma.
+
+## Arquivos copiados para as crates compartilhadas
 
 | Aqui | Origem (docxide-pdf) | Modificações |
 |---|---|---|
