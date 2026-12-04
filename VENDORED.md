@@ -30,7 +30,8 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 | `crates/office-fonts/src/testdata/` | `src/fonts/testdata/` | nenhuma |
 | `crates/pdf-out/src/{canvas,display,objstm}.rs` | `src/pdf/canvas.rs`, `src/display.rs`, `src/pdf/objstm.rs` | `pub(crate)`/`pub(super)` → `pub`; doc de `display.rs` sem referências à API do docxide; `Image::new` (o struct é `#[non_exhaustive]`, e outros crates precisam construí-lo); `Content` guarda as opacidades de `set_fill_alpha` (`fill_alphas()`), limitadas a 100, para o `DocumentWriter` declarar os `GSa{pct}`; `set_stroke_alpha` (`/CA`, ExtGState `GSs{pct}`, `stroke_alphas()`), que o docxide não tem, e o gravador passa a guardar a opacidade do contorno |
 | `crates/drawingml/src/geometry/` | `src/geometry/` | `pub(crate)` → `pub` (`definitions.rs` e `text_warp_definitions.rs` são gerados por `tools/src/bin/generate_shapes.rs` no docxide) |
-| `crates/drawingml/src/shape_path.rs` | `src/pdf/shape_path.rs` | `pub(super)` → `pub`; imports de `pdf_out` |
+| `crates/drawingml/src/shape_path.rs` | `src/pdf/shape_path.rs` | `pub(super)` → `pub`; imports de `pdf_out`; `evaluate_shape_geometry` público (o `pptx-pdf` preenche e traça cada caminho à parte) |
+| `crates/drawingml/src/geometry_xml.rs` | `src/docx/textbox.rs` (`parse_shape_geometry`, `parse_avlst`, `parse_custom_geometry`, `parse_path_commands`, `collect_dml_points`) | `parse_shape_geometry` → `parse_geometry`, que devolve `None` sem `prstGeom`/`custGeom` (o placeholder herda a sua); `w`/`h` de caminho ≤ 0 ignorados (dividiriam por zero); `stroke="false"` também desliga o traço; testes novos |
 | `crates/drawingml/src/model.rs` | `src/model/drawing.rs` (`ShapeGeometry`, `CustomGeometry`, `CustomPathDef`) | só esses tipos + `ShapeGeometry::preset` |
 | `crates/drawingml/src/color.rs` | `src/pdf/color.rs` (`fill_rgb`, `stroke_rgb`) e `src/docx/color.rs` (inteiro), mais `resolve_theme_color_key` de `src/docx/mod.rs` | `pub(super)` → `pub`; recebe `Theme` em vez de `ThemeFonts`; transformações com namespace `w14` não são mais aceitas (são WML); **`lumMod`/`lumOff` passam a agir sobre a luminância HSL, e `hsl_to_rgb` arredonda em vez de truncar** (o upstream multiplicava cada canal: "Mais Escuro 25%" de `4472C4` dava `335593`, o Office mostra `2F5597`); **`tint`/`shade` em RGB linear** (medido: shade 75% de `156082` é `115472`); HSL em `f64` com meio arredondado para cima; `preset_color_rgb` público; testes novos |
 | `crates/drawingml/src/theme.rs` | `src/docx/theme.rs` | só a parte DrawingML: `ThemeFonts` → `Theme`, `parse_theme(zip, …)` → `Theme::parse(xml, …)` (XML malformado dá o tema padrão, com `log::warn!`); `slot` → `font_slot` público; `Theme::typeface` (referências `+mn-lt`, `+mj-ea`, …) novo; a resolução de `w:rFonts` (`resolve_font*`, `resolve_east_asia_font*`, `resolve_cs_font_from_node`) ficou no docxide; testes novos |
@@ -44,6 +45,9 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/xlsx-pdf`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
+Código escrito aqui, sem origem no docxide: `crates/drawingml/src/props.rs`
+e `path_shade.rs` (a tabela vem do `presetShapeDefinitions.xml` do ECMA-376),
+`crates/pdf-out/src/shading.rs` (a costura de funções segue
+`src/pdf/assembly.rs`), `crates/pptx`, `crates/pptx-pdf`, `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/xlsx-pdf`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

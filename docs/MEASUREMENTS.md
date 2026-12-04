@@ -450,3 +450,59 @@ corpus real de PPTX.
 Caso `pptx/probe-structure` (slide 4:3, três slides, o segundo oculto):
 o PDF do PowerPoint tem 2 páginas (o oculto fica de fora) de exatamente
 720 × 540 pt, o tamanho do `sldSz`.
+
+## Formas
+
+Caso `pptx/probe-shapes` (5 slides sem texto: predefinições e
+preenchimentos, linhas e setas, grupos e imagens, formas do mestre e do
+layout). Ler os caminhos: `mutool clean -d -a reference.pdf limpo.pdf` e
+`mutool show -b limpo.pdf <objeto do /Contents>`.
+
+- **Estilo do tema**: sem `a:ln`/preenchimento próprios, a forma usa o
+  `p:style` (`fillRef idx="1"` accent1, `lnRef idx="2"` accent1 com
+  `shade 15%`): preenchimento 156082, contorno 042433 de 1,5 pt, o
+  segundo `a:ln` do `lnStyleLst`. Um `a:ln` da forma só troca o que traz
+  (`<a:ln w="9525"><a:tailEnd type="triangle"/></a:ln>` mantém a cor, o
+  `cap="flat"` e a junção do tema). Sem `a:miter`/`a:round`/`a:bevel` em
+  lugar nenhum, a junção é redonda (`1 j`).
+- **Preenchimento**: regra par-ímpar (`f*`). As faces das predefinições
+  com `fill="lighten|darken…"` no `presetShapeDefinitions.xml` saem com a
+  cor alterada: de 156082, `lighten` 73A0B4 (cilindro), `lightenLess`
+  437F9B e `darkenLess` 114D69 (cubo): 40 % e 20 % de mistura com o
+  branco e ×0,8 por canal sRGB, a uma unidade por canal.
+- **Transparência**: `a:alpha 50%` vira um ExtGState `/ca .50196`
+  (128/255: a opacidade vai em 8 bits); no contorno, `/CA`. O conversor
+  grava em centésimos (`/ca 0.5`).
+- **Gradiente linear de 2 paradas**: função amostrada (512 amostras) num
+  eixo de comprimento duplo, espelhada; na metade usada, a cor vai em luz
+  linear ao longo de `(1 − cos πt)/2` (de 4472C4 ao branco: 89,125,199 a
+  1/8; 120,145,206 a 1/4; 191,200,228 a 1/2; o modelo erra até 4 por
+  canal). **3 paradas**: funções exponenciais `N 1` costuradas em
+  DeviceRGB (linear em sRGB), paradas fora de ordem no XML ordenadas.
+  Com `scaled="1"`, o ângulo vale no quadrado unitário esticado à caixa:
+  45° numa caixa 140 × 100 dá o eixo a 54,46° (`atan(140/100)`).
+- **Traços** (linha de 3 pt): `[12 9]` para `dash` (4,3 × largura),
+  `[12 9 3 9]` `dashDot`, `[24 9]` `lgDash`; `dot` com `cap="sq"` sai
+  `2 J [0 12]` e com `cap="rnd"` `1 J [0 12]`: com ponta quadrada ou
+  redonda, cada traço perde uma largura e cada vão ganha uma.
+- **Pontas de seta**: comprimento e largura são 2, 3 ou 5 vezes
+  `e = max(largura, 2 pt)` para `sm`, `med`, `lg` (linha de 0,75 e 1,5 pt
+  com `med`: 6 pt; 4,5 pt: 13,5; 9 pt: 27). A linha com ponta sai como
+  polígonos preenchidos: o corpo vai até `e/2` além da base do
+  triângulo; até o entalhe da `stealth` (a 0,5, 2/3 e 0,6 do comprimento
+  a partir da ponta para `sm`, `med`, `lg`: só medido com largura igual ao
+  comprimento); até o vértice interno da `arrow` aberta, cujas asas são
+  traços da largura da linha com pontas redondas e o vértice externo no
+  fim da linha. Losango e oval ficam centrados no fim, sem encurtar a
+  linha. Linhas sem ponta são traçadas (`S`).
+- **Grupos**: um grupo de 240 × 60 pt esticado para 300 × 120 e girado 15°
+  desenha a elipse filha como elipse 75 × 120 girada, sem cisalhamento.
+- **Imagens**: o contorno fica todo por fora (a moldura cresce meia
+  largura de cada lado: uma linha de 4 pt numa imagem girada tem os
+  cantos a 2√2 pt dos da imagem). Recorte (`srcRect`) e espelhamento
+  (`flipV`) vão na matriz da imagem.
+- **Mestre e layout**: as formas do mestre e do layout saem sob as do
+  slide; com "ocultar gráficos de fundo" (`showMasterSp="0"` no slide),
+  nenhuma delas.
+
+Conversor (`pptx-pdf`): Jaccard 0,9991 e SSIM 0,9994 neste caso.

@@ -38,7 +38,9 @@ pub fn shape_text_rect(shape: &ShapeGeometry, w: f32, h: f32) -> Option<(f32, f3
     Some((l as f32, b as f32, rw as f32, rh as f32))
 }
 
-fn evaluate_shape_geometry(
+/// The shape's paths at `w` × `h` points (y up, origin at the bottom-left
+/// of the box); None for an unknown preset.
+pub fn evaluate_shape_geometry(
     shape: &ShapeGeometry,
     w: f64,
     h: f64,

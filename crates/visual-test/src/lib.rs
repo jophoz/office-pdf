@@ -23,6 +23,7 @@ pub type Converter = fn(input: &Path, output: &Path) -> Result<(), String>;
 pub fn converter_for(format: &str) -> Option<Converter> {
     match format {
         "xlsx" => Some(convert_xlsx),
+        "pptx" => Some(convert_pptx),
         _ => None,
     }
 }
@@ -35,6 +36,12 @@ fn convert_xlsx(input: &Path, output: &Path) -> Result<(), String> {
         ..Default::default()
     };
     let pdf = xlsx_pdf::convert(bytes, &options).map_err(|e| e.to_string())?;
+    fs::write(output, pdf).map_err(|e| format!("{}: {e}", output.display()))
+}
+
+fn convert_pptx(input: &Path, output: &Path) -> Result<(), String> {
+    let bytes = fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let pdf = pptx_pdf::convert(bytes, &Default::default()).map_err(|e| e.to_string())?;
     fs::write(output, pdf).map_err(|e| format!("{}: {e}", output.display()))
 }
 

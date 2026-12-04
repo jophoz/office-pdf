@@ -16,12 +16,12 @@ fn rels(items: &[(&str, &str, &str)]) -> String {
     s + "</Relationships>"
 }
 
-fn package(parts: &[(&str, String)]) -> Vec<u8> {
+fn package<T: AsRef<[u8]>>(parts: &[(&str, T)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, xml) in parts {
+    for (name, data) in parts {
         zip.start_file(*name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        zip.write_all(xml.as_bytes()).unwrap();
+        zip.write_all(data.as_ref()).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
@@ -228,4 +228,206 @@ fn damaged_parts_do_not_panic() {
             let _ = Presentation::from_bytes(bytes, Limits::default());
         }
     }
+}
+
+/// A 1x1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+/// One slide holding a group (with a connector and a nested group), a
+/// cropped picture, a picture whose part is missing, a graphic frame and an
+/// `mc:AlternateContent`, and groups nested past the limit.
+fn shapes_sample() -> Vec<u8> {
+    let sp = |id: u32, extra: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="S{id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12700" cy="12700"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{extra}</p:spPr></p:sp>"#
+        )
+    };
+    let group = |id: u32, inner: &str| {
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{id}" name="G{id}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="254000"/><a:chOff x="0" y="0"/><a:chExt cx="127000" cy="127000"/></a:xfrm><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:grpSpPr>{inner}</p:grpSp>"#
+        )
+    };
+    let pic = |id: u32, rid: &str| {
+        format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="P{id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{rid}"/><a:srcRect l="10000"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm rot="5400000" flipH="1"><a:off x="0" y="0"/><a:ext cx="12700" cy="12700"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#
+        )
+    };
+    let cxn = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="3" name="C3"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipV="1"><a:off x="0" y="0"/><a:ext cx="12700" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="25400"><a:tailEnd type="triangle"/></a:ln></p:spPr><p:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="0"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="1"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="tx1"/></a:fontRef></p:style></p:cxnSp>"#;
+    let mut deep = sp(99, "");
+    for i in 0..40 {
+        deep = group(100 + i, &deep);
+    }
+    let tree = [
+        group(
+            2,
+            &format!("{cxn}{}", group(4, &sp(5, "<a:grpFill/>"))),
+        ),
+        pic(6, "rImg"),
+        pic(7, "rMissing"),
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="8" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="12700" y="0"/><a:ext cx="12700" cy="12700"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/></a:graphic></p:graphicFrame>"#.to_string(),
+        format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="p14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+            sp(9, ""),
+            sp(10, "<a:noFill/>")
+        ),
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="11" name="Title" hidden="1"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"#.to_string(),
+        deep,
+    ]
+    .concat();
+    let presentation = format!(
+        r#"<p:presentation {P}><p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#
+    );
+    let slide = format!(
+        r#"<p:sld {P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{tree}</p:spTree></p:cSld></p:sld>"#
+    );
+    package(&[
+        (
+            "_rels/.rels",
+            rels(&[("rId1", "officeDocument", "ppt/presentation.xml")]).into_bytes(),
+        ),
+        ("ppt/presentation.xml", presentation.into_bytes()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            rels(&[("r1", "slide", "slides/slide1.xml")]).into_bytes(),
+        ),
+        ("ppt/slides/slide1.xml", slide.into_bytes()),
+        (
+            "ppt/slides/_rels/slide1.xml.rels",
+            rels(&[
+                ("rImg", "image", "../media/image1.png"),
+                ("rMissing", "image", "../media/nothing.png"),
+            ])
+            .into_bytes(),
+        ),
+        ("ppt/media/image1.png", PNG.to_vec()),
+    ])
+}
+
+#[test]
+fn shape_tree() {
+    use crate::shapes::{ShapeKind, flatten};
+    use drawingml::props::{EndKind, Fill};
+
+    let p = Presentation::from_bytes(shapes_sample(), Limits::default()).unwrap();
+    let shapes = &p.slides[0].shapes;
+    let ids: Vec<u32> = shapes.iter().map(|s| s.id).collect();
+    // The fallback of the alternate content; of the 40 nested groups, the
+    // levels past the limit are dropped (with the shape at the bottom).
+    assert_eq!(ids, [2, 6, 7, 8, 10, 11, 139]);
+    let deep = flatten(&shapes[6..]);
+    assert_eq!(deep.len(), 32);
+    assert!(deep.iter().all(|s| s.id != 99));
+
+    let ShapeKind::Group { fill, children } = &shapes[0].kind else {
+        panic!("not a group")
+    };
+    assert!(matches!(fill, Some(Fill::Solid(_))));
+    let x = shapes[0].xfrm.unwrap();
+    assert_eq!(x.child, Some([0.0, 0.0, 10.0, 10.0]));
+    assert_eq!((x.w, x.h), (20.0, 20.0));
+    let ShapeKind::Connector { props } = &children[0].kind else {
+        panic!("not a connector")
+    };
+    assert!(children[0].xfrm.unwrap().flip_v);
+    let line = props.line.as_ref().unwrap();
+    assert_eq!(line.width, Some(2.0));
+    assert_eq!(line.tail.map(|t| t.kind), Some(EndKind::Triangle));
+    assert_eq!(
+        props
+            .style
+            .as_ref()
+            .and_then(|s| s.line.as_ref())
+            .map(|r| r.index),
+        Some(2)
+    );
+    assert_eq!(
+        props.geometry.as_ref().and_then(|g| g.preset.as_deref()),
+        Some("line")
+    );
+    let ids: Vec<u32> = flatten(&shapes[..6]).iter().map(|s| s.id).collect();
+    assert_eq!(ids, [2, 3, 4, 5, 6, 7, 8, 10, 11]);
+    let inner = flatten(shapes)[3];
+    assert!(matches!(
+        &inner.kind,
+        ShapeKind::Shape { props } if matches!(props.fill, Some(Fill::Group))
+    ));
+
+    let ShapeKind::Picture { picture, .. } = &shapes[1].kind else {
+        panic!("not a picture")
+    };
+    let picture = picture.as_ref().unwrap();
+    assert_eq!((picture.pixel_width, picture.pixel_height), (1, 1));
+    assert_eq!(picture.src_rect, Some([0.1, 0.0, 0.0, 0.0]));
+    let x = shapes[1].xfrm.unwrap();
+    assert_eq!(x.rotation, 90.0);
+    assert!(x.flip_h);
+    assert!(matches!(
+        &shapes[2].kind,
+        ShapeKind::Picture { picture: None, .. }
+    ));
+    assert!(matches!(
+        &shapes[3].kind,
+        ShapeKind::GraphicFrame { uri } if uri.ends_with("/table")
+    ));
+    assert_eq!(shapes[3].xfrm.map(|x| x.x), Some(1.0));
+    assert!(matches!(
+        &shapes[4].kind,
+        ShapeKind::Shape { props } if matches!(props.fill, Some(Fill::None))
+    ));
+    let title = &shapes[5];
+    assert!(title.hidden);
+    assert_eq!(
+        title.placeholder.as_ref().and_then(|p| p.kind.as_deref()),
+        Some("title")
+    );
+    assert!(title.xfrm.is_none());
+    assert!(matches!(&title.kind, ShapeKind::Shape { props } if props.geometry.is_none()));
+}
+
+#[test]
+fn probe_shapes_tree() {
+    use crate::shapes::{ShapeKind, flatten};
+
+    let p = fixture("probe-shapes");
+    assert_eq!(p.slides.len(), 5);
+    let count = |i: usize| flatten(&p.slides[i].shapes).len();
+    assert_eq!(count(0), 21);
+    // Slide 2: 18 lines, 4 shapes and 2 connectors.
+    assert_eq!(count(1), 24);
+    // Slide 3: two groups (one nested), 3 pictures, the freeform.
+    let top = &p.slides[2].shapes;
+    assert_eq!(top.len(), 6);
+    let pictures = top
+        .iter()
+        .filter(|s| {
+            matches!(
+                &s.kind,
+                ShapeKind::Picture {
+                    picture: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(pictures, 3);
+    // The master's band and the Blank layout's circle.
+    let master = p.master_of(&p.slides[3]).unwrap();
+    assert!(master.shapes.iter().any(|s| s.placeholder.is_none()));
+    let layout = p.layout_of(&p.slides[3]).unwrap();
+    assert_eq!(
+        layout
+            .shapes
+            .iter()
+            .filter(|s| s.placeholder.is_none())
+            .count(),
+        1
+    );
+    assert!(!p.slides[4].show_master_shapes);
+    assert_eq!(p.styles(&p.slides[0]).lines.len(), 3);
 }

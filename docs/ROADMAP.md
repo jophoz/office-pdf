@@ -33,9 +33,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   o docxide não terminar (de -100 passa; `parse_line_spacing` não limita o
   valor). Reproduz trocando `w:line="240"` por `w:line="-20000"` no
   `document.xml` do caso `hf-table-band-even-page`. Corrigir no upstream e
-  trazer com `subtree pull`. Falta: prazo durante a leitura, prazo para o
-  DOCX (o docxide não tem), fuzz guiado por cobertura (cargo-fuzz, em
-  Linux) e o mesmo para o PPTX.
+  trazer com `subtree pull`. O PPTX tem a mesma fronteira
+  (`pptx_pdf::error`) e o mesmo teste de mutação
+  (`crates/pptx-pdf/tests/robustness.rs`). Falta: prazo durante a leitura,
+  prazo para o DOCX (o docxide não tem), fuzz guiado por cobertura
+  (cargo-fuzz, em Linux).
 
 ## XLSX MVP (X1–X6)
 
@@ -85,15 +87,31 @@ de gradiente.
   `clrMapOvr` de layout e slide (`Presentation::color_map`), tema por
   mestre; o XML de cada parte fica guardado para o P2. Casos
   `pptx/corpus-features` e `pptx/probe-structure`.
-- [ ] P2 Árvore de shapes: grupos e transformações, geometrias, fills,
-  linhas, pontas de seta, imagens com crop.
+- [x] **P2 Árvore de shapes**: `pptx::shapes` lê o `spTree` (formas,
+  conectores, imagens, grupos aninhados, `mc:AlternateContent` pela
+  alternativa, molduras gráficas só pelo tipo) com `drawingml::props`
+  (cores resolvidas tarde, preenchimentos, `a:ln`, `xfrm`, `p:style`, a
+  matriz de estilos do tema); o crate `pptx-pdf` desenha uma página por
+  slide visível: formas do mestre e do layout (sem placeholders) sob as do
+  slide, grupos sem cisalhamento, preenchimentos par-ímpar com as faces
+  sombreadas das predefinições, gradientes lineares (`pdf_out::shading`),
+  traços, pontas de seta e imagens com contorno por fora, como medido em
+  docs/MEASUREMENTS.md "Formas". Caso `pptx/probe-shapes` (0,9991). Fica
+  para depois: gradientes de caminho (`a:path`, hoje lineares de cima para
+  baixo), opacidade das paradas, `rotWithShape="0"`, padrões (`pattFill`,
+  hoje a cor misturada), contorno com gradiente (a primeira cor), contorno
+  composto (`cmpd`), efeitos (`effectRef`/`effectLst`: sombra, brilho,
+  reflexo), 3D, o entalhe da `stealth` com largura diferente do
+  comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
+  centésimos), imagens SVG/EMF e a reamostragem das imagens (hoje sem).
 - [ ] P3 Herança de texto em 7 níveis e placeholders.
 - [ ] P4 Texto em caixa: insets, ancoragem, quebra, espaçamentos,
   marcadores e numeração, `normAutofit`.
 - [ ] P5 Fundo de slide.
 - [ ] P6 Tabelas e `tableStyles.xml`.
 - [ ] P7 Gráficos e SmartArt.
-- [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX.
+- [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX
+  (o `visual-test` já usa o `pptx-pdf`).
 - [ ] Repetir a régua do office2pdf no corpus real de PPTX.
 
 ## Pendências pequenas
@@ -169,8 +187,10 @@ de gradiente.
 - `satMod`, `hueOff` e `satOff` em `drawingml/src/color.rs` não foram medidos
   (`tint`/`shade`/`lumMod`/`lumOff` conferem com o Excel: docs/MEASUREMENTS.md).
   O tint das células (SpreadsheetML) tem fórmula própria, a acertar no X4.
-- `schemeClr val="phClr"` (nos estilos de preenchimento do tema) não resolve:
-  quem desenha a forma precisa passar a cor do `fillRef`/`lnRef`.
+- `schemeClr val="phClr"`: `drawingml::color::resolve_dml_color` não o
+  resolve; `drawingml::props::Color::resolve` recebe a cor do
+  `fillRef`/`lnRef` (o PPTX já usa). O XLSX passa a usar `props` quando
+  desenhar formas.
 
 - Avisos do `cargo clippy` no código copiado (`chunks_exact` com tamanho
   constante, `Default` para `Content`, `from_str` ambíguo). Ficaram como no

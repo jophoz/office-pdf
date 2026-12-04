@@ -801,6 +801,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pptx-pdf"
+version = "0.1.0"
+dependencies = [
+ "drawingml",
+ "opc",
+ "pdf-out",
+ "pdf-writer",
+ "pptx",
+ "zip",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1136,6 +1148,7 @@ name = "visual-test"
 version = "0.1.0"
 dependencies = [
  "image",
+ "pptx-pdf",
  "xlsx-pdf",
 ]
 

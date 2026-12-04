@@ -7,14 +7,22 @@
 //! - [`color`]: `srgbClr`/`schemeClr`/`prstClr` and their transforms.
 //! - [`picture`]: image parts and their `a:blip` adjustments;
 //!   [`image_embed`] writes them as PDF image XObjects.
+//! - [`props`]: transforms, fills, outlines, style references and the
+//!   theme's style matrix, with colours resolved late; [`geometry_xml`]
+//!   reads `a:prstGeom`/`a:custGeom`; [`path_shade`] the darkened and
+//!   lightened paths of the presets.
 //!
-//! Copied from docxide-pdf (Apache-2.0); see VENDORED.md at the repository root.
+//! Mostly copied from docxide-pdf (Apache-2.0); see VENDORED.md at the
+//! repository root. `props` and `path_shade` are written here.
 
 pub mod color;
 pub mod geometry;
+pub mod geometry_xml;
 pub mod image_embed;
 pub mod model;
+pub mod path_shade;
 pub mod picture;
+pub mod props;
 pub mod shape_path;
 pub mod theme;
 pub mod xml;

@@ -5,22 +5,26 @@
 //! the slides in show order, the masters), each slide master with its theme,
 //! colour map and layouts, each layout and each slide with their colour map
 //! overrides. The XML of every slide, layout and master is kept for the
-//! shape tree (P2), which is read later.
+//! text (P3/P4); their shape trees ([`shapes`], P2) are read with it, and
+//! the pictures they show are read once per image part.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
 //! is an error; a slide, layout or master whose part is missing or not XML
 //! is kept empty with `error` saying why, and a missing theme reads as
 //! Office's defaults.
 
+pub mod shapes;
 mod xml;
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 
-use drawingml::Theme;
-use opc::{Limits, Package};
+use drawingml::props::StyleMatrix;
+use drawingml::{Picture, Theme};
+use opc::{Limits, Package, Relationship};
 
+use crate::shapes::Shape;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
 
 pub const EMU_PER_POINT: f64 = 12700.0;
@@ -104,10 +108,13 @@ fn is_scheme_slot(v: &str) -> bool {
 pub struct Master {
     pub part: String,
     pub theme: Arc<Theme>,
+    /// The theme's `a:fmtScheme`, which `p:style` references pick from.
+    pub styles: Arc<StyleMatrix>,
     pub color_map: ColorMap,
     /// Its layouts, as indices into [`Presentation::layouts`], in the
     /// master's order.
     pub layouts: Vec<usize>,
+    pub shapes: Vec<Shape>,
     /// The part's XML (empty when it could not be read).
     pub xml: Arc<str>,
     pub error: Option<String>,
@@ -126,6 +133,7 @@ pub struct Layout {
     pub color_map: Option<ColorMap>,
     /// `showMasterSp`: whether the master's shapes show under this layout.
     pub show_master_shapes: bool,
+    pub shapes: Vec<Shape>,
     pub xml: Arc<str>,
     pub error: Option<String>,
 }
@@ -141,6 +149,7 @@ pub struct Slide {
     pub color_map: Option<ColorMap>,
     /// `showMasterSp`: whether the layout's and master's shapes show.
     pub show_master_shapes: bool,
+    pub shapes: Vec<Shape>,
     pub xml: Arc<str>,
     pub error: Option<String>,
 }
@@ -220,24 +229,70 @@ struct Reader<'p, R: Read + Seek> {
     layouts: Vec<Layout>,
     master_index: HashMap<String, usize>,
     layout_index: HashMap<String, usize>,
-    themes: HashMap<String, Arc<Theme>>,
+    themes: HashMap<String, (Arc<Theme>, Arc<StyleMatrix>)>,
+    /// Pictures by image part, read once.
+    pictures: HashMap<String, Option<Picture>>,
+}
+
+/// The picture an `a:blipFill`/`p:blipFill` shows: its `a:blip` embed
+/// resolved through the part's relationships, read once per image part,
+/// with the fill's crop and adjustments.
+fn blip_picture<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    cache: &mut HashMap<String, Option<Picture>>,
+    blip_fill: El,
+) -> Option<Picture> {
+    let blip = blip_fill
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "blip")?;
+    let id = blip
+        .attributes()
+        .find(|a| {
+            a.name() == "embed"
+                && a.namespace()
+                    .is_some_and(|ns| ns.ends_with("relationships"))
+        })?
+        .value();
+    let target = &rels.iter().find(|r| r.id == id && !r.external)?.target;
+    let base = cache
+        .entry(target.clone())
+        .or_insert_with(|| {
+            pkg.bytes(target)
+                .ok()
+                .flatten()
+                .and_then(Picture::from_bytes)
+        })
+        .clone()?;
+    Some(base.with_blip_props(blip_fill))
+}
+
+fn read_shapes<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    cache: &mut HashMap<String, Option<Picture>>,
+    root: El,
+) -> Vec<Shape> {
+    shapes::read_tree(root, &mut |b| blip_picture(pkg, rels, cache, b))
 }
 
 impl<R: Read + Seek> Reader<'_, R> {
-    fn theme(&mut self, part: Option<String>) -> Result<Arc<Theme>, Error> {
+    fn theme(&mut self, part: Option<String>) -> Result<(Arc<Theme>, Arc<StyleMatrix>), Error> {
         let Some(part) = part else {
-            return Ok(Arc::new(Theme::default()));
+            return Ok(Default::default());
         };
         if let Some(t) = self.themes.get(&part) {
             return Ok(t.clone());
         }
         let theme = match self.pkg.text(&part) {
-            Ok(Some(xml)) => Theme::parse(&xml, None, None),
-            Ok(None) => Theme::default(),
+            Ok(Some(xml)) => (
+                Arc::new(Theme::parse(&xml, None, None)),
+                Arc::new(StyleMatrix::parse(&xml)),
+            ),
+            Ok(None) => Default::default(),
             Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
-            Err(_) => Theme::default(),
+            Err(_) => Default::default(),
         };
-        let theme = Arc::new(theme);
         self.themes.insert(part, theme.clone());
         Ok(theme)
     }
@@ -251,8 +306,10 @@ impl<R: Read + Seek> Reader<'_, R> {
         self.masters.push(Master {
             part: part.to_string(),
             theme: Arc::new(Theme::default()),
+            styles: Arc::new(StyleMatrix::default()),
             color_map: ColorMap::default(),
             layouts: Vec::new(),
+            shapes: Vec::new(),
             xml: Arc::from(""),
             error: None,
         });
@@ -261,7 +318,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             .iter()
             .find(|r| !r.external && rel_kind(&r.rel_type) == "theme")
             .map(|r| r.target.clone());
-        self.masters[index].theme = self.theme(theme_part)?;
+        (self.masters[index].theme, self.masters[index].styles) = self.theme(theme_part)?;
         let xml = match read_xml(self.pkg, part)? {
             PartXml::Read(xml) => xml,
             PartXml::Failed(e) => {
@@ -275,6 +332,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             if let Some(map) = child(root, "clrMap") {
                 self.masters[index].color_map = ColorMap::parse(map);
             }
+            self.masters[index].shapes = read_shapes(self.pkg, &rels, &mut self.pictures, root);
             for id in child(root, "sldLayoutIdLst")
                 .into_iter()
                 .flat_map(|l| children(l, "sldLayoutId"))
@@ -310,17 +368,16 @@ impl<R: Read + Seek> Reader<'_, R> {
             name: String::new(),
             color_map: None,
             show_master_shapes: true,
+            shapes: Vec::new(),
             xml: Arc::from(""),
             error: None,
         });
+        let rels = self.pkg.relationships(part).unwrap_or_default();
         if master.is_none() {
-            let target = self
-                .pkg
-                .relationships(part)
-                .unwrap_or_default()
-                .into_iter()
+            let target = rels
+                .iter()
                 .find(|r| !r.external && rel_kind(&r.rel_type) == "slideMaster")
-                .map(|r| r.target);
+                .map(|r| r.target.clone());
             if let Some(target) = target {
                 let m = self.master(&target)?;
                 self.layouts[index].master = Some(m);
@@ -346,6 +403,7 @@ impl<R: Read + Seek> Reader<'_, R> {
                 .to_string();
             l.color_map = color_map_override(root);
             l.show_master_shapes = bool_attr(root, "showMasterSp").unwrap_or(true);
+            l.shapes = read_shapes(self.pkg, &rels, &mut self.pictures, root);
         }
         self.layouts[index].xml = xml;
         Ok(index)
@@ -394,6 +452,7 @@ impl Presentation {
             master_index: HashMap::new(),
             layout_index: HashMap::new(),
             themes: HashMap::new(),
+            pictures: HashMap::new(),
         };
         for id in child(root, "sldMasterIdLst")
             .into_iter()
@@ -420,15 +479,15 @@ impl Presentation {
                 hidden: false,
                 color_map: None,
                 show_master_shapes: true,
+                shapes: Vec::new(),
                 xml: Arc::from(""),
                 error: None,
             };
-            let layout = pkg
-                .relationships(&part)
-                .unwrap_or_default()
-                .into_iter()
+            let slide_rels = pkg.relationships(&part).unwrap_or_default();
+            let layout = slide_rels
+                .iter()
                 .find(|r| !r.external && rel_kind(&r.rel_type) == "slideLayout")
-                .map(|r| r.target);
+                .map(|r| r.target.clone());
             if let Some(layout) = layout {
                 slide.layout = Some(reader.layout(&layout, None)?);
             }
@@ -439,6 +498,7 @@ impl Presentation {
                         slide.hidden = bool_attr(root, "show") == Some(false);
                         slide.color_map = color_map_override(root);
                         slide.show_master_shapes = bool_attr(root, "showMasterSp").unwrap_or(true);
+                        slide.shapes = read_shapes(pkg, &slide_rels, &mut reader.pictures, root);
                     }
                     slide.xml = xml;
                 }
@@ -479,6 +539,13 @@ impl Presentation {
         self.master_of(slide)
             .map(|m| m.theme.clone())
             .unwrap_or_else(|| Arc::new(Theme::default()))
+    }
+
+    /// The style matrix of the slide's theme (empty without a master).
+    pub fn styles(&self, slide: &Slide) -> Arc<StyleMatrix> {
+        self.master_of(slide)
+            .map(|m| m.styles.clone())
+            .unwrap_or_default()
     }
 }
 
