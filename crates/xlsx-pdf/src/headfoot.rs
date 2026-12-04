@@ -292,6 +292,8 @@ fn draw_section(
                     descent: 0.0,
                 },
                 kern: false,
+                letter_spacing: 0.0,
+                rise: 0.0,
             })
             .collect();
         let para = layout(&spans, f32::MAX, false, &ParagraphStyle::default());

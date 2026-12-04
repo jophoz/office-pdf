@@ -139,8 +139,10 @@ primeira baseline e o passo entre linhas.
 
 Modelo que reproduz todos os pontos dentro de 0,15 pt:
 - **Linha natural = 1,2 × tamanho**, dividida pela proporção
-  ascent/(ascent + descent) da fonte (hhea; Arial 1854/434 dá 0,810, Times
-  1825/443 dá 0,805). Não é a altura do arquivo da fonte (1,149 em na Arial).
+  ascent/(ascent + descent) da fonte: a do `usWinAscent/usWinDescent` do
+  OS/2 (Arial 1854/434 dá 0,810, Times 1825/443 dá 0,805; nelas o hhea é
+  igual, na Calibri não: ver "Texto em caixa"). Não é a altura do arquivo
+  da fonte (1,149 em na Arial).
 - **Passo** = m × linha natural (múltiplo) ou h (exato).
 - **Linha igual ou menor que a natural**: a diferença sai de cima, e a baseline
   fica a (altura − descent natural) do topo da linha. É o que o `text-layout`
@@ -539,3 +541,66 @@ grava no XML (`Edit-PackageParts`) e exporta o arquivo reaberto.
   preenchimento); o rodapé, sem `xfrm` no layout, onde está o do mestre.
   Em "Duas Partes de Conteúdo", o segundo corpo (`idx="2"`) vai para a
   coluna direita do layout: a associação é pelo `idx`.
+
+## Texto em caixa
+
+Caso `pptx/probe-text-box` (Calibri 18 pt, caixas de texto com contorno
+fino) e o slide 10 de `pptx/corpus-features`. Posições pelo `pdf-probe
+ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
+
+- **Proporção da linha**: a Calibri põe a primeira baseline a 16,81 pt
+  do topo útil (1,2 × 18 × 0,78): a proporção vem do `usWin` do OS/2
+  (1950/550), não do hhea (1536/512, 0,75).
+- **Margens internas** padrão 7,2 pt dos lados e 3,6 pt em cima e embaixo;
+  `lIns` etc. trocam cada uma.
+- **Ancoragem**: `ctr` centra o bloco de linhas na área útil e transborda
+  para os dois lados; `b` assenta a última linha (descent natural) na base.
+- **`wrap="none"`**: uma linha só; centralizada, ela se espalha em volta
+  do centro da caixa.
+- **Giro e espelho**: o texto gira com a forma (o PowerPoint exporta o
+  texto a 30° como contornos, não como texto); `flipV` gira o texto 180°;
+  `flipH` não muda o texto.
+- **Entrelinha reduzida** (`lnSpc` de 90 a 50 %, Calibri e Arial a 20 pt):
+  a primeira baseline fica em `max(altura − descent natural, 0,75 × altura)`
+  (Calibri: 16,33; 14,41; 12,61; 10,81; 9,01 pt; Arial: 17,05; 14,65; e
+  depois os mesmos da Calibri). Numa linha de altura natural (com um
+  subscrito que aumenta o descent), a baseline segue o ascent.
+- **Espaço antes e depois**: em pontos, somam ao passo; em `spcPct`, a
+  fração da linha natural do primeiro trecho (50 % a 18 pt: 10,8 pt). O
+  espaço antes do primeiro parágrafo não entra.
+- **Parágrafo vazio**: a altura do seu `endParaRPr` (36 pt: 43,2 pt).
+  `a:br` abre linha no mesmo parágrafo.
+- **Tabulação**: vai à próxima parada de `defTabSz` (72 pt) a partir da
+  margem esquerda do texto. O conversor ainda não faz (um espaço).
+- **Marcadores**: o marcador fica em `marL + indent` e o texto da primeira
+  linha em `marL`, ou logo depois do marcador quando ele é mais largo
+  (`W` a 200 %: o texto começa no fim do `W`; `•` em `marL` com `indent=0`:
+  o texto vem depois do `•`). Com `marL + indent < 0`, tudo anda para a
+  direita até o marcador ficar em 0 (`marL` 9, `indent` −27: marcador em
+  0, texto em 27). `buSzPct` 150 e 200 % não mudam a altura da linha;
+  `buClr` pinta só o marcador; `buFontTx` usa a fonte do texto; `buFont`
+  nomeado desenha sem negrito nem itálico.
+- **Numeração**: continua enquanto o tipo e o início se repetem no mesmo
+  nível (`3.`, `4.`), recomeça quando mudam (`a)`, `I.`, `(1)`), e um
+  subnível no meio não a interrompe (`1.`, `a.`, `b.`, `2.`).
+- **`normAutofit`**: o corpo vira `fontScale` × tamanho arredondado ao
+  ponto (90 % de 18: 16; 62,5 %: 11; 40 %: 7; 70 %: 13) e o
+  `lnSpcReduction` sai da entrelinha (100 % − 20 % = 80 %). O PowerPoint
+  usa os valores gravados.
+- **`spAutoFit`**: a caixa já vem com a altura ajustada no `xfrm`.
+- **Sobrescrito e subscrito** (`baseline` 30 % e −25 %): o trecho sai com
+  2/3 do corpo (12 pt), deslocado `baseline` × 18 pt; a linha não cresce.
+- **Versal e versalete**: `cap="all"` desenha maiúsculas; `cap="small"`
+  desenha as minúsculas como maiúsculas a 0,8 do corpo (14,4 pt).
+- **`spc="300"`**: 3 pt a mais depois de cada caractere.
+- **Sublinhado**: retângulo de 1,2 pt de altura com o topo ~1,94 pt
+  abaixo da baseline (a Calibri dá 1,18 pt e 2,04 pt no `post`); duplo:
+  duas linhas de meia espessura, a de baixo na mesma base do simples e a
+  outra 1,5 espessura acima. **Tachado**: 1,2 pt com o topo 4,66 pt acima
+  da baseline (OS/2: 4,5); duplo: o simples deslocado uma espessura para
+  baixo e outra para cima. O conversor usa as métricas da fonte (erro de
+  até ~0,15 pt).
+- **Corpo no PDF**: o Office grava o corpo em 1/600" (20 pt sai 20,04).
+
+Conversor (`pptx-pdf`): Jaccard 0,869 neste caso; 0,95 em
+`probe-text-inheritance`; 0,86 em `probe-kerning` e `probe-line-spacing`.

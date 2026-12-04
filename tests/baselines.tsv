@@ -1,10 +1,11 @@
 # fixture	pages	jaccard	ssim
-pptx/corpus-features	10	0.2884	0.5495
-pptx/probe-kerning	1	0.0000	0.0168
-pptx/probe-line-spacing	2	0.2793	0.1773
+pptx/corpus-features	10	0.4800	0.7608
+pptx/probe-kerning	1	0.8590	0.9297
+pptx/probe-line-spacing	2	0.8561	0.9278
 pptx/probe-shapes	5	0.9991	0.9994
-pptx/probe-structure	2	0.0000	0.0202
-pptx/probe-text-inheritance	4	0.2477	0.2646
+pptx/probe-structure	2	0.9993	0.9999
+pptx/probe-text-box	5	0.8691	0.9436
+pptx/probe-text-inheritance	4	0.9502	0.9767
 xlsx/parse-basics	3	0.7929	0.9295
 xlsx/probe-cells	2	0.2420	0.8431
 xlsx/probe-grid	2	0.4023	0.9567

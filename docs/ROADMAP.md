@@ -118,8 +118,25 @@ de gradiente.
   PowerPoint). Fica para depois: o lugar do `fontRef` num placeholder
   (não medido), a cor e o sublinhado de hiperlinks, `a:ln` do texto,
   efeitos e fontes por script (`ea`/`cs` pelo idioma).
-- [ ] P4 Texto em caixa: insets, ancoragem, quebra, espaçamentos,
-  marcadores e numeração, `normAutofit`.
+- [x] **P4 Texto em caixa**: `pptx_pdf::text` desenha o texto de cada
+  forma logo depois dela, sobre o `text-layout`: retângulo de texto da
+  geometria menos as margens internas, quebra (ou `wrap="none"`),
+  ancoragem no topo, meio ou base, entrelinha do PowerPoint (proporção
+  `usWin` da fonte; baseline a 0,75 da linha alta e no máximo a 0,75 da
+  reduzida), espaços antes e depois (o antes do primeiro parágrafo cai),
+  marcadores e numeração automática, `normAutofit` (corpo arredondado ao
+  ponto, `lnSpcReduction` na entrelinha), sobrescrito e subscrito,
+  versal e versalete, `spc`, sublinhado e tachado simples e duplos, campo
+  de número do slide, texto girado com a forma (o espelho vertical gira
+  180°). As fontes de todos os slides entram uma vez, em subconjunto.
+  Medições em docs/MEASUREMENTS.md "Texto em caixa"; caso
+  `pptx/probe-text-box` (0,869). Fica para depois: tabulações (hoje um
+  espaço; o PowerPoint vai à próxima parada de `defTabSz`), texto
+  vertical (`vert`) e `bodyPr rot`, colunas (`numCol`), sublinhados
+  estilizados (pontilhado, ondulado: hoje simples), realce, transparência
+  e gradiente do texto (a primeira cor), contorno do texto, hiperlinks,
+  fontes por script (`ea`/`cs`), marcadores de imagem e de fontes de
+  símbolos, `anchorCtr`, e o espaçamento de parágrafo sob `normAutofit`.
 - [ ] P5 Fundo de slide.
 - [ ] P6 Tabelas e `tableStyles.xml`.
 - [ ] P7 Gráficos e SmartArt.

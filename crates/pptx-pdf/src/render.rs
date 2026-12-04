@@ -6,11 +6,16 @@
 //! matrix as its `p:style` picks it; colours go through the slide's colour
 //! map. Placeholders on masters and layouts are prompts, never printed; a
 //! slide's placeholder takes the position, geometry, fill and outline it
-//! leaves out from them (`Presentation::resolved_shape`). Text,
-//! backgrounds, tables and charts are later steps (P4–P7).
+//! leaves out from them (`Presentation::resolved_shape`). Each shape's text
+//! is drawn right after it ([`crate::text`]); the fonts of every slide are
+//! embedded once, before the first page. Backgrounds, tables and charts are
+//! later steps (P5–P7).
+
+use std::collections::HashSet;
 
 use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix};
-use drawingml::{ImageEmbedder, Theme};
+use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
+use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pptx::shapes::{Shape, ShapeKind, ShapeProps};
@@ -20,6 +25,7 @@ use crate::Options;
 use crate::error::{Deadline, Error};
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
+use crate::text;
 
 /// The width PowerPoint gives an outline that names none.
 const DEFAULT_LINE_WIDTH: f32 = 0.75;
@@ -178,12 +184,13 @@ fn trees<'p>(p: &'p Presentation, slide: &'p Slide) -> Vec<(&'p [Shape], bool)> 
 /// layout's trees.
 type Resolve<'r> = Option<&'r dyn Fn(&Shape) -> Shape>;
 
-fn draw_tree(
-    painter: &mut Painter,
-    colors: &Colors,
+/// Calls `visit` with every shape a tree draws, in drawing order, placed
+/// on the slide, with the fill `a:grpFill` takes.
+fn walk(
     shapes: &[Shape],
     group: Option<(&GroupTransform, Option<&Fill>)>,
     resolve: Resolve,
+    visit: &mut dyn FnMut(&Shape, &Placement, Option<&Fill>),
 ) {
     for shape in shapes {
         let resolved;
@@ -208,41 +215,123 @@ fn draw_tree(
         };
         let group_fill = group.and_then(|(_, f)| f);
         match &shape.kind {
-            ShapeKind::Shape { props } | ShapeKind::Connector { props } => {
-                let geometry = props.geometry.clone().unwrap_or_default();
-                let fill = colors.fill(props, group_fill);
-                let stroke = colors.stroke(props);
-                painter.shape(&place, &geometry, fill.as_ref(), stroke.as_ref());
-            }
-            ShapeKind::Picture { props, picture } => {
-                let geometry = props.geometry.clone().unwrap_or_default();
-                let stroke = colors.stroke(props);
-                match picture {
-                    Some(picture) => painter.picture(&place, picture, &geometry, stroke.as_ref()),
-                    None => painter.shape(&place, &geometry, None, stroke.as_ref()),
-                }
-            }
             ShapeKind::Group { fill, children } => {
                 let t = GroupTransform::new(place, xfrm);
                 let inner = fill.as_ref().or(group_fill);
-                draw_tree(painter, colors, children, Some((&t, inner)), resolve);
+                walk(children, Some((&t, inner)), resolve, visit);
             }
-            // Tables, charts and SmartArt: P6/P7.
-            ShapeKind::GraphicFrame { .. } => {}
+            _ => visit(shape, &place, group_fill),
         }
+    }
+}
+
+/// Every shape `slide` shows, bottom first.
+fn walk_slide(
+    p: &Presentation,
+    slide: &Slide,
+    visit: &mut dyn FnMut(&Shape, &Placement, Option<&Fill>),
+) {
+    let resolve = |shape: &Shape| p.resolved_shape(slide, shape);
+    for (tree, on_slide) in trees(p, slide) {
+        let resolve: Resolve = if on_slide { Some(&resolve) } else { None };
+        walk(tree, None, resolve, visit);
+    }
+}
+
+fn paint_shape(
+    painter: &mut Painter,
+    colors: &Colors,
+    shape: &Shape,
+    place: &Placement,
+    group_fill: Option<&Fill>,
+) {
+    match &shape.kind {
+        ShapeKind::Shape { props } | ShapeKind::Connector { props } => {
+            let geometry = props.geometry.clone().unwrap_or_default();
+            let fill = colors.fill(props, group_fill);
+            let stroke = colors.stroke(props);
+            painter.shape(place, &geometry, fill.as_ref(), stroke.as_ref());
+        }
+        ShapeKind::Picture { props, picture } => {
+            let geometry = props.geometry.clone().unwrap_or_default();
+            let stroke = colors.stroke(props);
+            match picture {
+                Some(picture) => painter.picture(place, picture, &geometry, stroke.as_ref()),
+                None => painter.shape(place, &geometry, None, stroke.as_ref()),
+            }
+        }
+        // Tables, charts and SmartArt: P6/P7.
+        ShapeKind::GraphicFrame { .. } | ShapeKind::Group { .. } => {}
+    }
+}
+
+/// A shape's text, prepared for its slide; None without any.
+fn shape_text(
+    p: &Presentation,
+    slide: &Slide,
+    number: usize,
+    colors: &Colors,
+    shape: &Shape,
+) -> Option<text::Prepared> {
+    let resolved = p.resolve_text(slide, shape)?;
+    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+    let env = text::Env {
+        theme: colors.theme,
+        color: &color,
+        slide_number: number,
+    };
+    let prepared = text::prepare(&resolved, &env);
+    (!prepared.is_empty()).then_some(prepared)
+}
+
+fn geometry_of(shape: &Shape) -> ShapeGeometry {
+    match &shape.kind {
+        ShapeKind::Shape { props }
+        | ShapeKind::Connector { props }
+        | ShapeKind::Picture { props, .. } => props.geometry.clone().unwrap_or_default(),
+        _ => ShapeGeometry::default(),
     }
 }
 
 pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     let deadline = Deadline::new(options.timeout);
-    let shown: Vec<&Slide> = p.slides.iter().filter(|s| !s.hidden).collect();
+    // Slide numbers count hidden slides too.
+    let shown: Vec<(usize, &Slide)> = p
+        .slides
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.hidden)
+        .map(|(i, s)| (i + 1, s))
+        .collect();
     if shown.len() > options.max_pages {
         return Err(Error::TooManySlides(options.max_pages));
     }
     let (width, height) = p.slide_size;
     let mut doc = DocumentWriter::new();
+
+    // The fonts and characters of every text, embedded once.
+    let mut keys = HashSet::new();
+    let mut chars: HashSet<char> = HashSet::new();
+    for &(number, slide) in &shown {
+        deadline.check()?;
+        let theme = p.theme(slide);
+        let styles = p.styles(slide);
+        let colors = Colors {
+            map: p.color_map(slide),
+            theme: &theme,
+            styles: &styles,
+        };
+        walk_slide(p, slide, &mut |shape, _, _| {
+            if let Some(t) = shape_text(p, slide, number, &colors, shape) {
+                t.collect(&mut keys, &mut chars);
+            }
+        });
+    }
+    let index = FontIndex::for_setup(&options.font_setup);
+    let fonts = text::Fonts::register(&mut doc, keys, &chars, index);
+
     let mut images = ImageEmbedder::new(None);
-    for slide in &shown {
+    for &(number, slide) in &shown {
         deadline.check()?;
         let theme = p.theme(slide);
         let styles = p.styles(slide);
@@ -258,16 +347,26 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             patterns: Vec::new(),
             page_height: f64::from(height),
         };
-        let resolve = |shape: &Shape| p.resolved_shape(slide, shape);
-        for (tree, on_slide) in trees(p, slide) {
-            let resolve: Resolve = if on_slide { Some(&resolve) } else { None };
-            draw_tree(&mut painter, &colors, tree, None, resolve);
-        }
+        walk_slide(p, slide, &mut |shape, place, group_fill| {
+            paint_shape(&mut painter, &colors, shape, place, group_fill);
+            if place.is_drawable()
+                && let Some(t) = shape_text(p, slide, number, &colors, shape)
+            {
+                text::draw(
+                    &mut painter.content,
+                    &fonts,
+                    &t,
+                    place,
+                    &geometry_of(shape),
+                    f64::from(height),
+                );
+            }
+        });
         let Painter {
             content, patterns, ..
         } = painter;
         let resources = PageResources {
-            fonts: Vec::new(),
+            fonts: fonts.resources(),
             xobjects: images.xobjects().to_vec(),
             patterns,
         };

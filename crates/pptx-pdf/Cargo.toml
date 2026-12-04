@@ -1,6 +1,6 @@
 [package]
 name = "pptx-pdf"
-description = "PPTX to PDF over the pptx reader: the shape tree drawn as PowerPoint exports it"
+description = "PPTX to PDF over the pptx reader: shapes and text drawn as PowerPoint exports them"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,8 @@ opc.workspace = true
 drawingml.workspace = true
 pdf-out.workspace = true
 pdf-writer.workspace = true
+office-fonts.workspace = true
+text-layout.workspace = true
 
 [dev-dependencies]
 zip.workspace = true

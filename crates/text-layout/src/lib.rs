@@ -55,9 +55,11 @@ impl LineBox {
     }
 
     /// PowerPoint's single line: 1.2 × `size`, split at `split` =
-    /// ascent / (ascent + descent) of the font's hhea box ([`office_split`]).
-    /// Measured with Arial and Times New Roman at 20 pt: first baselines
-    /// 19.46 and 19.34 pt under the box top, 24 pt apart (docs/MEASUREMENTS.md).
+    /// ascent / (ascent + descent) of the font's Windows metrics
+    /// ([`office_split`]). Measured with Arial and Times New Roman at 20 pt
+    /// (first baselines 19.46 and 19.34 pt under the box top, 24 pt apart)
+    /// and Calibri at 18 pt (16.81: its `usWin` split, 0.78, not its hhea
+    /// 0.75); docs/MEASUREMENTS.md.
     pub fn office(size: f32, split: f32) -> Self {
         let line = OFFICE_LINE * size;
         Self {
@@ -75,17 +77,23 @@ impl LineBox {
 const OFFICE_LINE: f32 = 1.2;
 
 /// The share of a line above the baseline in [`LineBox::office`]: the
-/// font's hhea ascent / (ascent + descent), read from its file once (cache
-/// it per font). Arial's when the font has no file.
+/// font's `usWinAscent / (usWinAscent + usWinDescent)`, else its hhea
+/// split, read from its file once (cache it per font). Arial's when the
+/// font has no file.
 pub fn office_split(font: &FontEntry) -> f32 {
-    font.font_path
-        .as_deref()
-        .and_then(|path| office_fonts::hhea_box(path, font.face_index))
-        .filter(|(a, d)| a + d > 0.0)
-        .map_or(UNMEASURED_SPLIT, |(a, d)| a / (a + d))
+    let Some(path) = font.font_path.as_deref() else {
+        return UNMEASURED_SPLIT;
+    };
+    office_fonts::metrics::win_split(path, font.face_index)
+        .or_else(|| {
+            office_fonts::hhea_box(path, font.face_index)
+                .filter(|(a, d)| a + d > 0.0)
+                .map(|(a, d)| a / (a + d))
+        })
+        .unwrap_or(UNMEASURED_SPLIT)
 }
 
-/// Arial's hhea ascent / (ascent + descent).
+/// Arial's ascent / (ascent + descent) (its hhea and Windows metrics agree).
 const UNMEASURED_SPLIT: f32 = 1854.0 / (1854.0 + 434.0);
 
 /// A run of text in one font, size and colour.
@@ -100,6 +108,13 @@ pub struct Span<'a> {
     /// Apply the font's kerning pairs: Excel never does in cells,
     /// PowerPoint from a size on ([`powerpoint_kerns`]).
     pub kern: bool,
+    /// Extra space after every character, in points (DrawingML `spc`;
+    /// drawn with `Tc`).
+    pub letter_spacing: f32,
+    /// How far the text sits above the line's baseline, in points
+    /// (superscript; negative for subscript). The line box is the caller's:
+    /// shift it with the text.
+    pub rise: f32,
 }
 
 impl<'a> Span<'a> {
@@ -112,6 +127,8 @@ impl<'a> Span<'a> {
             color: [0, 0, 0],
             line_box: LineBox::from_font(font, size),
             kern: false,
+            letter_spacing: 0.0,
+            rise: 0.0,
         }
     }
 }
@@ -167,13 +184,18 @@ pub struct ParagraphStyle {
     /// fraction of the line's height from its top. None: the extra height
     /// goes above the text (the descent stays at the bottom), which is also
     /// what PowerPoint does for lines at or below their natural height.
-    /// PowerPoint: `Some(0.75)` (`POWERPOINT_TALL_LINE_BASELINE`).
+    /// PowerPoint: `Some(0.75)` (`POWERPOINT_TALL_LINE_BASELINE`), which
+    /// also keeps the baseline of a line shorter than its natural box from
+    /// rising above that fraction.
     pub tall_line_baseline: Option<f32>,
 }
 
 /// PowerPoint's baseline in a line taller than its natural one: 0.9 em of a
 /// 1.2 em line, font-independent. Measured at 110%, 120%, 150%, 200% and
-/// exactly 30 pt, Arial and Times New Roman (docs/MEASUREMENTS.md).
+/// exactly 30 pt, Arial and Times New Roman (docs/MEASUREMENTS.md). In a
+/// shorter line the baseline sits a natural descent above the bottom, but
+/// never above this fraction (Calibri at 80 % and Calibri and Arial at 70 %
+/// down to 50 %).
 // Note for converters: PowerPoint skips the first paragraph's spcBef at the
 // top of a text box (same measurement); pass `space_before: 0` for it.
 pub const POWERPOINT_TALL_LINE_BASELINE: f32 = 0.75;
@@ -265,9 +287,9 @@ fn is_trailing_space(ch: char) -> bool {
 fn space_width(span: &Span, text: &str) -> f32 {
     text.chars()
         .map(|ch| match ch {
-            '\t' => span.font.space_width(span.size),
+            '\t' => span.font.space_width(span.size) + span.letter_spacing,
             ch if is_line_break(ch) => 0.0,
-            ch => span.font.char_width_1000(ch) * span.size / 1000.0,
+            ch => span.font.char_width_1000(ch) * span.size / 1000.0 + span.letter_spacing,
         })
         .sum()
 }
@@ -278,7 +300,7 @@ fn space_width(span: &Span, text: &str) -> f32 {
 fn measure(span: &Span, text: &str) -> f32 {
     let advances: f32 = text.chars().map(|ch| span.font.pen_width_1000(ch)).sum();
     let adjusts: f32 = kern_moves(span, text).map(|(_, adjust)| adjust).sum();
-    (advances - adjusts) * span.size / 1000.0
+    (advances - adjusts) * span.size / 1000.0 + span.letter_spacing * text.chars().count() as f32
 }
 
 /// Each character of `text` with the TJ adjustment its pair kerning puts
@@ -526,6 +548,9 @@ fn place_line(
     };
     let baseline = match style.tall_line_baseline {
         Some(at) if height > natural.height() + FIT_EPSILON => top + height * at,
+        Some(at) if height < natural.height() - FIT_EPSILON => {
+            top + (height - natural.descent).max(height * at)
+        }
         _ => top + height - natural.descent,
     };
 
@@ -584,6 +609,7 @@ pub fn draw_paragraph(
     top: f32,
 ) {
     let mut color: Option<[u8; 3]> = None;
+    let mut spacing = 0.0;
     for line in &paragraph.lines {
         let drawn: Vec<&Fragment> = line
             .fragments
@@ -607,10 +633,18 @@ pub fn draw_paragraph(
                 content.set_font(Name(wanted.0.as_bytes()), wanted.1);
                 font = Some(wanted);
             }
-            content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + f.x, top - line.baseline]);
+            if spacing != span.letter_spacing {
+                content.set_char_spacing(span.letter_spacing);
+                spacing = span.letter_spacing;
+            }
+            content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + f.x, top - line.baseline + span.rise]);
             show_kerned(content, span, &span.text[f.range.clone()]);
         }
         content.end_text();
+    }
+    // The character spacing is graphics state: leave it as found.
+    if spacing != 0.0 {
+        content.set_char_spacing(0.0);
     }
 }
 
@@ -685,6 +719,51 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn powerpoint_short_lines_keep_the_baseline_low() {
+        let f = font();
+        // A natural line of 10 pt split 8/2.
+        let spans = [span("a", &f)];
+        let style = |m| ParagraphStyle {
+            line_spacing: LineSpacing::Multiple(m),
+            tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
+            ..Default::default()
+        };
+        // 90 %: a natural descent above the bottom (9 - 2), above 0.75.
+        let p = layout(&spans, 100.0, true, &style(0.9));
+        assert!((p.lines[0].baseline - 7.0).abs() < 1e-4);
+        // 60 %: 6 - 2 = 4 would rise above 0.75 × 6.
+        let p = layout(&spans, 100.0, true, &style(0.6));
+        assert!((p.lines[0].baseline - 4.5).abs() < 1e-4);
+        // 150 %: 0.75 of the line.
+        let p = layout(&spans, 100.0, true, &style(1.5));
+        assert!((p.lines[0].baseline - 11.25).abs() < 1e-4);
+        // Natural height: the natural descent, even if a deep run makes
+        // the descent large.
+        let deep = [Span {
+            line_box: LineBox {
+                ascent: 4.0,
+                descent: 6.0,
+            },
+            ..span("a", &f)
+        }];
+        let p = layout(&deep, 100.0, true, &style(1.0));
+        assert!((p.lines[0].baseline - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn letter_spacing_widens_every_character() {
+        let f = font();
+        let spaced = [Span {
+            letter_spacing: 1.0,
+            ..span("ab cd", &f)
+        }];
+        let p = layout(&spaced, 100.0, true, &ParagraphStyle::default());
+        // "ab" 10 + 2, the space 5 + 1, "cd" 10 + 2.
+        assert_eq!(p.lines[0].width, 30.0);
+        assert_eq!(p.lines[0].fragments[1].x, 18.0);
     }
 
     #[test]

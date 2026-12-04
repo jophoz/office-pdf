@@ -1126,6 +1126,8 @@ impl PageDrawer<'_> {
                     color: s.color,
                     line_box: lb,
                     kern: false,
+                    letter_spacing: 0.0,
+                    rise: 0.0,
                 }
             })
             .collect();
