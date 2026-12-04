@@ -506,3 +506,36 @@ layout). Ler os caminhos: `mutool clean -d -a reference.pdf limpo.pdf` e
   nenhuma delas.
 
 Conversor (`pptx-pdf`): Jaccard 0,9991 e SSIM 0,9994 neste caso.
+
+## Herança de texto e placeholders
+
+Caso `pptx/probe-text-inheritance`: cada nível da cadeia muda um tamanho,
+uma cor, o negrito ou o itálico, e o `pdf-probe ops` dá a fonte (o
+`BaseFont`), o corpo e a cor de cada trecho do PDF do PowerPoint. O
+`otherStyle` do mestre, os `lstStyle` dos placeholders e o `fontRef` de
+uma forma não têm acesso pelo modelo de objetos: o `generate.ps1` os
+grava no XML (`Edit-PackageParts`) e exporta o arquivo reaberto.
+
+- **Ordem**, do mais próximo: `a:rPr`, `a:pPr`; o `lstStyle` da forma; o
+  do placeholder do layout; o do placeholder do mestre; o `titleStyle`
+  (`title`, `ctrTitle`) ou o `bodyStyle` (qualquer outro placeholder) do
+  mestre. Os níveis 2 do corpo saem com 23 pt (placeholder do mestre)
+  sobre os 22 do `bodyStyle`; o nível 3, laranja pelo `lstStyle` do
+  layout; o itálico do `lstStyle` do slide só no nível 1.
+- **Onde a cadeia para**: o `defaultTextStyle` da apresentação, com
+  nível 1 em itálico, não aparece sob títulos e corpos (saem retos). Ele é
+  a base da data, do rodapé, do número do slide e das formas que não são
+  placeholders: o rodapé sai em itálico com os 12 pt e o cinza (`tx1`
+  `tint 82%`, 767676) do placeholder do mestre. O `otherStyle` do mestre
+  (11 pt, negrito, roxo) não aparece em lugar nenhum do slide.
+- **Formas que não são placeholders**: caixa de texto com 13 pt, vermelho
+  e itálico do nível 1 do `defaultTextStyle` e 15 pt no nível 2. Num
+  retângulo com `p:style`, o `fontRef` fica acima dele: texto branco
+  (`lt1`), ainda em itálico e 13 pt; com `idx="major"`, Cambria.
+- **Tema**: `+mj-lt` é a fonte de títulos (Cambria), `+mn-lt` a de corpo
+  (Calibri).
+- **Placeholders**: o do slide sem `a:xfrm` fica onde o do layout está (o
+  corpo movido para x = 480 pt e preenchido de FFF2CC sai assim, com o
+  preenchimento); o rodapé, sem `xfrm` no layout, onde está o do mestre.
+  Em "Duas Partes de Conteúdo", o segundo corpo (`idx="2"`) vai para a
+  coluna direita do layout: a associação é pelo `idx`.

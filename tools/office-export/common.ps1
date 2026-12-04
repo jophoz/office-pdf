@@ -80,6 +80,55 @@ function Save-Presentation($Presentation, [string]$Dir) {
     Write-Host "  $pdf"
 }
 
+# Rewrite parts of a saved package, for what the Office object model cannot
+# set: $Edits maps a part name (ppt/slides/slide1.xml) to a scriptblock that
+# takes its XML and returns the new one. An edit that changes nothing is an
+# error (the pattern no longer matches what Office writes).
+function Edit-PackageParts([string]$Path, [hashtable]$Edits) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::Open($Path, 'Update')
+    try {
+        foreach ($name in $Edits.Keys) {
+            $entry = $zip.GetEntry($name)
+            if (-not $entry) { throw "no part $name in $Path" }
+            $reader = New-Object IO.StreamReader($entry.Open(), [Text.Encoding]::UTF8)
+            $xml = $reader.ReadToEnd()
+            $reader.Close()
+            $new = & $Edits[$name] $xml
+            if ($new -ceq $xml) { throw "the edit of $name changed nothing" }
+            $entry.Delete()
+            $writer = New-Object IO.StreamWriter(
+                $zip.CreateEntry($name).Open(), (New-Object Text.UTF8Encoding($false)))
+            $writer.Write($new)
+            $writer.Close()
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
+# Replace the first match of $Pattern (a regex) in $Text; throws without a
+# match.
+function Set-First([string]$Text, [string]$Pattern, [string]$Replacement) {
+    $re = New-Object Text.RegularExpressions.Regex($Pattern, 'Singleline')
+    if (-not $re.IsMatch($Text)) { throw "no match for $Pattern" }
+    $re.Replace($Text, $Replacement, 1)
+}
+
+# Export reference.pdf from a saved (and maybe rewritten) input.pptx.
+function Export-PresentationPdf($PowerPoint, [string]$Dir) {
+    $pptx = Join-Path $Dir 'input.pptx'
+    $pdf = Join-Path $Dir 'reference.pdf'
+    Remove-Item $pdf -ErrorAction SilentlyContinue
+    # ReadOnly, not Untitled, without a window
+    $pres = $PowerPoint.Presentations.Open($pptx, -1, 0, 0)
+    $pres.SaveAs($pdf, 32)  # ppSaveAsPDF
+    $pres.Close()
+    Release-Com $pres
+    Write-Host "  $pdf"
+}
+
 # A scratch directory for source pictures, removed by the caller.
 function New-ScratchDir {
     $d = Join-Path ([IO.Path]::GetTempPath()) ("office-pdf-" + [guid]::NewGuid().ToString('N'))

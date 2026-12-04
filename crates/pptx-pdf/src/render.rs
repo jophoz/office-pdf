@@ -5,8 +5,9 @@
 //! What each shape draws comes from its own `spPr` over the theme's style
 //! matrix as its `p:style` picks it; colours go through the slide's colour
 //! map. Placeholders on masters and layouts are prompts, never printed; a
-//! slide's placeholder draws only with its own position (inheriting it is
-//! P3). Text, backgrounds, tables and charts are later steps (P4–P7).
+//! slide's placeholder takes the position, geometry, fill and outline it
+//! leaves out from them (`Presentation::resolved_shape`). Text,
+//! backgrounds, tables and charts are later steps (P4–P7).
 
 use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix};
 use drawingml::{ImageEmbedder, Theme};
@@ -173,15 +174,28 @@ fn trees<'p>(p: &'p Presentation, slide: &'p Slide) -> Vec<(&'p [Shape], bool)> 
     out
 }
 
+/// What a slide's placeholder inherits; None for the master's and
+/// layout's trees.
+type Resolve<'r> = Option<&'r dyn Fn(&Shape) -> Shape>;
+
 fn draw_tree(
     painter: &mut Painter,
     colors: &Colors,
     shapes: &[Shape],
     group: Option<(&GroupTransform, Option<&Fill>)>,
-    on_slide: bool,
+    resolve: Resolve,
 ) {
     for shape in shapes {
-        if shape.hidden || (shape.placeholder.is_some() && !on_slide) {
+        let resolved;
+        let shape = match (resolve, &shape.placeholder) {
+            (Some(resolve), Some(_)) => {
+                resolved = resolve(shape);
+                &resolved
+            }
+            (None, Some(_)) => continue,
+            _ => shape,
+        };
+        if shape.hidden {
             continue;
         }
         let Some(xfrm) = &shape.xfrm else {
@@ -211,7 +225,7 @@ fn draw_tree(
             ShapeKind::Group { fill, children } => {
                 let t = GroupTransform::new(place, xfrm);
                 let inner = fill.as_ref().or(group_fill);
-                draw_tree(painter, colors, children, Some((&t, inner)), on_slide);
+                draw_tree(painter, colors, children, Some((&t, inner)), resolve);
             }
             // Tables, charts and SmartArt: P6/P7.
             ShapeKind::GraphicFrame { .. } => {}
@@ -244,8 +258,10 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             patterns: Vec::new(),
             page_height: f64::from(height),
         };
+        let resolve = |shape: &Shape| p.resolved_shape(slide, shape);
         for (tree, on_slide) in trees(p, slide) {
-            draw_tree(&mut painter, &colors, tree, None, on_slide);
+            let resolve: Resolve = if on_slide { Some(&resolve) } else { None };
+            draw_tree(&mut painter, &colors, tree, None, resolve);
         }
         let Painter {
             content, patterns, ..

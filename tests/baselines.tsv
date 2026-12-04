@@ -4,6 +4,7 @@ pptx/probe-kerning	1	0.0000	0.0168
 pptx/probe-line-spacing	2	0.2793	0.1773
 pptx/probe-shapes	5	0.9991	0.9994
 pptx/probe-structure	2	0.0000	0.0202
+pptx/probe-text-inheritance	4	0.2477	0.2646
 xlsx/parse-basics	3	0.7929	0.9295
 xlsx/probe-cells	2	0.2420	0.8431
 xlsx/probe-grid	2	0.4023	0.9567

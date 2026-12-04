@@ -201,7 +201,16 @@ impl Probe<'_> {
                         .and_then(|e| Document::decode_text(e, &bytes).ok())
                         .unwrap_or_else(|| format!("<{} bytes>", bytes.len()));
                     let at = concat(tm, ctm);
-                    let font_name = String::from_utf8_lossy(&font);
+                    let base_font = fonts
+                        .get(&font)
+                        .ok()
+                        .map(|f| self.deref(f))
+                        .and_then(|f| f.as_dict().ok())
+                        .and_then(|f| f.get(b"BaseFont").ok())
+                        .and_then(|n| n.as_name().ok())
+                        .map(|n| String::from_utf8_lossy(n).into_owned())
+                        .unwrap_or_default();
+                    let font_name = format!("{}({base_font})", String::from_utf8_lossy(&font));
                     println!(
                         "{indent}text x={} y={} size={} font={font_name} {:?}",
                         fmt(at[4]),

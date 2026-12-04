@@ -45,8 +45,8 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 Para comparar com o upstream, use `git diff -w` ou rode `cargo fmt` no
 docxide antes.
 
-Código escrito aqui, sem origem no docxide: `crates/drawingml/src/props.rs`
-e `path_shade.rs` (a tabela vem do `presetShapeDefinitions.xml` do ECMA-376),
+Código escrito aqui, sem origem no docxide: `crates/drawingml/src/props.rs`,
+`text.rs` e `path_shade.rs` (a tabela vem do `presetShapeDefinitions.xml` do ECMA-376),
 `crates/pdf-out/src/shading.rs` (a costura de funções segue
 `src/pdf/assembly.rs`), `crates/pptx`, `crates/pptx-pdf`, `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/xlsx-pdf`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e

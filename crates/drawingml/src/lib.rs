@@ -11,9 +11,11 @@
 //!   theme's style matrix, with colours resolved late; [`geometry_xml`]
 //!   reads `a:prstGeom`/`a:custGeom`; [`path_shade`] the darkened and
 //!   lightened paths of the presets.
+//! - [`text`]: text bodies, list styles, paragraphs and runs, with every
+//!   property optional so it can be inherited.
 //!
 //! Mostly copied from docxide-pdf (Apache-2.0); see VENDORED.md at the
-//! repository root. `props` and `path_shade` are written here.
+//! repository root. `props`, `path_shade` and `text` are written here.
 
 pub mod color;
 pub mod geometry;
@@ -24,6 +26,7 @@ pub mod path_shade;
 pub mod picture;
 pub mod props;
 pub mod shape_path;
+pub mod text;
 pub mod theme;
 pub mod xml;
 

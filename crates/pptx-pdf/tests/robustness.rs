@@ -127,6 +127,28 @@ fn options() -> Options {
     }
 }
 
+/// Every slide shape's inherited text and properties, which the renderer
+/// does not draw yet (P4): resolving them must not panic either.
+fn resolve_all_text(bytes: Vec<u8>) -> Result<(), String> {
+    std::panic::catch_unwind(move || {
+        let Ok(p) = pptx::Presentation::from_bytes(bytes, opc::Limits::default()) else {
+            return;
+        };
+        for slide in &p.slides {
+            for shape in pptx::shapes::flatten(&slide.shapes) {
+                let _ = p.resolve_text(slide, shape);
+                let _ = p.resolved_shape(slide, shape);
+            }
+        }
+    })
+    .map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    })
+}
+
 #[test]
 fn damaged_fixtures_never_panic() {
     let rounds: u64 = std::env::var("OFFICE_PDF_FUZZ_ROUNDS")
@@ -164,8 +186,12 @@ fn damaged_fixtures_never_panic() {
                 mutate(&mut damaged[i].1, &mut rng);
                 names.push(damaged[i].0.clone());
             }
-            if let Err(Error::Panic(m)) = convert(pack(&damaged), &options) {
-                let case = path.parent().unwrap().file_name().unwrap();
+            let bytes = pack(&damaged);
+            let case = path.parent().unwrap().file_name().unwrap();
+            if let Err(m) = resolve_all_text(bytes.clone()) {
+                failures.push(format!("{case:?} round {round} {names:?}: text: {m}"));
+            }
+            if let Err(Error::Panic(m)) = convert(bytes, &options) {
                 failures.push(format!("{case:?} round {round} {names:?}: {m}"));
             }
         }

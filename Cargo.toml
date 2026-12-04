@@ -39,3 +39,9 @@ docxide-pdf = { path = "crates/docx-pdf", default-features = false }
 # Same as docxide-pdf: image and font work is far slower unoptimized.
 [profile.dev.package."*"]
 opt-level = 2
+# Only line tables (backtraces keep file:line) and none for dependencies:
+# full debug info made target/debug grow past 10 GB.
+debug = false
+
+[profile.dev]
+debug = "line-tables-only"

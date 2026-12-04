@@ -431,3 +431,124 @@ fn probe_shapes_tree() {
     assert!(!p.slides[4].show_master_shapes);
     assert_eq!(p.styles(&p.slides[0]).lines.len(), 3);
 }
+
+/// Each run of probe-text-inheritance as PowerPoint exported it (font,
+/// bold, italic, size, colour), from `pdf-probe ops` on reference.pdf.
+#[test]
+fn probe_text_inheritance_runs() {
+    use drawingml::props::Fill;
+    use drawingml::text::RunKind;
+
+    let p = fixture("probe-text-inheritance");
+    let run = |slide: usize, text: &str| {
+        let s = &p.slides[slide];
+        let theme = p.theme(s);
+        let map = p.color_map(s);
+        for shape in crate::shapes::flatten(&s.shapes) {
+            let Some(t) = p.resolve_text(s, shape) else {
+                continue;
+            };
+            for para in &t.paragraphs {
+                for r in &para.runs {
+                    let (RunKind::Text(t) | RunKind::Field { text: t, .. }) = &r.kind else {
+                        continue;
+                    };
+                    if t != text {
+                        continue;
+                    }
+                    let rgb = match &r.props.fill {
+                        Some(Fill::Solid(c)) => {
+                            c.resolve(&|n| theme.colors.get(map.slot(n)).copied())
+                                .unwrap()
+                                .rgb
+                        }
+                        other => panic!("{text}: fill {other:?}"),
+                    };
+                    return (
+                        r.props.latin.clone().unwrap_or_default(),
+                        r.props.bold.unwrap_or(false),
+                        r.props.italic.unwrap_or(false),
+                        r.props.size.unwrap_or(18.0),
+                        rgb,
+                    );
+                }
+            }
+        }
+        panic!("no run {text:?} on slide {}", slide + 1);
+    };
+    let check = |slide, text, font: &str, bold, italic, size: f32, rgb: u32| {
+        let (f, b, i, s, c) = run(slide, text);
+        assert_eq!((f.as_str(), b, i, s), (font, bold, italic, size), "{text}");
+        let want = rgb.to_be_bytes();
+        for k in 0..3 {
+            assert!(
+                c[k].abs_diff(want[k + 1]) <= 1,
+                "{text}: {c:02X?} for {rgb:06X}"
+            );
+        }
+    };
+    // Slide 1: the layout's title lstStyle (36) over titleStyle's colour
+    // and the theme's major font; the body's levels through the slide's,
+    // layout's and master placeholder's lstStyles over bodyStyle.
+    check(0, "Título herdado", "Cambria", false, false, 36.0, 0x004080);
+    check(0, "Nível um", "Calibri", false, true, 26.0, 0x008000);
+    check(0, "Nível dois", "Calibri", false, false, 23.0, 0x000000);
+    check(0, "Nível três", "Calibri", false, false, 19.0, 0xFF6600);
+    check(0, "Local", "Calibri", true, true, 30.0, 0x008000);
+    // Footer and slide number: the master placeholder over
+    // defaultTextStyle (italic), not otherStyle (bold) nor bodyStyle.
+    check(0, "Rodapé", "Calibri", false, true, 12.0, 0x767676);
+    check(0, "1", "Calibri", false, true, 12.0, 0x767676);
+    // Slide 2: not placeholders: defaultTextStyle, the font reference over it.
+    check(1, "Caixa um", "Calibri", false, true, 13.0, 0xC00000);
+    check(1, "Caixa dois", "Calibri", false, false, 15.0, 0x000000);
+    check(1, "Forma", "Calibri", false, true, 13.0, 0xFFFFFF);
+    check(1, "Forma maior", "Cambria", false, true, 13.0, 0xFFFFFF);
+    // Slide 3: the Title Slide layout's sizes; its subtitle is a body.
+    check(2, "Capa", "Cambria", false, false, 60.0, 0x004080);
+    check(2, "Subtítulo", "Calibri", false, false, 24.0, 0x008000);
+    // Slide 4: titleStyle's own size.
+    check(3, "Duas colunas", "Cambria", false, false, 40.0, 0x004080);
+    check(3, "Direita", "Calibri", false, false, 26.0, 0x008000);
+}
+
+/// Placeholders land where the reference draws them: the layout's moved
+/// and filled body, the master's footer, the second body of Two Content
+/// by its idx, and a body moved on the slide.
+#[test]
+fn probe_text_inheritance_placeholders() {
+    use crate::shapes::ShapeKind;
+    use drawingml::props::Fill;
+
+    let p = fixture("probe-text-inheritance");
+    let placed = |slide: usize, name_has: &str| {
+        let s = &p.slides[slide];
+        let shape = s
+            .shapes
+            .iter()
+            .find(|sh| {
+                sh.text
+                    .as_ref()
+                    .is_some_and(|t| t.paragraphs.iter().any(|p| p.text().contains(name_has)))
+            })
+            .unwrap_or_else(|| panic!("no shape with {name_has:?}"));
+        p.resolved_shape(s, shape)
+    };
+    let body = placed(0, "Nível um");
+    let x = body.xfrm.unwrap();
+    assert_eq!((x.x, x.w), (480.0, 420.0));
+    let ShapeKind::Shape { props } = &body.kind else {
+        panic!()
+    };
+    assert!(matches!(props.fill, Some(Fill::Solid(_))));
+    assert!(props.geometry.is_some());
+    let footer = placed(0, "Rodapé").xfrm.unwrap();
+    assert_eq!((footer.x, footer.y, footer.w), (318.0, 500.5, 324.0));
+    let left = placed(3, "Esquerda").xfrm.unwrap();
+    assert_eq!(left.x, 120.0);
+    let right = placed(3, "Direita").xfrm.unwrap();
+    assert!((right.x - 486.0).abs() < 0.1, "{right:?}");
+    // The layout placeholders are not the slide's: nothing else moved.
+    let title = placed(3, "Duas colunas").xfrm.unwrap();
+    assert!((title.x - 66.0).abs() < 0.1, "{title:?}");
+}

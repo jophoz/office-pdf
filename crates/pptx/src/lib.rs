@@ -4,16 +4,19 @@
 //! through `opc` (which caps part sizes): `ppt/presentation.xml` (slide size,
 //! the slides in show order, the masters), each slide master with its theme,
 //! colour map and layouts, each layout and each slide with their colour map
-//! overrides. The XML of every slide, layout and master is kept for the
-//! text (P3/P4); their shape trees ([`shapes`], P2) are read with it, and
-//! the pictures they show are read once per image part.
+//! overrides. Their shape trees ([`shapes`], P2) are read with their text
+//! bodies; [`placeholders`] and [`text`] resolve what a slide's shape
+//! inherits from its layout, master and the presentation (P3). The pictures
+//! are read once per image part, and the XML of every part is kept.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
 //! is an error; a slide, layout or master whose part is missing or not XML
 //! is kept empty with `error` saying why, and a missing theme reads as
 //! Office's defaults.
 
+pub mod placeholders;
 pub mod shapes;
+pub mod text;
 mod xml;
 
 use std::collections::HashMap;
@@ -21,10 +24,12 @@ use std::io::{Read, Seek};
 use std::sync::Arc;
 
 use drawingml::props::StyleMatrix;
+use drawingml::text::ListStyle;
 use drawingml::{Picture, Theme};
 use opc::{Limits, Package, Relationship};
 
 use crate::shapes::Shape;
+use crate::text::TextStyles;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
 
 pub const EMU_PER_POINT: f64 = 12700.0;
@@ -115,6 +120,8 @@ pub struct Master {
     /// master's order.
     pub layouts: Vec<usize>,
     pub shapes: Vec<Shape>,
+    /// `p:txStyles`.
+    pub text_styles: TextStyles,
     /// The part's XML (empty when it could not be read).
     pub xml: Arc<str>,
     pub error: Option<String>,
@@ -161,6 +168,8 @@ pub struct Presentation {
     pub slides: Vec<Slide>,
     pub layouts: Vec<Layout>,
     pub masters: Vec<Master>,
+    /// `p:defaultTextStyle`.
+    pub default_text_style: ListStyle,
 }
 
 #[derive(Debug)]
@@ -310,6 +319,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             color_map: ColorMap::default(),
             layouts: Vec::new(),
             shapes: Vec::new(),
+            text_styles: TextStyles::default(),
             xml: Arc::from(""),
             error: None,
         });
@@ -333,6 +343,9 @@ impl<R: Read + Seek> Reader<'_, R> {
                 self.masters[index].color_map = ColorMap::parse(map);
             }
             self.masters[index].shapes = read_shapes(self.pkg, &rels, &mut self.pictures, root);
+            if let Some(styles) = child(root, "txStyles") {
+                self.masters[index].text_styles = TextStyles::parse(styles);
+            }
             for id in child(root, "sldLayoutIdLst")
                 .into_iter()
                 .flat_map(|l| children(l, "sldLayoutId"))
@@ -512,6 +525,9 @@ impl Presentation {
             slides,
             layouts: reader.layouts,
             masters: reader.masters,
+            default_text_style: child(root, "defaultTextStyle")
+                .map(ListStyle::parse)
+                .unwrap_or_default(),
         })
     }
 

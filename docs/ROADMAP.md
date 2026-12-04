@@ -104,7 +104,20 @@ de gradiente.
   reflexo), 3D, o entalhe da `stealth` com largura diferente do
   comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
   centésimos), imagens SVG/EMF e a reamostragem das imagens (hoje sem).
-- [ ] P3 Herança de texto em 7 níveis e placeholders.
+- [x] **P3 Herança de texto e placeholders**: `drawingml::text` lê o
+  texto como escrito (`a:bodyPr`, listas de nove níveis, parágrafos,
+  trechos e campos, tudo opcional); `pptx::placeholders` associa o
+  placeholder do slide ao do layout (pelo `idx`, depois pelo tipo) e este
+  ao do mestre (pelo tipo) e herda `xfrm`, geometria, preenchimento,
+  contorno e estilo; `pptx::text` resolve cada parágrafo e trecho pela
+  cadeia medida em docs/MEASUREMENTS.md "Herança de texto e
+  placeholders" (o `defaultTextStyle` só sob data, rodapé, número e
+  formas comuns; o `otherStyle` nunca). O `pptx-pdf` desenha os
+  placeholders do slide com o que herdam; o texto sai no P4. Caso
+  `pptx/probe-text-inheritance` (15 trechos conferidos com o PDF do
+  PowerPoint). Fica para depois: o lugar do `fontRef` num placeholder
+  (não medido), a cor e o sublinhado de hiperlinks, `a:ln` do texto,
+  efeitos e fontes por script (`ea`/`cs` pelo idioma).
 - [ ] P4 Texto em caixa: insets, ancoragem, quebra, espaçamentos,
   marcadores e numeração, `normAutofit`.
 - [ ] P5 Fundo de slide.

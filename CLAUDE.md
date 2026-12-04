@@ -22,7 +22,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\office-export\generate
 Fixtures: `tests/fixtures/<xlsx|pptx>/<caso>/` com `generate.ps1`, `input.*` e
 `reference.pdf`. O `generate.ps1` cria o arquivo pelo próprio Excel ou
 PowerPoint (COM) e exporta a referência com o exportador do Office. Nunca edite
-`input.*` ou `reference.pdf` à mão: mude o script e regenere. Propriedades
+`input.*` ou `reference.pdf` à mão: mude o script e regenere. O que o modelo
+de objetos não alcança o script grava no XML (`Edit-PackageParts`,
+`Set-First`) e exporta o arquivo reaberto (`Export-PresentationPdf`), como
+em `probe-text-inheritance`. Propriedades
 que dependem do idioma (`NumberFormat`, fórmulas) vão por `Set-ComInvariant`
 (`common.ps1`): uma atribuição direta passa o pt-BR da thread ao Office. Scripts `.ps1`
 ficam em UTF-8 **com BOM** (o PowerShell 5.1 lê os sem BOM como ANSI). O Excel

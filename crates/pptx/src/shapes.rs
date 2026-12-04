@@ -3,11 +3,12 @@
 //! transforms, geometry, fills, outlines and style references.
 //!
 //! Colours stay unresolved (`drawingml::props::Color`): they depend on the
-//! slide's colour map. Text bodies are not read here (P3/P4 find them by
-//! shape id in the part's XML); graphic frames (tables, charts, SmartArt)
-//! keep only their kind.
+//! slide's colour map. A shape's text body is read as written
+//! ([`drawingml::text`]); [`crate::text`] resolves what it inherits. Graphic
+//! frames (tables, charts, SmartArt) keep only their kind.
 
 use drawingml::props::{Fill, Line, PictureSource, ShapeStyle, Xfrm};
+use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
 use crate::xml::{El, attr, bool_attr, child};
@@ -68,6 +69,8 @@ pub struct Shape {
     /// or means no size.
     pub xfrm: Option<Xfrm>,
     pub kind: ShapeKind,
+    /// `p:txBody` of a `p:sp`.
+    pub text: Option<Box<TextBody>>,
 }
 
 /// The shape tree under a part's root element (`p:sld`, `p:sldLayout`,
@@ -180,6 +183,11 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
             .unwrap_or(false),
         placeholder,
         xfrm,
+        text: if node.tag_name().name() == "sp" {
+            child(node, "txBody").map(|t| Box::new(TextBody::parse(t)))
+        } else {
+            None
+        },
         kind,
     })
 }
