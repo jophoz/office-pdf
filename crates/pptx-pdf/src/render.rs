@@ -9,8 +9,8 @@
 //! slide's placeholder takes the position, geometry, fill and outline it
 //! leaves out from them (`Presentation::resolved_shape`). Each shape's text
 //! is drawn right after it ([`crate::text`]); the fonts of every slide are
-//! embedded once, before the first page. Tables and charts are later steps
-//! (P6, P7).
+//! embedded once, before the first page. Tables ([`crate::table`], P6) draw
+//! where their frame stands; charts are a later step (P7).
 
 use std::collections::HashSet;
 
@@ -21,19 +21,20 @@ use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pptx::background::Background;
 use pptx::shapes::{Shape, ShapeKind, ShapeProps};
+use pptx::table::{StyleFill, StyleLine};
 use pptx::{ColorMap, Presentation, Slide};
 
 use crate::Options;
 use crate::error::{Deadline, Error};
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
-use crate::text;
+use crate::{table, text};
 
 /// The width PowerPoint gives an outline that names none.
 const DEFAULT_LINE_WIDTH: f32 = 0.75;
 
 /// Colour resolution for one slide.
-struct Colors<'a> {
+pub(crate) struct Colors<'a> {
     map: ColorMap,
     theme: &'a Theme,
     styles: &'a StyleMatrix,
@@ -46,7 +47,11 @@ impl Colors<'_> {
     }
 
     /// `color`, with `placeholder` standing for `phClr`.
-    fn resolve(&self, color: &Color, placeholder: Option<[u8; 3]>) -> Option<([u8; 3], f32)> {
+    pub(crate) fn resolve(
+        &self,
+        color: &Color,
+        placeholder: Option<[u8; 3]>,
+    ) -> Option<([u8; 3], f32)> {
         let rgba = color.resolve(&|name| {
             if name == "phClr" {
                 placeholder
@@ -137,6 +142,34 @@ impl Colors<'_> {
         }
     }
 
+    /// A table style's fill: its own, or the theme fill it references.
+    pub(crate) fn table_fill(&self, fill: &StyleFill) -> Option<Paint> {
+        match fill {
+            StyleFill::Own(fill) => self.paint(fill, None, None),
+            StyleFill::Ref(r) => {
+                let placeholder = self.reference_color(r.color.as_ref());
+                self.paint(self.styles.fill(r.index)?, placeholder, None)
+            }
+        }
+    }
+
+    /// A table border: its own outline, or the theme line it references;
+    /// None when it draws nothing. Borders take no arrowheads.
+    pub(crate) fn table_line(&self, line: &StyleLine) -> Option<Stroke> {
+        let stroke = match line {
+            StyleLine::Own(line) => self.line_stroke(line, None),
+            StyleLine::Ref(r) => {
+                let placeholder = self.reference_color(r.color.as_ref());
+                self.line_stroke(self.styles.line(r.index)?, placeholder)
+            }
+        }?;
+        Some(Stroke {
+            head: None,
+            tail: None,
+            ..stroke
+        })
+    }
+
     /// The shape's outline: its own `a:ln` over the style's `lnRef` line.
     fn stroke(&self, props: &ShapeProps) -> Option<Stroke> {
         let reference = props.style.as_ref().and_then(|s| s.line.as_ref());
@@ -148,6 +181,11 @@ impl Colors<'_> {
             (None, Some(base)) => base.clone(),
             (None, None) => return None,
         };
+        self.line_stroke(&line, placeholder)
+    }
+
+    /// An outline as drawn, with `placeholder` standing for `phClr`.
+    fn line_stroke(&self, line: &Line, placeholder: Option<[u8; 3]>) -> Option<Stroke> {
         let (rgb, alpha) = match self.paint(line.fill.as_ref()?, placeholder, None)? {
             Paint::Solid { rgb, alpha } => (rgb, alpha),
             // ponytail: a gradient outline drawn in its first colour.
@@ -161,7 +199,7 @@ impl Colors<'_> {
             rgb,
             alpha,
             width: line.width.unwrap_or(DEFAULT_LINE_WIDTH),
-            dash: line.dash.unwrap_or_default(),
+            dash: line.dash.clone().unwrap_or_default(),
             cap: line.cap.unwrap_or(LineCap::Flat),
             // The export joins round when the outline names no join
             // (probe-shapes, the outlined picture).
@@ -271,7 +309,7 @@ fn paint_shape(
                 None => painter.shape(place, &geometry, None, stroke.as_ref()),
             }
         }
-        // Tables, charts and SmartArt: P6/P7.
+        // Tables draw on their own (crate::table); charts and SmartArt: P7.
         ShapeKind::GraphicFrame { .. } | ShapeKind::Group { .. } => {}
     }
 }
@@ -293,6 +331,29 @@ fn shape_text(
     };
     let prepared = text::prepare(&resolved, &env);
     (!prepared.is_empty()).then_some(prepared)
+}
+
+/// A table frame's table, prepared for its slide.
+fn shape_table<'s>(
+    p: &Presentation,
+    slide: &Slide,
+    number: usize,
+    colors: &Colors,
+    shape: &'s Shape,
+) -> Option<table::Prepared<'s>> {
+    let ShapeKind::GraphicFrame {
+        table: Some(table), ..
+    } = &shape.kind
+    else {
+        return None;
+    };
+    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+    let env = text::Env {
+        theme: colors.theme,
+        color: &color,
+        slide_number: number,
+    };
+    table::prepare(p, slide, &env, table)
 }
 
 fn geometry_of(shape: &Shape) -> ShapeGeometry {
@@ -336,6 +397,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             if let Some(t) = shape_text(p, slide, number, &colors, shape) {
                 t.collect(&mut keys, &mut chars);
             }
+            if let Some(t) = shape_table(p, slide, number, &colors, shape) {
+                t.collect(&mut keys, &mut chars);
+            }
         });
     }
     let index = FontIndex::for_setup(&options.font_setup);
@@ -371,6 +435,12 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             painter.shape(&page, &ShapeGeometry::default(), Some(&paint), None);
         }
         walk_slide(p, slide, &mut |shape, place, group_fill| {
+            if place.is_drawable()
+                && let Some(t) = shape_table(p, slide, number, &colors, shape)
+            {
+                table::draw(&mut painter, &colors, &fonts, &t, place);
+                return;
+            }
             paint_shape(&mut painter, &colors, shape, place, group_fill);
             if place.is_drawable()
                 && let Some(t) = shape_text(p, slide, number, &colors, shape)

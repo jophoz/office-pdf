@@ -529,7 +529,8 @@ grava no XML (`Edit-PackageParts`) e exporta o arquivo reaberto.
   a base da data, do rodapé, do número do slide e das formas que não são
   placeholders: o rodapé sai em itálico com os 12 pt e o cinza (`tx1`
   `tint 82%`, 767676) do placeholder do mestre. O `otherStyle` do mestre
-  (11 pt, negrito, roxo) não aparece em lugar nenhum do slide.
+  (11 pt, negrito, roxo) não aparece em nenhuma forma do slide; ele vale
+  no texto das tabelas ("Tabelas").
 - **Formas que não são placeholders**: caixa de texto com 13 pt, vermelho
   e itálico do nível 1 do `defaultTextStyle` e 15 pt no nível 2. Num
   retângulo com `p:style`, o `fontRef` fica acima dele: texto branco
@@ -657,3 +658,64 @@ girada, numa espelhada, numa alta e em duas cores.
 
 Conversor (`pptx-pdf`): Jaccard 0,9838 neste caso. A página 1 bate
 1,0000; na 2 sobram as bordas da forma girada.
+
+## Tabelas
+
+Caso `pptx/probe-tables` (5 slides; fontes do tema Calibri; o
+`defaultTextStyle` nível 1 com 16 pt e o `otherStyle` do mestre com 11 pt,
+gravados no XML). Medido com `mutool trace` e `pdf-probe ops`.
+
+- **Texto da célula**: 11 pt, o `otherStyle` do mestre, não o
+  `defaultTextStyle` das formas. A cadeia é o `a:lstStyle` da célula, o
+  `a:tcTxStyle` das partes do estilo (negrito, itálico, `fontRef`, cor) e
+  o `otherStyle`. As margens do `a:tcPr` (7,2 pt à esquerda e à direita,
+  3,6 pt em cima e embaixo) e a ancoragem (`anchor`) fazem o papel dos
+  insets e da ancoragem do `a:bodyPr`; o resto é como numa forma
+  (entrelinha, quebra, alinhamento).
+- **Grade**: a tabela fica no canto do `p:xfrm`, com as larguras do
+  `a:tblGrid`. A altura da linha é o `h` ou a do texto mais alto mais as
+  margens: linhas de 1 pt no XML saem com 20,4 pt (13,2 + 7,2) e 33,6 pt
+  com dois parágrafos.
+- **Preenchimentos**: o fundo (`a:tblPr` com preenchimento próprio, senão o
+  `a:tblBg` do estilo) é um retângulo da tabela inteira. O `fillRef idx=2`
+  do "Estilo com Tema 1" sai como o gradiente do tema, com o eixo de altura
+  dupla de "Fundos". Depois vem cada célula, linha por linha, como um
+  retângulo; uma célula mesclada é um retângulo só.
+- **Estilo**: as partes valem na ordem do `a:tblStyle`: `wholeTbl`,
+  `band1H`, `band2H`, `band1V`, `band2V`, `lastCol`, `firstCol`, `lastRow`,
+  `seCell`, `swCell`, `firstRow`, `neCell`, `nwCell`. Cada parte cobre uma
+  região (a tabela, uma linha, uma coluna, uma célula). `left`, `right`,
+  `top` e `bottom` valem no contorno da região, `insideH` e `insideV`
+  dentro dela, e uma parte posterior ganha a aresta e o preenchimento. Por
+  exemplo, o `top` de 3 pt da última linha ganha do `insideH` de 1 pt, e o
+  `nwCell` sem contorno tira o `right` do `firstCol` da célula do canto.
+  As faixas de linha contam a partir da linha sob o cabeçalho, e as de
+  coluna a partir da coluna depois da primeira. `lnRef` usa as linhas do
+  tema (1 e 1,5 pt nesta, junção em esquadria).
+- **Bordas da célula**: numa aresta interna só valem o `lnB` da célula de
+  cima e o `lnR` da da esquerda. O `lnT` vermelho de 3 pt e o `lnL`
+  tracejado de C2.3 perdem para o estilo. No contorno vale o lado da
+  própria célula.
+- **Traços**: linhas inteiras ao longo da grade, na ordem: verticais
+  internas, horizontais internas, borda esquerda, direita, de cima e de
+  baixo. Arestas seguidas com o mesmo contorno formam uma linha só, que
+  passa da ponta pela metade da largura da linha mais larga que a cruza
+  ali (0,5 pt com bordas de 1 pt, 1,5 pt junto do cabeçalho de 3 pt, nada
+  onde a borda é `noFill`). Onde dois contornos se encontram, o mais largo
+  avança essa metade e o outro para ali. Exemplo: a borda verde de 2,25 pt
+  entre linhas brancas de 1 pt vai de 320,5 a 259,5. Dentro de células
+  mescladas não há linha. Pontas retas; junção redonda nas linhas próprias.
+- **Diagonais** (`lnTlToBr`, `lnBlToTr`): de canto a canto da célula,
+  depois da grade, antes do texto.
+- **Sem `a:tableStyleId`**: grade preta de 1 pt, sem preenchimentos e sem
+  cabeçalho em negrito, mesmo com `firstRow="1"`. É o "Nenhum Estilo,
+  Grade de Tabela" (`{5940675A-B579-460E-94D1-54222C63F5DA}`).
+- **Objeto COM**: `Cell.Borders.Item(n)` grava toda borda como `lnT` (e
+  espelha um `lnB` na célula de cima): por isso o caso grava as bordas no
+  XML.
+
+Conversor (`pptx-pdf`): Jaccard 0,9916 e SSIM 0,9931 neste caso. Os
+preenchimentos, as linhas e as diagonais batem a 0,01 pt; o que sobra é o
+texto, com os mesmos desvios do texto em forma (tamanho 11 contra 11,04,
+linha de base a 0,05 pt). A tabela do `corpus-features` (slide 7) dá
+0,9997.

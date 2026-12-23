@@ -373,7 +373,7 @@ fn shape_tree() {
     ));
     assert!(matches!(
         &shapes[3].kind,
-        ShapeKind::GraphicFrame { uri } if uri.ends_with("/table")
+        ShapeKind::GraphicFrame { uri, table: None } if uri.ends_with("/table")
     ));
     assert_eq!(shapes[3].xfrm.map(|x| x.x), Some(1.0));
     assert!(matches!(

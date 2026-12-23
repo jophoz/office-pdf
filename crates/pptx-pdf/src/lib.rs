@@ -1,13 +1,14 @@
-//! PPTX to PDF over the `pptx` reader. So far (roadmap P2–P4) the shape
-//! tree: shapes, connectors, pictures and groups with their fills and
-//! outlines ([`paint`]), placed through the groups' transforms ([`place`]),
-//! and their text ([`text`]); one page per shown slide ([`render`]).
-//! Backgrounds, tables and charts come in P5–P7.
+//! PPTX to PDF over the `pptx` reader. So far (roadmap P2–P6) the slide's
+//! background and shape tree: shapes, connectors, pictures and groups with
+//! their fills and outlines ([`paint`]), placed through the groups'
+//! transforms ([`place`]), their text ([`text`]) and tables ([`table`]); one
+//! page per shown slide ([`render`]). Charts come in P7.
 
 pub mod error;
 pub mod paint;
 pub mod place;
 pub mod render;
+pub mod table;
 pub mod text;
 
 use std::time::Duration;

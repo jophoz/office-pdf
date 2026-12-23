@@ -7,7 +7,8 @@
 //! overrides. Their shape trees ([`shapes`], P2) are read with their text
 //! bodies; [`placeholders`] and [`text`] resolve what a slide's shape
 //! inherits from its layout, master and the presentation (P3); each part's
-//! [`background`] is read too (P5). The pictures
+//! [`background`] is read too (P5), and tables with `ppt/tableStyles.xml`
+//! ([`table`], P6). The pictures
 //! are read once per image part, and the XML of every part is kept.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
@@ -18,6 +19,7 @@
 pub mod background;
 pub mod placeholders;
 pub mod shapes;
+pub mod table;
 pub mod text;
 mod xml;
 
@@ -32,6 +34,7 @@ use opc::{Limits, Package, Relationship};
 
 use crate::background::Background;
 use crate::shapes::Shape;
+use crate::table::TableStyles;
 use crate::text::TextStyles;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
 
@@ -179,6 +182,8 @@ pub struct Presentation {
     pub masters: Vec<Master>,
     /// `p:defaultTextStyle`.
     pub default_text_style: ListStyle,
+    /// `ppt/tableStyles.xml` (empty when missing).
+    pub table_styles: TableStyles,
 }
 
 #[derive(Debug)]
@@ -546,9 +551,20 @@ impl Presentation {
             slides.push(slide);
         }
 
+        let table_styles = match rels
+            .iter()
+            .find(|r| !r.external && rel_kind(&r.rel_type) == "tableStyles")
+            .map(|r| pkg.text(&r.target))
+        {
+            Some(Ok(Some(xml))) => TableStyles::parse(&xml),
+            Some(Err(e @ opc::Error::TooLarge { .. })) => return Err(e.into()),
+            _ => TableStyles::default(),
+        };
+
         Ok(Self {
             slide_size,
             slides,
+            table_styles,
             layouts: reader.layouts,
             masters: reader.masters,
             default_text_style: child(root, "defaultTextStyle")

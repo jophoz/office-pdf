@@ -112,7 +112,7 @@ de gradiente.
   contorno e estilo; `pptx::text` resolve cada parágrafo e trecho pela
   cadeia medida em docs/MEASUREMENTS.md "Herança de texto e
   placeholders" (o `defaultTextStyle` só sob data, rodapé, número e
-  formas comuns; o `otherStyle` nunca). O `pptx-pdf` desenha os
+  formas comuns; o `otherStyle` nunca numa forma, só nas tabelas do P6). O `pptx-pdf` desenha os
   placeholders do slide com o que herdam; o texto sai no P4. Caso
   `pptx/probe-text-inheritance` (15 trechos conferidos com o PDF do
   PowerPoint). Fica para depois: o lugar do `fontRef` num placeholder
@@ -156,7 +156,29 @@ de gradiente.
   - efeitos do fundo (`effectLst`);
   - dpi de JPEG fora do JFIF (EXIF).
 
-- [ ] P6 Tabelas e `tableStyles.xml`.
+- [x] **P6 Tabelas e `tableStyles.xml`**: `pptx::table` lê o `a:tbl` das
+  molduras gráficas (grade, linhas, células com mesclagens, margens,
+  ancoragem, bordas e preenchimento do `a:tcPr`) e os estilos do
+  `tableStyles.xml`. Também resolve o estilo de cada célula e aresta por
+  partes e regiões, com as bordas próprias da célula de cima e da da
+  esquerda por cima. Sem `tableStyleId` vale a "Grade de Tabela"; um id que
+  o arquivo não define cai nos estilos embutidos ("Estilo Médio 2 - Ênfase
+  1", o padrão do python-pptx, e a "Grade de Tabela"). O `pptx-pdf` desenha
+  a tabela no canto da moldura: linhas que crescem até o texto, fundo,
+  preenchimentos, linhas da grade unidas como no export, diagonais e o
+  texto, com a cadeia do `otherStyle` do mestre. Medições em
+  docs/MEASUREMENTS.md "Tabelas"; caso `pptx/probe-tables` (0,992). O
+  `corpus-features` foi de 0,68 a 0,78. Fica para depois:
+  - os outros estilos embutidos que o arquivo não traz (o PowerPoint grava
+    no `tableStyles.xml` os que usa);
+  - texto vertical (`vert`), `anchorCtr` e `horzOverflow` da célula;
+  - célula que ocupa várias linhas e precisa de mais altura (vai para a
+    última linha: não medido);
+  - contornos iguais em largura e de cores diferentes no mesmo encontro (o
+    primeiro avança: não medido);
+  - `rtl`, `cell3D` e os efeitos do `tblBg`;
+  - tabela num grupo escalado ou girado (fica do tamanho da grade, sem
+    girar: não medido).
 - [ ] P7 Gráficos e SmartArt.
 - [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX
   (o `visual-test` já usa o `pptx-pdf`).

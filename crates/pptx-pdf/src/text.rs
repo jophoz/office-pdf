@@ -432,6 +432,19 @@ impl Prepared {
             .iter()
             .all(|p| p.pieces.iter().all(|piece| piece.text.trim().is_empty()))
     }
+
+    /// The text set in a table cell: the cell's insets (left, top, right,
+    /// bottom) and anchor, always wrapping.
+    pub fn in_cell(mut self, insets: [f32; 4], anchor: Anchor) -> Self {
+        self.insets = insets.map(|v| v.max(0.0));
+        self.anchor = anchor;
+        self.wrap = true;
+        self
+    }
+
+    pub fn insets(&self) -> [f32; 4] {
+        self.insets
+    }
 }
 
 /// The fonts registered for the document, with their line split.
@@ -596,35 +609,16 @@ pub fn text_placement(place: &Placement) -> Placement {
     }
 }
 
-/// Draw `text` in a shape placed at `place` with `geometry`.
-pub fn draw(
-    content: &mut Content,
-    fonts: &Fonts,
-    text: &Prepared,
-    place: &Placement,
-    geometry: &ShapeGeometry,
-    page_height: f64,
-) {
-    if text.is_empty() || fonts.entries.is_empty() {
-        return;
-    }
-    let (w, h) = (place.w as f32, place.h as f32);
-    let (l, b, rw, rh) = drawingml::shape_path::shape_text_rect(geometry, w, h)
-        .filter(|r| [r.0, r.1, r.2, r.3].iter().all(|v| v.is_finite()))
-        .unwrap_or((0.0, 0.0, w, h));
-    let [li, ti, ri, bi] = text.insets;
-    let left = l + li;
-    let width = (rw - li - ri).max(0.0);
-    let inner_top = b + rh - ti;
-    let inner_height = rh - ti - bi;
+/// One laid-out paragraph with what draws it.
+struct Laid<'a> {
+    para: text_layout::Paragraph,
+    spans: Vec<Span<'a>>,
+    styles: Vec<&'a Style>,
+    bullet: Option<(Span<'a>, f32)>,
+}
 
-    // Lay every paragraph out first: anchoring needs the total height.
-    struct Laid<'a> {
-        para: text_layout::Paragraph,
-        spans: Vec<Span<'a>>,
-        styles: Vec<&'a Style>,
-        bullet: Option<(Span<'a>, f32)>,
-    }
+/// Every paragraph laid out at `width`, and their total height.
+fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a>>, f32) {
     let mut laid = Vec::with_capacity(text.paragraphs.len());
     let mut total = 0.0;
     for (i, p) in text.paragraphs.iter().enumerate() {
@@ -672,6 +666,40 @@ pub fn draw(
             bullet,
         });
     }
+    (laid, total)
+}
+
+/// The height of `text`'s paragraphs laid out at `width` (insets left
+/// out); an empty paragraph counts its line.
+pub fn height(fonts: &Fonts, text: &Prepared, width: f32) -> f32 {
+    if fonts.entries.is_empty() {
+        return 0.0;
+    }
+    lay_out(text, fonts, width).1
+}
+
+/// Draw `text` in a shape placed at `place` with `geometry`.
+pub fn draw(
+    content: &mut Content,
+    fonts: &Fonts,
+    text: &Prepared,
+    place: &Placement,
+    geometry: &ShapeGeometry,
+    page_height: f64,
+) {
+    if text.is_empty() || fonts.entries.is_empty() {
+        return;
+    }
+    let (w, h) = (place.w as f32, place.h as f32);
+    let (l, b, rw, rh) = drawingml::shape_path::shape_text_rect(geometry, w, h)
+        .filter(|r| [r.0, r.1, r.2, r.3].iter().all(|v| v.is_finite()))
+        .unwrap_or((0.0, 0.0, w, h));
+    let [li, ti, ri, bi] = text.insets;
+    let left = l + li;
+    let width = (rw - li - ri).max(0.0);
+    let inner_top = b + rh - ti;
+    let inner_height = rh - ti - bi;
+    let (laid, total) = lay_out(text, fonts, width);
     let mut top = match text.anchor {
         Anchor::Center => inner_top - (inner_height - total) / 2.0,
         Anchor::Bottom => inner_top - (inner_height - total),

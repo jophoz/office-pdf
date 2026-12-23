@@ -4,13 +4,15 @@
 //!
 //! Colours stay unresolved (`drawingml::props::Color`): they depend on the
 //! slide's colour map. A shape's text body is read as written
-//! ([`drawingml::text`]); [`crate::text`] resolves what it inherits. Graphic
-//! frames (tables, charts, SmartArt) keep only their kind.
+//! ([`drawingml::text`]); [`crate::text`] resolves what it inherits. A
+//! graphic frame keeps its kind and, for a table, the table ([`crate::table`],
+//! P6); charts and SmartArt are later steps.
 
 use drawingml::props::{Fill, Line, PictureSource, ShapeStyle, Xfrm};
 use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
+use crate::table::{TABLE_URI, Table};
 use crate::xml::{El, attr, bool_attr, child};
 
 /// Groups nested deeper than this are left out, so a malicious file cannot
@@ -53,8 +55,12 @@ pub enum ShapeKind {
         fill: Option<Fill>,
         children: Vec<Shape>,
     },
-    /// `p:graphicFrame`: the `a:graphicData @uri` (table, chart, diagram).
-    GraphicFrame { uri: String },
+    /// `p:graphicFrame`: the `a:graphicData @uri` (table, chart, diagram)
+    /// and, for a table, its `a:tbl`.
+    GraphicFrame {
+        uri: String,
+        table: Option<Box<Table>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -141,13 +147,17 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
                 children: read_children(node, pictures, depth + 1),
             }
         }
-        "graphicFrame" => ShapeKind::GraphicFrame {
-            uri: child(node, "graphic")
-                .and_then(|g| child(g, "graphicData"))
-                .and_then(|d| attr(d, "uri"))
-                .unwrap_or("")
-                .to_string(),
-        },
+        "graphicFrame" => {
+            let data = child(node, "graphic").and_then(|g| child(g, "graphicData"));
+            let uri = data.and_then(|d| attr(d, "uri")).unwrap_or("").trim();
+            ShapeKind::GraphicFrame {
+                table: data
+                    .filter(|_| uri == TABLE_URI)
+                    .and_then(|d| child(d, "tbl"))
+                    .map(|t| Box::new(Table::parse(t, pictures))),
+                uri: uri.to_string(),
+            }
+        }
         name => {
             let props = ShapeProps {
                 geometry: pr.and_then(geometry_xml::parse_geometry),

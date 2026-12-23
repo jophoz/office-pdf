@@ -15,7 +15,7 @@
 //!   (`a:tile`) are tiling patterns: the pattern's cells repeat from the
 //!   page's top-left corner, a picture's tiles from the frame's.
 
-use drawingml::geometry::{EvaluatedShape, PathFill, ResolvedCommand};
+use drawingml::geometry::{EvaluatedPath, EvaluatedShape, PathFill, ResolvedCommand};
 use drawingml::path_shade::path_shade;
 use drawingml::pattern;
 use drawingml::props::{EndKind, EndSize, GradientShape, LineCap, LineEnd, LineJoin};
@@ -51,7 +51,7 @@ pub enum Paint {
 }
 
 /// A resolved outline.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub rgb: [u8; 3],
     pub alpha: f32,
@@ -180,6 +180,25 @@ impl Painter<'_> {
             self.content.restore_state();
         }
         self.content.restore_state();
+    }
+
+    /// Stroke a straight line between two points of the page (y up).
+    pub fn segment(&mut self, from: (f64, f64), to: (f64, f64), stroke: &Stroke) {
+        if ![from.0, from.1, to.0, to.1].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let line = EvaluatedShape {
+            paths: vec![EvaluatedPath {
+                commands: vec![
+                    ResolvedCommand::MoveTo(from.0, from.1),
+                    ResolvedCommand::LineTo(to.0, to.1),
+                ],
+                fill: PathFill::None,
+                stroke: true,
+            }],
+            text_rect: None,
+        };
+        self.stroke(&line, stroke);
     }
 
     fn draw_picture(

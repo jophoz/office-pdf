@@ -15,13 +15,18 @@
 //!    it, a shape's `p:style/a:fontRef` gives the font and colour (white
 //!    text on a theme-styled rectangle; a placeholder's font reference is
 //!    put at the same place, unmeasured). The master's `p:otherStyle` is
-//!    not used on slides;
+//!    used by no shape on a slide, only by tables (below);
 //! 7. the theme: `+mj-lt`, `+mn-lt` … become its fonts here; colours stay
 //!    unresolved for the slide's colour map.
 //!
 //! Inside one list style a level's properties lie over its `a:defPPr`. The
 //! body properties (`a:bodyPr`) come from the shape, then the layout's and
 //! the master's placeholder.
+//!
+//! A table cell's text (P6, probe-tables) inherits from the cell's own
+//! `a:lstStyle`, then the table style's `a:tcTxStyle` for the cell, then the
+//! master's `p:otherStyle`: there, not in `p:defaultTextStyle`, PowerPoint
+//! finds a table's size. Its insets and anchor are the cell's.
 
 use drawingml::Theme;
 use drawingml::props::{Fill, ShapeStyle};
@@ -36,7 +41,7 @@ use crate::{Presentation, Slide};
 pub struct TextStyles {
     pub title: ListStyle,
     pub body: ListStyle,
-    /// `p:otherStyle`: read, but PowerPoint does not use it on slides.
+    /// `p:otherStyle`: on slides, only table cells use it.
     pub other: ListStyle,
 }
 
@@ -206,6 +211,30 @@ impl Presentation {
             TextClass::Default => lists.push(&self.default_text_style),
         }
         TextChain { lists, bodies }
+    }
+
+    /// A table cell's text on `slide`: `style` is what the table style
+    /// gives the cell (bold, italic, font, colour).
+    pub fn resolve_cell_text(
+        &self,
+        slide: &Slide,
+        text: &TextBody,
+        style: &RunProps,
+    ) -> ResolvedText {
+        let style = ListStyle {
+            default: Some(ParaProps {
+                run: style.clone(),
+                ..ParaProps::default()
+            }),
+            levels: Default::default(),
+        };
+        let mut lists = vec![&text.list, &style];
+        lists.extend(self.master_of(slide).map(|m| &m.text_styles.other));
+        let chain = TextChain {
+            lists,
+            bodies: Vec::new(),
+        };
+        chain.resolve(text, &self.theme(slide))
     }
 
     /// `shape`'s text on `slide`, with what it inherits; None without a
