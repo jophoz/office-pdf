@@ -1,0 +1,351 @@
+//! Preset patterns (`a:pattFill @prst`) as PowerPoint's PDF export draws
+//! them (docs/MEASUREMENTS.md, "Padrões"; fixture probe-patterns): an 8 x 8
+//! cell grid, each cell 0.75 pt (a pixel at 96 dpi), repeated from the
+//! page's top-left corner whatever the shape's position, rotation or flip.
+//! A cell mixes the background and foreground colours in sRGB by its ink.
+//!
+//! The grids were read from the export. Three thin diagonals (`dnDiag`,
+//! `upDiag`, `diagCross`) are drawn smoothed: their cells carry 234/255 of
+//! ink and the cells beside them on the row 64/255.
+
+/// The side of a pattern cell, in points.
+pub const CELL: f32 = 0.75;
+
+/// Each preset: its rows (bit 7 the left cell) and whether it is smoothed.
+const PRESETS: [(&str, [u8; 8], bool); 54] = [
+    (
+        "pct5",
+        [0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00],
+        false,
+    ),
+    (
+        "pct10",
+        [0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00],
+        false,
+    ),
+    (
+        "pct20",
+        [0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00],
+        false,
+    ),
+    (
+        "pct25",
+        [0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22],
+        false,
+    ),
+    (
+        "pct30",
+        [0xAA, 0x44, 0xAA, 0x11, 0xAA, 0x44, 0xAA, 0x11],
+        false,
+    ),
+    (
+        "pct40",
+        [0xAA, 0x55, 0xAA, 0x51, 0xAA, 0x55, 0xAA, 0x15],
+        false,
+    ),
+    (
+        "pct50",
+        [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        false,
+    ),
+    (
+        "pct60",
+        [0xEE, 0x55, 0xBB, 0x55, 0xEE, 0x55, 0xBB, 0x55],
+        false,
+    ),
+    (
+        "pct70",
+        [0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD],
+        false,
+    ),
+    (
+        "pct75",
+        [0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF],
+        false,
+    ),
+    (
+        "pct80",
+        [0xEF, 0xFF, 0xFE, 0xFF, 0xEF, 0xFF, 0xFE, 0xFF],
+        false,
+    ),
+    (
+        "pct90",
+        [0xFF, 0xFF, 0xFF, 0xF7, 0xFF, 0xFF, 0xFF, 0x7F],
+        false,
+    ),
+    (
+        "horz",
+        [0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        false,
+    ),
+    (
+        "vert",
+        [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        false,
+    ),
+    (
+        "ltHorz",
+        [0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00],
+        false,
+    ),
+    (
+        "ltVert",
+        [0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88],
+        false,
+    ),
+    (
+        "dkHorz",
+        [0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00],
+        false,
+    ),
+    (
+        "dkVert",
+        [0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC],
+        false,
+    ),
+    (
+        "narHorz",
+        [0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00],
+        false,
+    ),
+    (
+        "narVert",
+        [0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55],
+        false,
+    ),
+    (
+        "dashHorz",
+        [0xF0, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00],
+        false,
+    ),
+    (
+        "dashVert",
+        [0x80, 0x80, 0x80, 0x80, 0x08, 0x08, 0x08, 0x08],
+        false,
+    ),
+    (
+        "cross",
+        [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        false,
+    ),
+    (
+        "dnDiag",
+        [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01],
+        true,
+    ),
+    (
+        "upDiag",
+        [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80],
+        true,
+    ),
+    (
+        "ltDnDiag",
+        [0x88, 0x44, 0x22, 0x11, 0x88, 0x44, 0x22, 0x11],
+        false,
+    ),
+    (
+        "ltUpDiag",
+        [0x11, 0x22, 0x44, 0x88, 0x11, 0x22, 0x44, 0x88],
+        false,
+    ),
+    (
+        "dkDnDiag",
+        [0xCC, 0x66, 0x33, 0x99, 0xCC, 0x66, 0x33, 0x99],
+        false,
+    ),
+    (
+        "dkUpDiag",
+        [0x33, 0x66, 0xCC, 0x99, 0x33, 0x66, 0xCC, 0x99],
+        false,
+    ),
+    (
+        "wdDnDiag",
+        [0xC1, 0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83],
+        false,
+    ),
+    (
+        "wdUpDiag",
+        [0x83, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC1],
+        false,
+    ),
+    (
+        "dashDnDiag",
+        [0x00, 0x00, 0x88, 0x44, 0x22, 0x11, 0x00, 0x00],
+        false,
+    ),
+    (
+        "dashUpDiag",
+        [0x00, 0x00, 0x11, 0x22, 0x44, 0x88, 0x00, 0x00],
+        false,
+    ),
+    (
+        "diagCross",
+        [0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81],
+        true,
+    ),
+    (
+        "smCheck",
+        [0x99, 0x66, 0x66, 0x99, 0x99, 0x66, 0x66, 0x99],
+        false,
+    ),
+    (
+        "lgCheck",
+        [0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F],
+        false,
+    ),
+    (
+        "smGrid",
+        [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
+        false,
+    ),
+    (
+        "lgGrid",
+        [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        false,
+    ),
+    (
+        "dotGrid",
+        [0xAA, 0x00, 0x80, 0x00, 0x80, 0x00, 0x80, 0x00],
+        false,
+    ),
+    (
+        "smConfetti",
+        [0x80, 0x08, 0x40, 0x02, 0x10, 0x01, 0x20, 0x04],
+        false,
+    ),
+    (
+        "lgConfetti",
+        [0xB1, 0x30, 0x03, 0x1B, 0xD8, 0xC0, 0x0C, 0x8D],
+        false,
+    ),
+    (
+        "horzBrick",
+        [0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08],
+        false,
+    ),
+    (
+        "diagBrick",
+        [0x01, 0x02, 0x04, 0x08, 0x18, 0x24, 0x42, 0x81],
+        false,
+    ),
+    (
+        "solidDmnd",
+        [0x10, 0x38, 0x7C, 0xFE, 0x7C, 0x38, 0x10, 0x00],
+        false,
+    ),
+    (
+        "openDmnd",
+        [0x82, 0x44, 0x28, 0x10, 0x28, 0x44, 0x82, 0x01],
+        false,
+    ),
+    (
+        "dotDmnd",
+        [0x80, 0x00, 0x22, 0x00, 0x08, 0x00, 0x22, 0x00],
+        false,
+    ),
+    (
+        "plaid",
+        [0xAA, 0x55, 0xAA, 0x55, 0xF0, 0xF0, 0xF0, 0xF0],
+        false,
+    ),
+    (
+        "sphere",
+        [0x77, 0x89, 0x8F, 0x8F, 0x77, 0x98, 0xF8, 0xF8],
+        false,
+    ),
+    (
+        "weave",
+        [0x88, 0x54, 0x22, 0x45, 0x88, 0x14, 0x22, 0x51],
+        false,
+    ),
+    (
+        "divot",
+        [0x00, 0x10, 0x08, 0x10, 0x00, 0x80, 0x01, 0x80],
+        false,
+    ),
+    (
+        "shingle",
+        [0x03, 0x84, 0x48, 0x30, 0x0C, 0x02, 0x01, 0x01],
+        false,
+    ),
+    (
+        "wave",
+        [0x00, 0x18, 0x25, 0xC0, 0x00, 0x18, 0x25, 0xC0],
+        false,
+    ),
+    (
+        "trellis",
+        [0xFF, 0x66, 0xFF, 0x99, 0xFF, 0x66, 0xFF, 0x99],
+        false,
+    ),
+    (
+        "zigZag",
+        [0x81, 0x42, 0x24, 0x18, 0x81, 0x42, 0x24, 0x18],
+        false,
+    ),
+];
+
+/// The ink of each cell (0 background to 255 foreground), rows top down;
+/// None for a name that is not a preset.
+pub fn preset_cells(name: &str) -> Option<[u8; 64]> {
+    let &(_, rows, smooth) = PRESETS.iter().find(|p| p.0 == name)?;
+    let mut cells = [0u8; 64];
+    for (y, row) in rows.iter().enumerate() {
+        let ink = |x: usize| row & (0x80 >> (x % 8)) != 0;
+        for x in 0..8 {
+            cells[y * 8 + x] = if ink(x) {
+                if smooth { 234 } else { 255 }
+            } else if smooth && (ink(x + 7) || ink(x + 1)) {
+                64
+            } else {
+                0
+            };
+        }
+    }
+    Some(cells)
+}
+
+/// The pattern's cells in `fg` over `bg`, as 8 x 8 RGB pixels.
+pub fn preset_pixels(name: &str, fg: [u8; 3], bg: [u8; 3]) -> Option<Vec<u8>> {
+    let cells = preset_cells(name)?;
+    Some(
+        cells
+            .iter()
+            .flat_map(|&ink| {
+                let a = f32::from(ink) / 255.0;
+                (0..3).map(move |k| {
+                    (f32::from(bg[k]) + (f32::from(fg[k]) - f32::from(bg[k])) * a).round() as u8
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_of_the_schema() {
+        assert_eq!(PRESETS.len(), 54);
+        assert!(preset_cells("nope").is_none());
+        let pct50 = preset_cells("pct50").unwrap();
+        assert_eq!(pct50.iter().filter(|&&c| c == 255).count(), 32);
+    }
+
+    #[test]
+    fn smoothed_diagonals_as_exported() {
+        // probe-patterns, dnDiag: the first row of the export's grid.
+        let cells = preset_cells("dnDiag").unwrap();
+        assert_eq!(cells[..8], [234, 64, 0, 0, 0, 0, 0, 64]);
+        let diag = preset_cells("diagCross").unwrap();
+        assert_eq!(diag[24..32], [0, 0, 64, 234, 234, 64, 0, 0]);
+        // Slide 2: dnDiag in C02040 over FFF0C0; the export writes
+        // 197, 49, 74 and 239, 188, 160.
+        let px = preset_pixels("dnDiag", [0xC0, 0x20, 0x40], [0xFF, 0xF0, 0xC0]).unwrap();
+        for (got, want) in px[..3].iter().zip([197u8, 49, 74]) {
+            assert!(got.abs_diff(want) <= 1);
+        }
+        assert_eq!(px[3..6], [239, 188, 160]);
+    }
+}

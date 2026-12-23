@@ -604,3 +604,56 @@ ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
 
 Conversor (`pptx-pdf`): Jaccard 0,869 neste caso; 0,95 em
 `probe-text-inheritance`; 0,86 em `probe-kerning` e `probe-line-spacing`.
+
+## Fundos
+
+Caso `pptx/probe-backgrounds` (11 slides sem texto; o mestre tem fundo
+cinza e uma faixa). O PowerPoint desenha o fundo como um retângulo da
+página inteira, antes das formas do mestre.
+
+- **Herança**: o slide sem `p:bg` usa o do layout, e este o do mestre (o
+  layout "Somente título" com fundo próprio passa o verde aos slides
+  dele). "Ocultar gráficos de fundo" (`showMasterSp="0"`) esconde as
+  formas do mestre, não o fundo.
+- **Cor e transparência**: `alpha 50%` vira `/ca .50196` sobre o branco
+  da página.
+- **`p:bgRef idx="1003"`**: o terceiro `bgFillStyleLst` do tema com
+  `phClr` = a cor da referência. O Office grava esse gradiente
+  (`lin 90°`, `scaled="0"`) num eixo de altura dupla, espelhado; a metade
+  visível é o gradiente de cima para baixo, como numa forma.
+- **Imagem esticada** (`a:stretch`): a imagem na página inteira.
+- **Ladrilho** (`a:tile`): padrão de ladrilho da imagem. O ladrilho mede
+  pixels × 72 / dpi do arquivo × `sx`/`sy` (PNG de 64 × 48 px: a 96 dpi,
+  48 × 36 pt; a 192 dpi e 150 %, 36 × 27 pt). O primeiro ladrilho fica em
+  `algn` na moldura (`ctr`: centrado), deslocado por `tx`/`ty`; `flip` não
+  sai no PDF. Numa forma, os ladrilhos partem do canto da forma.
+
+Conversor (`pptx-pdf`): Jaccard 0,9973 e SSIM 0,9965 neste caso. Os
+slides de cor, gradiente, imagem e padrão batem 1,0000. O slide 11 dá
+0,97, nas emendas dos ladrilhos.
+
+## Padrões
+
+Caso `pptx/probe-patterns`: os 54 `a:pattFill @prst` em preto sobre
+branco, em posições fora da grade, e no slide 2 o mesmo padrão numa forma
+girada, numa espelhada, numa alta e em duas cores.
+
+- **Grade**: cada padrão é um bitmap 8 × 8, com 0,75 pt por célula (1 px
+  a 96 dpi), gravado como imagem 16 × 16 (2 × 2 px por célula) num padrão
+  de ladrilho de 16 unidades com escala 0,375. O padrão não gira nem
+  espelha com a forma. A origem é o ponto da grade de 6 pt da página, a
+  partir do canto superior esquerdo, logo antes do canto superior
+  esquerdo da forma já transformada. Exemplos: forma em (13,5; 17,25) →
+  (12, 528); girada 30° com o canto em (116,08; 10,72) → (114, 534);
+  espelhada na horizontal → a partir da borda direita. A fase é a do
+  ladrilho a partir do canto da página; o conversor usa a mesma origem
+  porque os renderizadores arredondam conforme ela.
+- **Bitmaps**: os 54 estão em `drawingml::pattern`, lidos do PDF. Três
+  diagonais finas (`dnDiag`, `upDiag`, `diagCross`) saem suavizadas:
+  234/255 de tinta na célula do traço e 64/255 nas vizinhas da mesma
+  linha.
+- **Cor**: cada célula mistura fundo e frente em sRGB pela tinta
+  (`dnDiag` em C02040 sobre FFF0C0: 197,49,74 e 239,188,160).
+
+Conversor (`pptx-pdf`): Jaccard 0,9838 neste caso. A página 1 bate
+1,0000; na 2 sobram as bordas da forma girada.

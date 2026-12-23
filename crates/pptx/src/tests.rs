@@ -552,3 +552,47 @@ fn probe_text_inheritance_placeholders() {
     let title = placed(3, "Duas colunas").xfrm.unwrap();
     assert!((title.x - 66.0).abs() < 0.1, "{title:?}");
 }
+
+#[test]
+fn probe_backgrounds_inherit() {
+    use crate::background::Background;
+    use drawingml::props::{BaseColor, Fill};
+
+    let p = fixture("probe-backgrounds");
+    assert_eq!(p.slides.len(), 11);
+    let solid = |i: usize| match p.background(&p.slides[i]) {
+        Some(Background::Fill(Fill::Solid(c))) => match c.base {
+            BaseColor::Rgb(rgb) => Some(rgb),
+            _ => None,
+        },
+        _ => None,
+    };
+    // The master's grey, the "Title Only" layout's green, the slide's own.
+    assert!(p.slides[0].background.is_none());
+    assert_eq!(solid(0), Some([0xE8, 0xE8, 0xE8]));
+    assert_eq!(solid(1), Some([0xD8, 0xF0, 0xD8]));
+    assert_eq!(solid(2), Some([0xFF, 0xE0, 0xA0]));
+    assert!(matches!(
+        p.background(&p.slides[4]),
+        Some(Background::Fill(Fill::Gradient(_)))
+    ));
+    let Some(Background::Fill(Fill::Picture(pic))) = p.background(&p.slides[6]) else {
+        panic!("slide 7 has no picture")
+    };
+    assert!(pic.tile.is_some());
+    let Some(Background::Fill(Fill::Picture(pic))) = p.background(&p.slides[5]) else {
+        panic!("slide 6 has no picture")
+    };
+    assert!(pic.tile.is_none());
+    assert!(matches!(
+        p.background(&p.slides[7]),
+        Some(Background::Fill(Fill::Pattern { .. }))
+    ));
+    let Some(Background::Reference(r)) = p.background(&p.slides[8]) else {
+        panic!("slide 9 has no reference")
+    };
+    assert_eq!(r.index, 1003);
+    // Hiding the master's graphics keeps the slide's background.
+    assert!(!p.slides[9].show_master_shapes);
+    assert_eq!(solid(9), Some([0xC0, 0xE0, 0xFF]));
+}

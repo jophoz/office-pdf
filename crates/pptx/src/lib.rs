@@ -6,7 +6,8 @@
 //! colour map and layouts, each layout and each slide with their colour map
 //! overrides. Their shape trees ([`shapes`], P2) are read with their text
 //! bodies; [`placeholders`] and [`text`] resolve what a slide's shape
-//! inherits from its layout, master and the presentation (P3). The pictures
+//! inherits from its layout, master and the presentation (P3); each part's
+//! [`background`] is read too (P5). The pictures
 //! are read once per image part, and the XML of every part is kept.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
@@ -14,6 +15,7 @@
 //! is kept empty with `error` saying why, and a missing theme reads as
 //! Office's defaults.
 
+pub mod background;
 pub mod placeholders;
 pub mod shapes;
 pub mod text;
@@ -28,6 +30,7 @@ use drawingml::text::ListStyle;
 use drawingml::{Picture, Theme};
 use opc::{Limits, Package, Relationship};
 
+use crate::background::Background;
 use crate::shapes::Shape;
 use crate::text::TextStyles;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
@@ -120,6 +123,8 @@ pub struct Master {
     /// master's order.
     pub layouts: Vec<usize>,
     pub shapes: Vec<Shape>,
+    /// `p:bg`.
+    pub background: Option<Background>,
     /// `p:txStyles`.
     pub text_styles: TextStyles,
     /// The part's XML (empty when it could not be read).
@@ -141,6 +146,8 @@ pub struct Layout {
     /// `showMasterSp`: whether the master's shapes show under this layout.
     pub show_master_shapes: bool,
     pub shapes: Vec<Shape>,
+    /// `p:bg`; None follows the master.
+    pub background: Option<Background>,
     pub xml: Arc<str>,
     pub error: Option<String>,
 }
@@ -157,6 +164,8 @@ pub struct Slide {
     /// `showMasterSp`: whether the layout's and master's shapes show.
     pub show_master_shapes: bool,
     pub shapes: Vec<Shape>,
+    /// `p:bg`; None follows the layout.
+    pub background: Option<Background>,
     pub xml: Arc<str>,
     pub error: Option<String>,
 }
@@ -276,6 +285,15 @@ fn blip_picture<R: Read + Seek>(
     Some(base.with_blip_props(blip_fill))
 }
 
+fn read_background<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    cache: &mut HashMap<String, Option<Picture>>,
+    root: El,
+) -> Option<Background> {
+    Background::read(root, &mut |b| blip_picture(pkg, rels, cache, b))
+}
+
 fn read_shapes<R: Read + Seek>(
     pkg: &Package<R>,
     rels: &[Relationship],
@@ -319,6 +337,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             color_map: ColorMap::default(),
             layouts: Vec::new(),
             shapes: Vec::new(),
+            background: None,
             text_styles: TextStyles::default(),
             xml: Arc::from(""),
             error: None,
@@ -343,6 +362,8 @@ impl<R: Read + Seek> Reader<'_, R> {
                 self.masters[index].color_map = ColorMap::parse(map);
             }
             self.masters[index].shapes = read_shapes(self.pkg, &rels, &mut self.pictures, root);
+            self.masters[index].background =
+                read_background(self.pkg, &rels, &mut self.pictures, root);
             if let Some(styles) = child(root, "txStyles") {
                 self.masters[index].text_styles = TextStyles::parse(styles);
             }
@@ -382,6 +403,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             color_map: None,
             show_master_shapes: true,
             shapes: Vec::new(),
+            background: None,
             xml: Arc::from(""),
             error: None,
         });
@@ -417,6 +439,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             l.color_map = color_map_override(root);
             l.show_master_shapes = bool_attr(root, "showMasterSp").unwrap_or(true);
             l.shapes = read_shapes(self.pkg, &rels, &mut self.pictures, root);
+            l.background = read_background(self.pkg, &rels, &mut self.pictures, root);
         }
         self.layouts[index].xml = xml;
         Ok(index)
@@ -493,6 +516,7 @@ impl Presentation {
                 color_map: None,
                 show_master_shapes: true,
                 shapes: Vec::new(),
+                background: None,
                 xml: Arc::from(""),
                 error: None,
             };
@@ -512,6 +536,8 @@ impl Presentation {
                         slide.color_map = color_map_override(root);
                         slide.show_master_shapes = bool_attr(root, "showMasterSp").unwrap_or(true);
                         slide.shapes = read_shapes(pkg, &slide_rels, &mut reader.pictures, root);
+                        slide.background =
+                            read_background(pkg, &slide_rels, &mut reader.pictures, root);
                     }
                     slide.xml = xml;
                 }
@@ -548,6 +574,16 @@ impl Presentation {
             .or_else(|| self.layout_of(slide).and_then(|l| l.color_map.clone()))
             .or_else(|| self.master_of(slide).map(|m| m.color_map.clone()))
             .unwrap_or_default()
+    }
+
+    /// The slide's background: its own, else its layout's, else its
+    /// master's.
+    pub fn background<'a>(&'a self, slide: &'a Slide) -> Option<&'a Background> {
+        slide
+            .background
+            .as_ref()
+            .or_else(|| self.layout_of(slide)?.background.as_ref())
+            .or_else(|| self.master_of(slide)?.background.as_ref())
     }
 
     /// The slide's theme (its master's), or Office's defaults.

@@ -98,8 +98,8 @@ de gradiente.
   traços, pontas de seta e imagens com contorno por fora, como medido em
   docs/MEASUREMENTS.md "Formas". Caso `pptx/probe-shapes` (0,9991). Fica
   para depois: gradientes de caminho (`a:path`, hoje lineares de cima para
-  baixo), opacidade das paradas, `rotWithShape="0"`, padrões (`pattFill`,
-  hoje a cor misturada), contorno com gradiente (a primeira cor), contorno
+  baixo), opacidade das paradas, `rotWithShape="0"`, padrões (`pattFill`:
+  feitos no P5), contorno com gradiente (a primeira cor), contorno
   composto (`cmpd`), efeitos (`effectRef`/`effectLst`: sombra, brilho,
   reflexo), 3D, o entalhe da `stealth` com largura diferente do
   comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
@@ -137,7 +137,25 @@ de gradiente.
   e gradiente do texto (a primeira cor), contorno do texto, hiperlinks,
   fontes por script (`ea`/`cs`), marcadores de imagem e de fontes de
   símbolos, `anchorCtr`, e o espaçamento de parágrafo sob `normAutofit`.
-- [ ] P5 Fundo de slide.
+- [x] **P5 Fundo de slide**: `pptx::background` lê o `p:bg` de slide,
+  layout e mestre (`p:bgPr` com preenchimento próprio ou `p:bgRef` no
+  `bgFillStyleLst` do tema) e herda nessa ordem. O `pptx-pdf` desenha o
+  fundo como retângulo da página antes das formas do mestre, também com
+  `showMasterSp="0"`. Também valem nas formas:
+  - padrões (`pattFill`): os 54 presets lidos do export
+    (`drawingml::pattern`), em padrão de ladrilho na grade da página;
+  - imagens em ladrilho (`a:tile`): tamanho pelo dpi do arquivo,
+    `sx`/`sy`, `algn`, `tx`/`ty`.
+
+  Medições em docs/MEASUREMENTS.md "Fundos" e "Padrões"; casos
+  `pptx/probe-backgrounds` (0,997) e `pptx/probe-patterns` (0,984). O
+  `corpus-features` foi de 0,48 a 0,68. Fica para depois:
+  - `flip` do ladrilho (o export ignora) e `rotWithShape` de ladrilhos e
+    padrões em forma girada (não medidos);
+  - transparência das cores do padrão;
+  - efeitos do fundo (`effectLst`);
+  - dpi de JPEG fora do JFIF (EXIF).
+
 - [ ] P6 Tabelas e `tableStyles.xml`.
 - [ ] P7 Gráficos e SmartArt.
 - [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX

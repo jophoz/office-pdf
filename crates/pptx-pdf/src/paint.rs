@@ -10,20 +10,28 @@
 //!   square caps each dash loses one width and each gap gains it;
 //! - arrowheads measure 2, 3 or 5 times the line width (2 pt at least) for
 //!   small, medium and large; the line stops under the head;
-//! - a picture's outline is drawn around it, not centred on its edge.
+//! - a picture's outline is drawn around it, not centred on its edge;
+//! - a preset pattern ([`drawingml::pattern`]) and a tiled picture
+//!   (`a:tile`) are tiling patterns: the pattern's cells repeat from the
+//!   page's top-left corner, a picture's tiles from the frame's.
 
 use drawingml::geometry::{EvaluatedShape, PathFill, ResolvedCommand};
 use drawingml::path_shade::path_shade;
+use drawingml::pattern;
 use drawingml::props::{EndKind, EndSize, GradientShape, LineCap, LineEnd, LineJoin};
 use drawingml::shape_path::evaluate_shape_geometry;
 use drawingml::{ImageEmbedder, Picture, ShapeGeometry, draw_image};
 use pdf_out::canvas::{Content, concat};
 use pdf_out::document::DocumentWriter;
 use pdf_out::shading::{AxialGradient, GradientFunction, write_axial_pattern};
+use pdf_out::tiling::{write_image_tiling, write_rgb_image};
 use pdf_writer::types::{ColorSpaceOperand, LineCapStyle, LineJoinStyle};
 use pdf_writer::{Name, Ref};
 
 use crate::place::Placement;
+
+/// The smallest tile side drawn as a tiling pattern, in points.
+const MIN_TILE: f32 = 0.1;
 
 /// A resolved fill.
 #[derive(Clone, Debug)]
@@ -38,6 +46,8 @@ pub enum Paint {
         shape: GradientShape,
     },
     Picture(Box<Picture>),
+    /// A preset pattern's 8 x 8 cells, RGB, rows top down.
+    Pattern(Vec<u8>),
 }
 
 /// A resolved outline.
@@ -59,7 +69,7 @@ pub struct Painter<'a> {
     pub content: Content,
     pub doc: &'a mut DocumentWriter,
     pub images: &'a mut ImageEmbedder,
-    /// Gradient patterns this page names.
+    /// Gradient and tiling patterns this page names.
     pub patterns: Vec<(String, Ref)>,
     pub page_height: f64,
 }
@@ -183,6 +193,14 @@ impl Painter<'_> {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        if let Some(tile) = &picture.tile {
+            let (tw, th) = picture.tile_size(tile);
+            // Tiles too small to see (a hostile scale or resolution) would
+            // only slow viewers down: those pictures are stretched.
+            if tw >= MIN_TILE && th >= MIN_TILE && tw.is_finite() && th.is_finite() {
+                return self.draw_tiles(eval, picture, (tw, th), tile, place);
+            }
+        }
         let images = &mut *self.images;
         let name = self
             .doc
@@ -197,6 +215,98 @@ impl Painter<'_> {
         }
         draw_image(&mut self.content, &name, [0.0, 0.0, w, h]);
         self.content.restore_state();
+    }
+
+    /// `picture` tiled over the filled paths of `eval`.
+    fn draw_tiles(
+        &mut self,
+        eval: &EvaluatedShape,
+        picture: &Picture,
+        (tw, th): (f32, f32),
+        tile: &drawingml::Tile,
+        place: &Placement,
+    ) {
+        let (w, h) = (place.w as f32, place.h as f32);
+        let images = &mut *self.images;
+        let name = self
+            .doc
+            .with_parts(|pdf, alloc| images.embed(pdf, alloc, picture, (tw, th)));
+        let Some(image) = images
+            .xobjects()
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, r)| r)
+        else {
+            return;
+        };
+        // The first tile's top-left corner, from the frame's (y down).
+        let x = tile.align.0 * (w - tw) + tile.offset.0;
+        let y = tile.align.1 * (h - th) + tile.offset.1;
+        // As the export writes it: the tile's space in pixels, its origin
+        // at the first tile's top-left corner (the same tiling).
+        let (pw, ph) = (picture.pixel_width as f32, picture.pixel_height as f32);
+        let to_box = [tw / pw, 0.0, 0.0, th / ph, x, h - y];
+        let matrix = concat(to_box, place.matrix(self.page_height));
+        let pattern = self
+            .doc
+            .with_parts(|pdf, alloc| write_image_tiling(pdf, alloc, image, (pw, ph), matrix));
+        if let Some(pattern) = pattern {
+            let name = self.name_pattern(pattern);
+            self.fill_with_pattern(eval, &name);
+        }
+    }
+
+    fn name_pattern(&mut self, pattern: Ref) -> String {
+        let name = format!("Pt{}", self.patterns.len() + 1);
+        self.patterns.push((name.clone(), pattern));
+        name
+    }
+
+    /// Fill the filled paths of `eval` with the page's pattern `name`.
+    fn fill_with_pattern(&mut self, eval: &EvaluatedShape, name: &str) {
+        self.content.save_state();
+        self.content
+            .set_fill_color_space(ColorSpaceOperand::Pattern);
+        self.content.set_fill_pattern([], Name(name.as_bytes()));
+        for path in eval.paths.iter().filter(|p| p.fill != PathFill::None) {
+            emit(&mut self.content, &path.commands);
+        }
+        self.content.fill_even_odd();
+        self.content.restore_state();
+    }
+
+    /// A preset pattern's cells, repeated from the page's top-left corner.
+    /// The export starts the pattern at the corner of that grid at or
+    /// before the shape's own top-left corner (`matrix` maps the box to the
+    /// page): the same tiling, which renderers round alike.
+    fn preset_pattern(&mut self, cells: &[u8], h: f64, matrix: [f32; 6]) -> Option<String> {
+        // Two pixels a cell over a 16-unit tile, as the export writes them.
+        let doubled: Vec<u8> = cells
+            .chunks(8 * 3)
+            .flat_map(|row| {
+                let wide: Vec<u8> = row.chunks(3).flat_map(|px| [px, px].concat()).collect();
+                [wide.clone(), wide].concat()
+            })
+            .collect();
+        let unit = pattern::CELL / 2.0;
+        let side = f64::from(pattern::CELL) * 8.0;
+        let page = self.page_height;
+        // The box's top-left corner, (0, h) in its own space.
+        let [_, _, c, d, e, f] = matrix.map(f64::from);
+        let (x, y) = (c * h + e, d * h + f);
+        let snap = |v: f64| (v / side + 1e-6).floor() * side;
+        let (left, top) = (snap(x), page - snap(page - y));
+        let pattern = self.doc.with_parts(|pdf, alloc| {
+            let image = write_rgb_image(pdf, alloc, 16, 16, &doubled);
+            write_image_tiling(
+                pdf,
+                alloc,
+                image,
+                (16.0, 16.0),
+                [unit, 0.0, 0.0, unit, left as f32, top as f32],
+            )
+        })?;
+        Some(self.name_pattern(pattern))
     }
 
     fn fill(
@@ -241,20 +351,16 @@ impl Painter<'_> {
                 self.content.restore_state();
             }
             Paint::Gradient { stops, shape } => {
-                let Some(pattern) = self.gradient(stops, shape, place, matrix) else {
-                    return;
-                };
-                self.content.save_state();
-                self.content
-                    .set_fill_color_space(ColorSpaceOperand::Pattern);
-                self.content.set_fill_pattern([], Name(pattern.as_bytes()));
-                for (_, commands) in &filled {
-                    emit(&mut self.content, commands);
+                if let Some(pattern) = self.gradient(stops, shape, place, matrix) {
+                    self.fill_with_pattern(eval, &pattern);
                 }
-                self.content.fill_even_odd();
-                self.content.restore_state();
             }
             Paint::Picture(picture) => self.draw_picture(eval, false, picture, place),
+            Paint::Pattern(cells) => {
+                if let Some(pattern) = self.preset_pattern(cells, place.h, matrix) {
+                    self.fill_with_pattern(eval, &pattern);
+                }
+            }
         }
     }
 
@@ -300,9 +406,7 @@ impl Painter<'_> {
         let pattern = self
             .doc
             .with_parts(|pdf, alloc| write_axial_pattern(pdf, alloc, &gradient))?;
-        let name = format!("Grd{}", self.patterns.len() + 1);
-        self.patterns.push((name.clone(), pattern));
-        Some(name)
+        Some(self.name_pattern(pattern))
     }
 
     fn stroke(&mut self, eval: &EvaluatedShape, stroke: &Stroke) {

@@ -23,6 +23,7 @@ pub mod geometry_xml;
 pub mod image_embed;
 pub mod model;
 pub mod path_shade;
+pub mod pattern;
 pub mod picture;
 pub mod props;
 pub mod shape_path;
@@ -32,5 +33,5 @@ pub mod xml;
 
 pub use image_embed::{ImageEmbedder, draw_image};
 pub use model::{CustomGeometry, CustomPathDef, ShapeGeometry};
-pub use picture::Picture;
+pub use picture::{Picture, Tile};
 pub use theme::Theme;

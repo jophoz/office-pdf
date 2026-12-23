@@ -1,5 +1,6 @@
-//! Slides to pages: one page per shown slide, of the slide's size, with the
-//! master's shapes, then the layout's, then the slide's own, each tree in
+//! Slides to pages: one page per shown slide, of the slide's size, with its
+//! background ([`pptx::background`]) as a rectangle over the whole page,
+//! then the master's shapes, the layout's and the slide's own, each tree in
 //! drawing order.
 //!
 //! What each shape draws comes from its own `spPr` over the theme's style
@@ -8,16 +9,17 @@
 //! slide's placeholder takes the position, geometry, fill and outline it
 //! leaves out from them (`Presentation::resolved_shape`). Each shape's text
 //! is drawn right after it ([`crate::text`]); the fonts of every slide are
-//! embedded once, before the first page. Backgrounds, tables and charts are
-//! later steps (P5–P7).
+//! embedded once, before the first page. Tables and charts are later steps
+//! (P6, P7).
 
 use std::collections::HashSet;
 
 use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix};
-use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
+use drawingml::{ImageEmbedder, ShapeGeometry, Theme, pattern};
 use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
+use pptx::background::Background;
 use pptx::shapes::{Shape, ShapeKind, ShapeProps};
 use pptx::{ColorMap, Presentation, Slide};
 
@@ -89,27 +91,22 @@ impl Colors<'_> {
                 })
             }
             Fill::Picture(p) => Some(Paint::Picture(p.clone())),
-            // ponytail: a pattern fill as its two colours mixed by the
-            // pattern's ink coverage, until the patterns are drawn.
+            // ponytail: the colours' transparency is left out; an unknown
+            // preset fills with the background colour.
             Fill::Pattern { preset, fg, bg } => {
-                let fg = fg
-                    .as_ref()
-                    .and_then(|c| self.resolve(c, placeholder))
-                    .map_or([0, 0, 0], |c| c.0);
-                let bg = bg
-                    .as_ref()
-                    .and_then(|c| self.resolve(c, placeholder))
-                    .map_or([255, 255, 255], |c| c.0);
-                let ink = preset
-                    .strip_prefix("pct")
-                    .and_then(|p| p.parse::<f32>().ok())
-                    .map_or(0.5, |p| (p / 100.0).clamp(0.0, 1.0));
-                let mut rgb = [0u8; 3];
-                for k in 0..3 {
-                    rgb[k] =
-                        (f32::from(fg[k]) * ink + f32::from(bg[k]) * (1.0 - ink)).round() as u8;
-                }
-                Some(Paint::Solid { rgb, alpha: 1.0 })
+                let color = |c: &Option<Color>, default| {
+                    c.as_ref()
+                        .and_then(|c| self.resolve(c, placeholder))
+                        .map_or(default, |c| c.0)
+                };
+                let (fg, bg) = (color(fg, [0, 0, 0]), color(bg, [255, 255, 255]));
+                Some(match pattern::preset_pixels(preset, fg, bg) {
+                    Some(cells) => Paint::Pattern(cells),
+                    None => Paint::Solid {
+                        rgb: bg,
+                        alpha: 1.0,
+                    },
+                })
             }
             Fill::Group => group.and_then(|g| self.paint(g, placeholder, None)),
         }
@@ -124,6 +121,18 @@ impl Colors<'_> {
             None => {
                 let r = reference?;
                 self.paint(self.styles.fill(r.index)?, placeholder, group)
+            }
+        }
+    }
+
+    /// What a background fills the slide with: its own fill, or the
+    /// theme's background fill its reference picks.
+    fn background(&self, background: &Background) -> Option<Paint> {
+        match background {
+            Background::Fill(fill) => self.paint(fill, None, None),
+            Background::Reference(r) => {
+                let placeholder = self.reference_color(r.color.as_ref());
+                self.paint(self.styles.fill(r.index)?, placeholder, None)
             }
         }
     }
@@ -143,6 +152,8 @@ impl Colors<'_> {
             Paint::Solid { rgb, alpha } => (rgb, alpha),
             // ponytail: a gradient outline drawn in its first colour.
             Paint::Gradient { stops, .. } => (stops.first()?.1, 1.0),
+            // ponytail: a pattern outline drawn in its first cell's colour.
+            Paint::Pattern(cells) => ([cells[0], cells[1], cells[2]], 1.0),
             Paint::Picture(_) => return None,
         };
         let open_end = |e: Option<drawingml::props::LineEnd>| e.filter(|e| e.kind != EndKind::None);
@@ -347,6 +358,18 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             patterns: Vec::new(),
             page_height: f64::from(height),
         };
+        if let Some(paint) = p.background(slide).and_then(|b| colors.background(b)) {
+            let page = Placement {
+                x: 0.0,
+                y: 0.0,
+                w: f64::from(width),
+                h: f64::from(height),
+                rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
+            };
+            painter.shape(&page, &ShapeGeometry::default(), Some(&paint), None);
+        }
         walk_slide(p, slide, &mut |shape, place, group_fill| {
             paint_shape(&mut painter, &colors, shape, place, group_fill);
             if place.is_drawable()

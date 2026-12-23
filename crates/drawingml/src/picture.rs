@@ -42,6 +42,49 @@ pub struct Picture {
     pub recolor: Option<([u8; 3], [u8; 3])>,
     /// `a:alphaModFix` below 1: the picture's opacity, baked into an SMask.
     pub alpha: Option<f32>,
+    /// The resolution the file states (PNG `pHYs`, JPEG JFIF density), else
+    /// 96 dpi: what a tile's size follows.
+    pub dpi: (f32, f32),
+    /// `a:tile`: the picture repeated over its frame instead of stretched.
+    pub tile: Option<Tile>,
+}
+
+/// `a:tile` as PowerPoint's PDF export draws it (docs/MEASUREMENTS.md,
+/// "Fundos"): tiles of the picture's size at its resolution times `sx`/`sy`,
+/// the first one put at `algn` in the frame and moved by `tx`/`ty`. The
+/// export ignores `flip`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    /// `tx`, `ty`: the offset of the first tile, in points.
+    pub offset: (f32, f32),
+    /// `sx`, `sy`: the tile's scale.
+    pub scale: (f32, f32),
+    /// `algn` as fractions of the frame's free space: (0, 0) top left,
+    /// (0.5, 0.5) centre, (1, 1) bottom right.
+    pub align: (f32, f32),
+}
+
+impl Tile {
+    pub fn parse(tile: roxmltree::Node) -> Self {
+        let scale = |name| frac_attr(tile, name).filter(|s| s.is_finite() && *s > 0.0);
+        let offset = |name| emu_attr_opt(tile, name).filter(|v| v.is_finite());
+        let (h, v) = match tile.attribute("algn").unwrap_or("tl") {
+            "t" => (0.5, 0.0),
+            "tr" => (1.0, 0.0),
+            "l" => (0.0, 0.5),
+            "ctr" => (0.5, 0.5),
+            "r" => (1.0, 0.5),
+            "bl" => (0.0, 1.0),
+            "b" => (0.5, 1.0),
+            "br" => (1.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        Self {
+            offset: (offset("tx").unwrap_or(0.0), offset("ty").unwrap_or(0.0)),
+            scale: (scale("sx").unwrap_or(1.0), scale("sy").unwrap_or(1.0)),
+            align: (h, v),
+        }
+    }
 }
 
 impl Picture {
@@ -55,7 +98,6 @@ impl Picture {
             return None;
         }
         Some(Self {
-            data: Arc::new(data),
             format,
             pixel_width,
             pixel_height,
@@ -64,6 +106,9 @@ impl Picture {
             lum: None,
             recolor: None,
             alpha: None,
+            dpi: image_dpi(&data).unwrap_or((96.0, 96.0)),
+            tile: None,
+            data: Arc::new(data),
         })
     }
 
@@ -78,7 +123,19 @@ impl Picture {
             .and_then(|b| dml(b, "alphaModFix"))
             .and_then(|a| frac_attr(a, "amt"))
             .filter(|&amt| amt < 1.0);
+        self.tile = container
+            .descendants()
+            .find(|n| n.has_tag_name((DML_NS, "tile")))
+            .map(Tile::parse);
         self
+    }
+
+    /// The size of one tile of `tile`, in points.
+    pub fn tile_size(&self, tile: &Tile) -> (f32, f32) {
+        (
+            self.pixel_width as f32 * 72.0 / self.dpi.0 * tile.scale.0,
+            self.pixel_height as f32 * 72.0 / self.dpi.1 * tile.scale.1,
+        )
     }
 
     /// Whether `lum` or `recolor` change the decoded colours.
@@ -139,6 +196,55 @@ pub fn tile_picture(
     }
     let (cw, ch) = canvas.dimensions();
     Some((encode_png(image::DynamicImage::ImageRgba8(canvas))?, cw, ch))
+}
+
+/// The resolution a PNG (`pHYs` in metres) or JPEG (JFIF density in inches
+/// or centimetres) states, as dots per inch; None when it states none.
+pub fn image_dpi(data: &[u8]) -> Option<(f32, f32)> {
+    let be32 = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+    let usable =
+        |x: f32, y: f32| (x >= 1.0 && y >= 1.0 && x.is_finite() && y.is_finite()).then_some((x, y));
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let mut i = 8;
+        while i + 8 <= data.len() {
+            let len = be32(&data[i..]) as usize;
+            let kind = &data[i + 4..i + 8];
+            let body = data.get(i + 8..i + 8 + len)?;
+            match kind {
+                b"pHYs" if len >= 9 && body[8] == 1 => {
+                    let per_inch = |v: u32| v as f32 * 0.0254;
+                    return usable(per_inch(be32(body)), per_inch(be32(&body[4..])));
+                }
+                b"IDAT" | b"IEND" => return None,
+                _ => {}
+            }
+            i = i.checked_add(12 + len)?;
+        }
+        return None;
+    }
+    if data.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 4 <= data.len() && data[i] == 0xFF {
+            let marker = data[i + 1];
+            let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
+            let body = data.get(i + 4..i + 2 + len)?;
+            if marker == 0xE0 && body.len() >= 12 && body.starts_with(b"JFIF\0") {
+                let x = f32::from(u16::from_be_bytes([body[8], body[9]]));
+                let y = f32::from(u16::from_be_bytes([body[10], body[11]]));
+                return match body[7] {
+                    1 => usable(x, y),
+                    2 => usable(x * 2.54, y * 2.54),
+                    _ => None,
+                };
+            }
+            // The density comes before the scan.
+            if marker == 0xDA {
+                return None;
+            }
+            i += 2 + len;
+        }
+    }
+    None
 }
 
 /// Pixel size, format and JPEG component count read from the header.
@@ -336,5 +442,44 @@ pub(crate) mod tests {
         assert_eq!((w, h), (48, 24));
         assert_eq!(image_dimensions(&png).map(|d| (d.0, d.1)), Some((48, 24)));
         assert!(tile_picture(&png_bytes(5, 5), doc.root_element(), 10_000.0, 10.0).is_none());
+    }
+
+    /// A PNG with a `pHYs` chunk of `ppm` pixels per metre, before `IDAT`.
+    fn png_at(ppm: u32) -> Vec<u8> {
+        let png = png_bytes(64, 48);
+        let mut body = Vec::new();
+        body.extend(ppm.to_be_bytes());
+        body.extend(ppm.to_be_bytes());
+        body.push(1);
+        let mut chunk = 9u32.to_be_bytes().to_vec();
+        chunk.extend(b"pHYs");
+        chunk.extend(&body);
+        chunk.extend([0; 4]); // the CRC is not checked here
+        // After the signature and IHDR (8 + 25 bytes).
+        [&png[..33], &chunk, &png[33..]].concat()
+    }
+
+    #[test]
+    fn tiles_follow_the_stated_resolution() {
+        let plain = Picture::from_bytes(png_bytes(64, 48)).unwrap();
+        assert_eq!(plain.dpi, (96.0, 96.0));
+        let fine = Picture::from_bytes(png_at(7559)).unwrap();
+        assert!((fine.dpi.0 - 192.0).abs() < 0.01);
+        let xml = blip_fill(
+            r#"<a:blip r:embed="rId2"/><a:tile tx="127000" sx="150000" sy="150000" flip="x" algn="ctr"/>"#,
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let pic = fine.with_blip_props(doc.root_element());
+        let tile = pic.tile.unwrap();
+        assert_eq!(tile.offset, (10.0, 0.0));
+        assert_eq!(tile.align, (0.5, 0.5));
+        let (w, h) = pic.tile_size(&tile);
+        // probe-backgrounds slide 11: 64 x 48 px at 192 dpi, 150 %.
+        assert!((w - 36.0).abs() < 0.01 && (h - 27.0).abs() < 0.01);
+        let jfif = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 1, 0, 150, 0, 150, 0, 0,
+        ];
+        assert_eq!(image_dpi(&jfif), Some((150.0, 150.0)));
+        assert_eq!(image_dpi(&jfif[..10]), None);
     }
 }
