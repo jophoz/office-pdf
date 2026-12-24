@@ -291,9 +291,9 @@ de gradiente.
   de cabeçalho (`&G`), EMF/WMF/SVG; com área de impressão, uma imagem que
   passa dela usa as larguras sem arredondar à escala; imagens não se
   repetem nos títulos de impressão (não medido).
-- `xlsx_pdf::page` e `headfoot`, a medir: a folga do texto e a linha de
-  base em escala (12 px a 70 % e a 64 %, contra 16 × escala; o texto sai
-  até 0,6 pt deslocado); a primeira página diferente só foi vista na
+- `xlsx_pdf::page` e `headfoot`, a medir: a linha de base em escala no
+  alto e no meio da célula e com fontes maiores que a Normal (embaixo, com
+  a Normal, está medida: MEASUREMENTS, "Desenho das células"); a primeira página diferente só foi vista na
   página 1 do trabalho (falta separar "página 1 do trabalho" de "`&P` = 1");
   `&P` numa planilha depois de outra com `firstPageNumber`; a seção central
   com margens assimétricas; o tamanho padrão do cabeçalho com uma fonte

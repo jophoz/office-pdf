@@ -562,7 +562,14 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
     atributo, cerca de 110·dy − 1 px com a Normal Calibri e 103·dy − 1,5
     com a Times, mas nenhuma medida da Normal explica a razão entre as
     duas inclinações. Usamos o piso da Normal e, acima dele, descendente +
-    entrelinha externa + 7 da fonte da célula (erro de até 1,4 pt);
+    entrelinha externa + 7 da fonte da célula (erro de até 1,4 pt).
+    **Em escala**, essa distância de 100 % (d) vale a partir de 4 px abaixo
+    da divisa, escalada, menos os 4 px: `(d + 4)·escala − 4`. Calibri 11
+    como Normal: 32, 21, 19 a 20 e 14 px a 100, 70, 64 e 50 %
+    (`probe-pagination`, `probe-print-gridlines`, `probe-header-footer`,
+    `probe-center`); o descendente da fonte na escala + 7 daria 24, 23 e
+    19. O `probe-number-formats` (45 %) passou de 0,72 pt de erro para
+    0,01;
   - **linhas quebradas**: o passo é a linha padrão impressa da fonte
     (15,24 pt em Aptos Narrow 11).
 

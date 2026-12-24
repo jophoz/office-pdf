@@ -388,12 +388,28 @@ fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
 /// fonts no larger than the Normal sit there (Calibri 11 and Times New
 /// Roman 14 as Normal: 25 + 7 and 28 + 7 printer pixels, whatever the
 /// cell's font); in grid units at `scale`.
+///
+/// Printed at a scale, that distance as at 100 % taken from 4 pixels under
+/// the row's bottom edge, scaled, less those 4 pixels: Calibri 11 sits 32,
+/// 21, 19 to 20 and 14 pixels up at 100, 70, 64 and 50 %
+/// (`probe-pagination`, `probe-print-gridlines`, `probe-header-footer`,
+/// `probe-center`), where the font's own descent there would give 24, 23
+/// and 19.
 fn bottom_floor(normal: &FontMetrics, scale: f32) -> f32 {
-    let (_, descent) = normal
-        .with_size(normal.size * scale)
-        .ascent_descent(PRINT_DPI);
-    (descent as f32 + LINE_PADDING - 1.0) * PX / scale
+    let (_, descent) = normal.ascent_descent(PRINT_DPI);
+    scaled_bottom(descent as f32 + LINE_PADDING - 1.0, scale)
 }
+
+/// A bottom-aligned baseline's height over the row's bottom edge, `full`
+/// printer pixels at 100 %, printed at `scale` ([`bottom_floor`]); in grid
+/// units.
+fn scaled_bottom(full: f32, scale: f32) -> f32 {
+    ((full + BOTTOM_ANCHOR_PX) * scale - BOTTOM_ANCHOR_PX).round() * PX / scale
+}
+
+/// Printer pixels under a row's bottom edge from which Excel scales the
+/// bottom-aligned baseline ([`bottom_floor`]).
+const BOTTOM_ANCHOR_PX: f32 = 4.0;
 
 /// What a cell shows.
 enum Shown {
@@ -1299,8 +1315,10 @@ impl PageDrawer<'_> {
                         Shown::Value { style, .. } => vec![style],
                     };
                     for s in styles {
-                        let (lb, _) = line_box(&self.fonts.get(&s.key).1, s.size, self.scale);
-                        row_descent = row_descent.max(lb.descent - PX / self.scale);
+                        // The font's own descent at 100 %, scaled the same way.
+                        let (lb, _) = line_box(&self.fonts.get(&s.key).1, s.size, 1.0);
+                        let full = lb.descent / PX - 1.0;
+                        row_descent = row_descent.max(scaled_bottom(full, self.scale));
                     }
                 }
                 items.push((*at, shown, align));
