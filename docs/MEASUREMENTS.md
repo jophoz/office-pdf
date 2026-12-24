@@ -156,6 +156,34 @@ Modelo que reproduz todos os pontos dentro de 0,15 pt:
   24 + 12 + 6), mas **o `spcBef` do primeiro parágrafo não entra no topo da
   caixa**: a primeira baseline fica a 19,46 pt, como sem espaçamento.
 
+## Negrito e itálico sintéticos
+
+Casos `pptx/probe-synthetic-styles` e `xlsx/probe-synthetic-styles`:
+Lucida Console, Century e Microsoft Sans Serif (só a face regular) e
+Tahoma (regular e negrito, sem itálico) nos quatro estilos; a Century em
+negrito também a 11/12, 36, 40 e 72 pt e em vermelho. Operadores pelo
+`mutool show` do PDF descomprimido (`mutool clean -d`), larguras pelo
+`mutool draw -F stext`.
+
+- **Negrito sem a face**: o glifo regular sai preenchido e contornado
+  (`2 Tr`), com linha de **corpo / 35** (0,34286 a 12 pt, 0,68571 a 24,
+  1,0286 a 36, 2,0571 a 72; no Excel 0,31543 a 11,04, 0,57257 a 20,04,
+  1,1417 a 39,96) na cor do texto (`1 0 0 RG` com o vermelho), no
+  PowerPoint e no Excel.
+- **Itálico sem a face**: a matriz de texto inclina **1/3** (`1 0 0.3333 1
+  x y Tm`) em volta da baseline: a origem fica onde a do texto regular.
+  Com negrito e itálico faltando, as duas coisas; a Tahoma em negrito
+  itálico usa a face negrito inclinada.
+- **Avanços**: o PowerPoint não os muda (a Lucida Console em negrito tem
+  os mesmos `TJ` e 290,11 pt de largura, como a regular). O Excel soma
+  **1 px de impressora (0,12 pt)** a cada glifo em negrito sintético: a
+  Lucida Console a 20 pt passa de `Tc` 0,036 a 0,156, e a Century ganha
+  cerca de −6/1000 por glifo nos `TJ` a 20 pt e −3 a 40 pt. O itálico
+  não muda os avanços em nenhum dos dois.
+- Com isso, `probe-synthetic-styles` sobe de 0,53 para 0,90 no PPTX e de
+  0,18 para 0,29 no XLSX (o resto no XLSX é o deslocamento de texto das
+  outras fixtures de células: "a folga do texto cresce com a fonte").
+
 ## Kerning
 
 Casos `xlsx/probe-kerning` e `pptx/probe-kerning`: "AVATAR Tomorrow, WAVE"

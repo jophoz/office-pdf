@@ -229,10 +229,11 @@ de gradiente.
   negrito para o texto regular. A proporção da linha segue as métricas
   typo quando a fonte liga `USE_TYPO_METRICS`. Corpus real: A 0,77 → 0,91,
   B 0,92 → 0,97, C 0,92 → 0,98 (docs/MEASUREMENTS.md "Fontes embutidas").
-- [ ] Negrito e itálico sintéticos: o `FontEntry` marca `synthetic_bold` e
-  `synthetic_italic`, mas o `pptx-pdf` e o `xlsx-pdf` não os desenham (o
-  PowerPoint engrossa e inclina a face regular quando falta a pedida e
-  nenhuma da família está embutida). Falta medir no PDF do PowerPoint.
+- [x] **Negrito e itálico sintéticos**: a face que falta sai da regular
+  preenchida e contornada (corpo / 35, na cor do texto) e inclinada 1/3,
+  no PowerPoint e no Excel; o Excel soma 0,12 pt a cada glifo em negrito
+  sintético (docs/MEASUREMENTS.md "Negrito e itálico sintéticos"). Falta
+  o marcador de lista (desenhado à parte) numa fonte sem a face.
 - [ ] Piores páginas do corpus real (0,78–0,84, A e B): quebras de linha
   em caixas estreitas e o desenho das linhas da rede de A.
 

@@ -28,6 +28,18 @@ use xlsx::sheet::{SheetData, SheetFormat};
 /// The resolution Excel lays print out at.
 pub const PRINT_DPI: f32 = 600.0;
 
+/// The space a synthetic bold glyph (a font without the bold face asked of
+/// it) takes beyond its advance: one printer pixel, 0.12 pt at every size
+/// (Lucida Console at 20 pt: `Tc` 0.156 against 0.036; Century at 11, 20 and
+/// 40 pt; docs/MEASUREMENTS.md, "Negrito e itálico sintéticos").
+pub fn synthetic_bold_spacing(font: &office_fonts::FontEntry) -> f32 {
+    if font.synthetic_bold {
+        72.0 / PRINT_DPI
+    } else {
+        0.0
+    }
+}
+
 /// The screen dpi of the machine that exported the references (125 %
 /// display scaling); 96 on a machine without scaling.
 pub const DEFAULT_SCREEN_DPI: f32 = 120.0;
@@ -295,6 +307,18 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_bold_takes_a_printer_pixel_more() {
+        let mut f = office_fonts::FontEntry::stub();
+        assert_eq!(synthetic_bold_spacing(&f), 0.0);
+        f.synthetic_bold = true;
+        assert!((synthetic_bold_spacing(&f) - 0.12).abs() < 1e-6);
+        // Italic alone keeps the advances.
+        f.synthetic_bold = false;
+        f.synthetic_italic = true;
+        assert_eq!(synthetic_bold_spacing(&f), 0.0);
+    }
 
     #[test]
     fn digit_widths_at_screen_and_printer_dpi() {

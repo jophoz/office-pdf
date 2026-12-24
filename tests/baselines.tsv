@@ -9,6 +9,7 @@ pptx/probe-patterns	2	0.9838	0.9944
 pptx/probe-shapes	5	0.9991	0.9994
 pptx/probe-smartart	4	0.9945	0.9973
 pptx/probe-structure	2	0.9993	0.9999
+pptx/probe-synthetic-styles	3	0.9038	0.9384
 pptx/probe-tables	5	0.9916	0.9931
 pptx/probe-text-box	5	0.8691	0.9436
 pptx/probe-text-inheritance	4	0.9502	0.9767
@@ -24,5 +25,6 @@ xlsx/probe-pagination	19	0.8351	0.9627
 xlsx/probe-picture-pages	6	0.9809	0.9916
 xlsx/probe-print-gridlines	6	0.7655	0.8833
 xlsx/probe-print-scale	1	0.6636	0.9528
+xlsx/probe-synthetic-styles	1	0.2925	0.4124
 xlsx/probe-theme-colors	1	0.6585	0.8220
 xlsx/probe-wrap	1	0.1837	0.5149

@@ -17,4 +17,5 @@ text-layout.workspace = true
 
 [dev-dependencies]
 lopdf = "0.47"
+office-fonts = { workspace = true, features = ["test-util"] }
 zip.workspace = true

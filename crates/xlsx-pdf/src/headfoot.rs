@@ -292,7 +292,7 @@ fn draw_section(
                     descent: 0.0,
                 },
                 kern: false,
-                letter_spacing: 0.0,
+                letter_spacing: crate::grid::synthetic_bold_spacing(&fonts.get(&s.key).0),
                 rise: 0.0,
             })
             .collect();

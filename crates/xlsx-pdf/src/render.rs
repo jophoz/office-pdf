@@ -1126,7 +1126,7 @@ impl PageDrawer<'_> {
                     color: s.color,
                     line_box: lb,
                     kern: false,
-                    letter_spacing: 0.0,
+                    letter_spacing: crate::grid::synthetic_bold_spacing(font),
                     rise: 0.0,
                 }
             })
@@ -1194,8 +1194,10 @@ impl PageDrawer<'_> {
         room: f32,
     ) -> String {
         let (font, _) = self.fonts.get(&style.key);
-        let width = |s: &str| font.word_width(s, style.size, false);
-        let char_w = |c: char| font.char_width_1000(c) * style.size / 1000.0;
+        let spacing = crate::grid::synthetic_bold_spacing(font);
+        let width =
+            |s: &str| font.word_width(s, style.size, false) + spacing * s.chars().count() as f32;
+        let char_w = |c: char| font.char_width_1000(c) * style.size / 1000.0 + spacing;
         let fixed: f32 = parts
             .iter()
             .map(|p| match p {

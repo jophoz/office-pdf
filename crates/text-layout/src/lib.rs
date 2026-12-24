@@ -15,6 +15,7 @@ use std::ops::Range;
 
 use office_fonts::FontEntry;
 use pdf_out::canvas::{Content, TjItem};
+use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Name, Str};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 
@@ -594,8 +595,19 @@ fn place_line(
     }
 }
 
+/// The outline stroked around a synthetic bold glyph, per point of size:
+/// PowerPoint and Excel both stroke size / 35 in the text colour
+/// (docs/MEASUREMENTS.md, "Negrito e itálico sintéticos").
+const SYNTHETIC_BOLD_STROKE: f32 = 1.0 / 35.0;
+
+/// The shear of a synthetic italic glyph about its baseline (x per y), in
+/// PowerPoint and Excel.
+const SYNTHETIC_ITALIC_SHEAR: f32 = 1.0 / 3.0;
+
 /// Draw `paragraph` with its top-left corner at (`x`, `top`) in PDF space
 /// (y up). The fonts must be in the page's resources under their `pdf_name`.
+/// A font that stands in for a missing bold face is drawn filled and
+/// stroked, one for a missing italic sheared.
 pub fn draw_paragraph(
     content: &mut Content,
     paragraph: &Paragraph,
@@ -605,6 +617,18 @@ pub fn draw_paragraph(
 ) {
     let mut color: Option<[u8; 3]> = None;
     let mut spacing = 0.0;
+    // The stroke of synthetic bold (colour and size), while drawing it. The
+    // text rendering mode and line width are graphics state: kept inside a
+    // saved state.
+    let mut outline: Option<([u8; 3], f32)> = None;
+    let bold = paragraph
+        .lines
+        .iter()
+        .flat_map(|l| &l.fragments)
+        .any(|f| !f.range.is_empty() && spans[f.span].font.synthetic_bold);
+    if bold {
+        content.save_state();
+    }
     for line in &paragraph.lines {
         let drawn: Vec<&Fragment> = line
             .fragments
@@ -632,7 +656,33 @@ pub fn draw_paragraph(
                 content.set_char_spacing(span.letter_spacing);
                 spacing = span.letter_spacing;
             }
-            content.set_text_matrix([1.0, 0.0, 0.0, 1.0, x + f.x, top - line.baseline + span.rise]);
+            if span.font.synthetic_bold {
+                let wanted = (span.color, span.size);
+                if outline != Some(wanted) {
+                    let [r, g, b] = span.color.map(|c| f32::from(c) / 255.0);
+                    content.set_stroke_rgb(r, g, b);
+                    content.set_line_width(span.size * SYNTHETIC_BOLD_STROKE);
+                    if outline.is_none() {
+                        content.set_text_rendering_mode(TextRenderingMode::FillStroke);
+                    }
+                    outline = Some(wanted);
+                }
+            } else if outline.take().is_some() {
+                content.set_text_rendering_mode(TextRenderingMode::Fill);
+            }
+            let shear = if span.font.synthetic_italic {
+                SYNTHETIC_ITALIC_SHEAR
+            } else {
+                0.0
+            };
+            content.set_text_matrix([
+                1.0,
+                0.0,
+                shear,
+                1.0,
+                x + f.x,
+                top - line.baseline + span.rise,
+            ]);
             show_kerned(content, span, &span.text[f.range.clone()]);
         }
         content.end_text();
@@ -640,6 +690,9 @@ pub fn draw_paragraph(
     // The character spacing is graphics state: leave it as found.
     if spacing != 0.0 {
         content.set_char_spacing(0.0);
+    }
+    if bold {
+        content.restore_state();
     }
 }
 
@@ -993,6 +1046,43 @@ B
         assert!(s.contains("1 0 0 1 100 692 Tm"), "{s}");
         assert!(s.contains("1 0 0 1 100 682 Tm"), "{s}");
         assert_eq!(s.matches("/F1 10 Tf").count(), 2, "{s}");
+    }
+
+    #[test]
+    fn missing_faces_are_stroked_and_sheared() {
+        let plain = font();
+        let mut bold = font();
+        bold.synthetic_bold = true;
+        let mut italic = font();
+        italic.synthetic_italic = true;
+        let mut spans = [span("aa ", &bold), span("bb ", &italic), span("cc", &plain)];
+        spans[0].size = 35.0;
+        spans[0].color = [255, 0, 0];
+        let p = layout(&spans, 1000.0, true, &ParagraphStyle::default());
+        let mut c = Content::new();
+        draw_paragraph(&mut c, &p, &spans, 0.0, 700.0);
+        let s = String::from_utf8_lossy(&c.finish()).into_owned();
+        // Bold: filled and stroked size / 35 in the text colour, the mode
+        // back to fill after it, all inside a saved state.
+        assert!(s.starts_with("q\n"), "{s}");
+        assert!(s.contains("1 0 0 RG\n1 w\n2 Tr"), "{s}");
+        assert_eq!(s.matches(" Tr").count(), 2, "{s}");
+        assert!(s.contains("0 Tr"), "{s}");
+        assert!(s.trim_end().ends_with('Q'), "{s}");
+        // Italic: sheared a third about the baseline; the plain run is not.
+        assert!(s.contains("1 0 0.33333334 1 "), "{s}");
+        assert_eq!(s.matches("1 0 0 1 ").count(), 2, "{s}");
+    }
+
+    #[test]
+    fn plain_text_keeps_the_graphics_state() {
+        let f = font();
+        let spans = [span("aa", &f)];
+        let p = layout(&spans, 100.0, true, &ParagraphStyle::default());
+        let mut c = Content::new();
+        draw_paragraph(&mut c, &p, &spans, 0.0, 700.0);
+        let s = String::from_utf8_lossy(&c.finish()).into_owned();
+        assert!(!s.contains(" Tr") && !s.contains('q'), "{s}");
     }
 
     /// A stub with glyph ids, a kerned pair "AV" (-80) and a width the
