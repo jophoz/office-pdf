@@ -253,10 +253,9 @@ de gradiente.
 - [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
   finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
   (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam
-  até 1 pt por linha fora da grade; no XLSX a quebra por caractere de
-  uma palavra longa às vezes leva um caractere a menos que o Excel
-  (`xlsx/probe-line-breaks`: a largura útil dele fica entre 78,25 e
-  79,4 pt numa coluna de 14, a nossa abaixo disso).
+  até 1 pt por linha fora da grade no PPTX. No XLSX os avanços já são
+  os do Excel (pixels de 600 dpi, do `hdmx` onde a fonte tem;
+  docs/MEASUREMENTS.md "Avanços no Excel").
 
 ## Pendências pequenas
 

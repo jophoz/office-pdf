@@ -2,6 +2,7 @@
 //! and where a face comes from.
 //! Written here (not from docxide-pdf).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ttf_parser::Face;
@@ -55,6 +56,55 @@ pub fn line_split(face: &Face) -> Option<f32> {
     split(f32::from(face.ascender()), -f32::from(face.descender()))
 }
 
+/// Hinted advances of `chars` at the sizes a face's `hdmx` holds: for each,
+/// the ppem and the advance in pixels of every character the face maps.
+pub type HintedAdvances = Vec<(u8, HashMap<char, u8>)>;
+
+/// [`hdmx`] for `chars` of a face in a file.
+pub fn file_hdmx(path: &Path, face_index: u32, chars: &HashSet<char>) -> HintedAdvances {
+    probe_face(path, face_index, |f| hdmx(f, chars)).unwrap_or_default()
+}
+
+/// [`file_hdmx`] for a font program in memory.
+pub fn data_hdmx(data: &[u8], face_index: u32, chars: &HashSet<char>) -> HintedAdvances {
+    Face::parse(data, face_index).map_or_else(|_| Vec::new(), |f| hdmx(&f, chars))
+}
+
+/// The `hdmx` table for `chars`: the advances the font's hinting gives at
+/// some sizes, which GDI (and Excel's printing through it) uses instead of
+/// the scaled outline advance (docs/MEASUREMENTS.md "Avanços no Excel").
+/// Empty without the table; a record cut short is left out.
+pub fn hdmx(face: &Face, chars: &HashSet<char>) -> HintedAdvances {
+    let Some(data) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"hdmx")) else {
+        return Vec::new();
+    };
+    let read = |at: usize, len: usize| data.get(at..at + len);
+    let (Some(count), Some(size)) = (read(2, 2), read(4, 4)) else {
+        return Vec::new();
+    };
+    let count = usize::from(u16::from_be_bytes([count[0], count[1]]));
+    let size = u32::from_be_bytes([size[0], size[1], size[2], size[3]]) as usize;
+    let glyphs = usize::from(face.number_of_glyphs());
+    if size < 2 + glyphs {
+        return Vec::new();
+    }
+    let gids: Vec<(char, usize)> = chars
+        .iter()
+        .filter_map(|&c| Some((c, usize::from(face.glyph_index(c)?.0))))
+        .collect();
+    (0..count)
+        .filter_map(|i| {
+            let record = read(8 + i * size, 2 + glyphs)?;
+            let widths = &record[2..];
+            let by_char = gids
+                .iter()
+                .filter_map(|&(c, g)| Some((c, *widths.get(g)?)))
+                .collect();
+            Some((record[0], by_char))
+        })
+        .collect()
+}
+
 /// Bit 7 of `OS/2` `fsSelection`, whatever the table's version
 /// (`ttf_parser` reads it from version 4 only).
 fn use_typo_metrics(face: &Face) -> bool {
@@ -106,5 +156,19 @@ mod tests {
             assert!((s - 1946.0 / 2401.0).abs() < 1e-4, "{s}");
         }
         assert_eq!(data_line_split(b"not a font", 0), None);
+    }
+
+    #[test]
+    fn hdmx_holds_the_hinted_advances() {
+        // Arial at 92 ppem (Excel's 11 pt at 600 dpi): 'T' 57 px, where the
+        // scaled outline gives 56.2.
+        let chars = HashSet::from(['T', 'a']);
+        let path = Path::new("C:/Windows/Fonts/arial.ttf");
+        if path.exists() {
+            let records = file_hdmx(path, 0, &chars);
+            let at_92 = records.iter().find(|(ppem, _)| *ppem == 92);
+            assert_eq!(at_92.and_then(|(_, w)| w.get(&'T')), Some(&57));
+        }
+        assert!(data_hdmx(b"not a font", 0, &chars).is_empty());
     }
 }

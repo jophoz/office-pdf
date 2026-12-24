@@ -2,7 +2,8 @@
 //! `office-fonts` measurements: greedy line breaking at UAX #14 opportunities
 //! (or PowerPoint's or Excel's, [`BreakRules`]), alignment (with justification),
 //! indents, paragraph spacing and line spacing, with advances exact or on
-//! PowerPoint's grid ([`Span::advance_grid`]).
+//! PowerPoint's grid ([`Span::advance_grid`]) or Excel's 600-dpi pixels
+//! ([`Span::device_widths`]).
 //!
 //! This is not Word's layout engine (docxide-pdf `pdf/layout.rs`): there are
 //! no tab stops, floats, grids or CJK compression. Where Excel and PowerPoint
@@ -12,7 +13,7 @@
 //! Coordinates: [`layout`] measures down from the paragraph's top edge;
 //! [`draw_paragraph`] converts to PDF space (y up).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use office_fonts::FontEntry;
@@ -122,6 +123,13 @@ pub struct Span<'a> {
     /// height of the `line_box`es but splits it as the tallest ascent and
     /// descent of both kinds of box do ([`POWERPOINT_FACE_SHIFT_GRID`]).
     pub face_box: Option<LineBox>,
+    /// Excel's advances, as GDI gives them: the font's hinted advances at
+    /// this size in [`Span::advance_grid`] units by character (the `hdmx`
+    /// record for the size's ppem, empty when the font has none), and every
+    /// other advance the outline's rounded to the grid
+    /// (docs/MEASUREMENTS.md "Avanços no Excel"). None: PowerPoint's, the
+    /// PDF width rounded.
+    pub device_widths: Option<&'a HashMap<char, u8>>,
 }
 
 /// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
@@ -143,6 +151,7 @@ impl<'a> Span<'a> {
             rise: 0.0,
             advance_grid: None,
             face_box: None,
+            device_widths: None,
         }
     }
 }
@@ -414,8 +423,9 @@ fn space_width(span: &Span, text: &str) -> f32 {
         .map(|ch| match ch {
             '\t' => snap(span, span.font.space_width(span.size) + span.letter_spacing),
             ch if is_line_break(ch) => 0.0,
-            ch => snap(
+            ch => on_grid(
                 span,
+                ch,
                 span.font.char_width_1000(ch) * span.size / 1000.0 + span.letter_spacing,
             ),
         })
@@ -427,6 +437,35 @@ fn snap(span: &Span, width: f32) -> f32 {
     match span.advance_grid {
         Some(g) if g > 0.0 => (width * g).round() / g,
         _ => width,
+    }
+}
+
+/// The advance `width` of `ch` on the span's grid: its hinted width when
+/// the span has them ([`Span::device_widths`]) plus the letter spacing,
+/// else `width` rounded.
+fn on_grid(span: &Span, ch: char, width: f32) -> f32 {
+    if let (Some(widths), Some(g)) = (span.device_widths, span.advance_grid)
+        && g > 0.0
+        && let Some(&w) = widths.get(&ch)
+    {
+        return f32::from(w) / g + span.letter_spacing;
+    }
+    snap(span, width)
+}
+
+/// The advance of the one character `ch` on the span's grid. With
+/// [`Span::device_widths`] (Excel), the outline's own advance rounded, not
+/// the PDF width (rounded to thousandths of an em first; the TJ
+/// adjustments make up the gap); without (PowerPoint), the PDF width.
+fn grid_advance(span: &Span, ch: &str) -> f32 {
+    let mut chars = ch.chars();
+    match (chars.next(), chars.next(), span.device_widths) {
+        (Some(c), None, Some(_)) => on_grid(
+            span,
+            c,
+            span.font.char_width_1000(c) * span.size / 1000.0 + span.letter_spacing,
+        ),
+        _ => snap(span, pen_advance(span, ch)),
     }
 }
 
@@ -443,9 +482,7 @@ fn pen_advance(span: &Span, ch: &str) -> f32 {
 fn measure(span: &Span, text: &str) -> f32 {
     if span.advance_grid.is_some() {
         return kern_moves(span, text)
-            .map(|(ch, adjust)| {
-                snap(span, pen_advance(span, ch)) + snap(span, -adjust * span.size / 1000.0)
-            })
+            .map(|(ch, adjust)| grid_advance(span, ch) + snap(span, -adjust * span.size / 1000.0))
             .sum();
     }
     let advances: f32 = text.chars().map(|ch| span.font.pen_width_1000(ch)).sum();
@@ -475,17 +512,18 @@ fn show_kerned(content: &mut Content, span: &Span, text: &str) {
     let mut start = 0;
     let mut at = 0;
     // On a grid, each move also takes the previous glyph's rounding.
-    let mut prev_pen: Option<f32> = None;
+    let mut prev: Option<&str> = None;
     for (ch, kern_adjust) in kern_moves(span, text) {
-        let adjust = match (span.advance_grid, prev_pen) {
-            (Some(_), Some(pen)) if span.size > 0.0 => {
-                let wanted = snap(span, pen) + snap(span, -kern_adjust * span.size / 1000.0);
+        let adjust = match (span.advance_grid, prev) {
+            (Some(_), Some(p)) if span.size > 0.0 => {
+                let pen = pen_advance(span, p);
+                let wanted = grid_advance(span, p) + snap(span, -kern_adjust * span.size / 1000.0);
                 let tj = (pen - wanted) * 1000.0 / span.size;
                 if tj.abs() < 1e-3 { 0.0 } else { tj }
             }
             _ => kern_adjust,
         };
-        prev_pen = Some(pen_advance(span, ch));
+        prev = Some(ch);
         if adjust != 0.0 {
             items.push(TjItem::Text(span.font.encode(&text[start..at])));
             items.push(TjItem::Adjust(adjust));
@@ -1093,6 +1131,24 @@ mod tests {
         draw_paragraph(&mut content, &p, &snapped, 0.0, 100.0);
         let ops = String::from_utf8_lossy(&content.finish()).into_owned();
         assert!(ops.contains("5.49"), "{ops}");
+    }
+
+    #[test]
+    fn excel_takes_hinted_advances_where_the_font_has_them() {
+        let f = font();
+        // 'a' hinted to 40 eighths (5 pt); the others 4.55 pt rounded to 4.5.
+        let hinted = HashMap::from([('a', 40)]);
+        let spans = [Span {
+            advance_grid: Some(8.0),
+            device_widths: Some(&hinted),
+            ..Span::new("abcd", &f, 9.1)
+        }];
+        let p = layout(&spans, 100.0, true, &ParagraphStyle::default());
+        assert!(
+            (p.lines[0].width - 18.5).abs() < 1e-4,
+            "{}",
+            p.lines[0].width
+        );
     }
 
     #[test]

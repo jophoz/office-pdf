@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use drawingml::{ImageEmbedder, Theme};
+use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
@@ -173,9 +174,42 @@ pub(crate) struct Fonts {
     /// it draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans
     /// Serif Collection, Segoe UI Symbol …, as Excel picks them).
     rescue: Vec<(FontEntry, HashSet<char>)>,
+    /// Each face's `hdmx` records by PDF name: its hinted advances at some
+    /// sizes ([`Fonts::device_widths`]).
+    hdmx: HashMap<String, HintedAdvances>,
+    /// No hinted advances: a size the font's `hdmx` lacks.
+    unhinted: HashMap<char, u8>,
+}
+
+/// The `hdmx` records of a registered face for `chars`.
+fn face_hdmx(entry: &FontEntry, chars: &HashSet<char>) -> HintedAdvances {
+    match (&entry.font_path, &entry.embedded_data) {
+        (Some(path), _) => office_fonts::metrics::file_hdmx(path, entry.face_index, chars),
+        (None, Some(data)) => office_fonts::metrics::data_hdmx(data, entry.face_index, chars),
+        (None, None) => Vec::new(),
+    }
+}
+
+/// Units per point of Excel's text layout: the printer's 600-dpi pixels,
+/// in grid units at `scale`. Each advance rounds to them, or comes from the
+/// font's `hdmx` (docs/MEASUREMENTS.md "Avanços no Excel").
+pub(crate) fn advance_grid(scale: f32) -> f32 {
+    scale * PRINT_DPI / 72.0
 }
 
 impl Fonts {
+    /// `font`'s hinted advances at `size` points as printed: the `hdmx`
+    /// record for its 600-dpi ppem, empty when the font has none
+    /// ([`Span::device_widths`]).
+    pub(crate) fn device_widths(&self, font: &FontEntry, size: f32) -> Option<&HashMap<char, u8>> {
+        let ppem = (size * PRINT_DPI / 72.0).round();
+        let record = self
+            .hdmx
+            .get(&font.pdf_name)
+            .and_then(|records| records.iter().find(|(p, _)| f32::from(*p) == ppem));
+        Some(record.map_or(&self.unhinted, |(_, w)| w))
+    }
+
     pub(crate) fn get(&self, key: &FontKey) -> &(FontEntry, FontMetrics) {
         &self.entries[self.by_key[key]]
     }
@@ -195,12 +229,26 @@ impl Fonts {
     }
 
     /// The advance of `text` in `key`'s font at `size`, each piece in the
-    /// face that draws it.
-    fn width(&self, text: &str, key: &FontKey, size: f32) -> f32 {
-        self.pieces(text, key)
+    /// face that draws it, as the cell lays it out at `scale`.
+    fn width(&self, text: &str, key: &FontKey, size: f32, scale: f32) -> f32 {
+        let own = &self.get(key).0;
+        let spans: Vec<Span> = self
+            .pieces(text, key)
             .into_iter()
-            .map(|(t, r)| self.face(key, r).word_width(t, size, false))
-            .sum()
+            .map(|(t, r)| {
+                let font = self.face(key, r);
+                Span {
+                    letter_spacing: crate::grid::synthetic_bold_spacing(own),
+                    advance_grid: Some(advance_grid(scale)),
+                    device_widths: self.device_widths(font, size * scale),
+                    ..Span::new(t, font, size)
+                }
+            })
+            .collect();
+        layout(&spans, f32::MAX, false, &ParagraphStyle::default())
+            .lines
+            .first()
+            .map_or(0.0, |l| l.width)
     }
 }
 
@@ -563,6 +611,8 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         entries: Vec::new(),
         by_key: HashMap::new(),
         rescue: Vec::new(),
+        hdmx: HashMap::new(),
+        unhinted: HashMap::new(),
     };
     for (i, key) in keys.iter().enumerate() {
         let entry = doc.with_parts(|pdf, alloc| {
@@ -583,6 +633,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .and_then(|data| FontMetrics::from_font_data(&data, entry.face_index, 1.0))
             .unwrap_or_else(|| FontMetrics::arial(1.0));
         fonts.by_key.insert(key.clone(), fonts.entries.len());
+        fonts
+            .hdmx
+            .insert(entry.pdf_name.clone(), face_hdmx(&entry, &chars));
         fonts.entries.push((entry, metrics));
     }
     let missing: HashSet<char> = fonts
@@ -600,6 +653,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         let entry = doc.with_parts(|pdf, alloc| {
             register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
         });
+        fonts
+            .hdmx
+            .insert(entry.pdf_name.clone(), face_hdmx(&entry, ctx.used_chars));
         fonts.rescue.push((entry, chars));
     }
     // Pictures as stored: Excel already reduced them to 220 ppi on saving,
@@ -877,7 +933,7 @@ fn overflow_range(
         });
         let mut need: f32 = runs
             .iter()
-            .map(|(t, s)| fonts.width(t.trim_end(), &s.key, s.size))
+            .map(|(t, s)| fonts.width(t.trim_end(), &s.key, s.size, ctx.scale))
             .sum::<f32>()
             + pad;
         if align.horizontal == HAlign::Center {
@@ -1289,8 +1345,9 @@ impl PageDrawer<'_> {
                     kern: false,
                     letter_spacing: crate::grid::synthetic_bold_spacing(own),
                     rise: 0.0,
-                    advance_grid: None,
+                    advance_grid: Some(advance_grid(self.scale)),
                     face_box: None,
+                    device_widths: self.fonts.device_widths(font, s.size * self.scale),
                 }
             })
             .collect();

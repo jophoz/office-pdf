@@ -270,6 +270,30 @@ glifos com `Tc` e `TJ`.
   média; nas tabelas em Calibri 11, 0,15 pt mais estreitos.
 - Corpus: B 0,966 → 0,987 (SSIM 0,955 → 0,988), C 0,982 → 0,984.
 
+## Avanços no Excel
+
+Todas as linhas de texto dos `reference.pdf` de XLSX (334 com seis
+caracteres ou mais, em Arial, Calibri e Times de 8 a 60 pt), medidas do
+primeiro ao último glifo em pixels de 600 dpi, contra a soma dos avanços.
+O ppem é o corpo arredondado ao pixel de 600 dpi (11 pt → 92, 14 pt →
+117), como o PDF já mostra.
+
+- **Cada avanço em pixels inteiros de 600 dpi**: o do `hdmx` da fonte
+  quando ele tem aquele ppem (a Arial tem de 11 a 100; a Calibri não tem
+  `hdmx`), senão o avanço do contorno arredondado. Com essa regra, 325
+  linhas ficam a até 1 px; com os avanços exatos, 254, e arredondando
+  sem o `hdmx`, 316. Onde as duas regras de arredondamento divergem, o
+  `hdmx` acerta sempre (a 'T' da Arial a 92 ppem tem 57 px no `hdmx`,
+  contra 56,2 do contorno). A regra vale até 500 ppem (60 pt), também
+  sem `hdmx`.
+- O arredondamento parte do avanço do contorno, e não da largura gravada
+  no PDF (arredondada a milésimos de em). No PowerPoint é o contrário
+  ("Avanços no PowerPoint").
+- As posições de cada glifo no PDF oscilam ±0,3 px em torno disso (o
+  exportador redistribui), mas a soma fecha.
+- Com isso, `xlsx/probe-line-breaks` quebra as palavras longas no mesmo
+  caractere que o Excel nas 80 células.
+
 ## Fonte para o que falta
 
 Casos `pptx/probe-glyph-fallback` e `xlsx/probe-glyph-fallback` (no
