@@ -100,6 +100,13 @@ testadas (`xlsx_pdf::color::tint`; linhas = tint, colunas = accent1–6):
 
 Caso `xlsx/probe-wrap`, Arial, colunas de largura 12.
 
+- **Onde quebra** (caso `xlsx/probe-line-breaks`: Arial 14, coluna de
+  largura 14, "aaaaaa{c}bbbbbbbbbbbb" e "123456{c}567856785678" com os 40
+  caracteres do caso do PowerPoint no lugar de `c`): **só depois de espaço e
+  de `-`**, entre letras e entre dígitos ("123456-|5678…", que o UAX #14
+  não quebra). Nunca depois de `–` e `—` (o PowerPoint quebra), `/`, `}`,
+  `!`, `?`, `|`, `…` (o UAX #14 quebra), nem antes de nenhum deles: a
+  palavra quebra por caractere ("aaaaaa/bbb|bbbbbbbbb").
 - **Palavra maior que a coluna quebra por caractere**:
   "Supercalifragi|listicexpialido|cious" (11 pt), e "palavra|s" a 20 pt.
 - **Espaço final pendurado**: o texto desenhado inclui o espaço ("Texto com "),

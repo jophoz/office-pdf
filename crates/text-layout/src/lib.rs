@@ -1,6 +1,6 @@
 //! Simple paragraph layout for XLSX cells and PPTX text boxes, over
 //! `office-fonts` measurements: greedy line breaking at UAX #14 opportunities
-//! (or PowerPoint's, [`BreakRules`]), alignment (with justification),
+//! (or PowerPoint's or Excel's, [`BreakRules`]), alignment (with justification),
 //! indents, paragraph spacing and line spacing, with advances exact or on
 //! PowerPoint's grid ([`Span::advance_grid`]).
 //!
@@ -249,16 +249,25 @@ pub enum BreakRules {
     /// or `…`, nor before `—` (`pptx/probe-line-breaks`, docs/MEASUREMENTS.md
     /// "Quebra de linha no PowerPoint"). Other scripts keep UAX #14.
     PowerPoint,
+    /// Excel's, in wrapped cells: as PowerPoint's, but `-` is the only dash
+    /// ("aaaa-|bbbb", "1234-|5678"; never after `–` or `—`:
+    /// `xlsx/probe-line-breaks`, docs/MEASUREMENTS.md "Quebra de texto no
+    /// Excel").
+    Excel,
 }
 
-/// The dashes a line may break after under [`BreakRules::PowerPoint`].
-fn is_break_dash(c: char) -> bool {
-    matches!(c, '-' | '\u{2013}' | '\u{2014}')
+/// The dashes a line may break after under `rules`.
+fn is_break_dash(c: char, rules: BreakRules) -> bool {
+    match rules {
+        BreakRules::Unicode => false,
+        BreakRules::PowerPoint => matches!(c, '-' | '\u{2013}' | '\u{2014}'),
+        BreakRules::Excel => c == '-',
+    }
 }
 
 /// Latin, Greek and Cyrillic letters, digits, Latin punctuation and the
-/// general punctuation and symbol blocks: where PowerPoint's rules were
-/// measured.
+/// general punctuation and symbol blocks: where PowerPoint's and Excel's
+/// rules were measured.
 fn is_western(c: char) -> bool {
     (c as u32) < 0x0590 || ('\u{2000}'..='\u{2BFF}').contains(&c)
 }
@@ -279,7 +288,7 @@ fn break_opportunities(text: &str, rules: BreakRules) -> Vec<(usize, bool)> {
         if !(is_western(b) && is_western(a)) {
             return true;
         }
-        b.is_whitespace() || is_break_dash(b)
+        b.is_whitespace() || is_break_dash(b, rules)
     };
     let mut out: Vec<(usize, bool)> = Vec::new();
     // A dash between letters or digits, which UAX #14 keeps from breaking
@@ -288,7 +297,7 @@ fn break_opportunities(text: &str, rules: BreakRules) -> Vec<(usize, bool)> {
         let end = i + c.len_utf8();
         let joined = before(i).is_some_and(char::is_alphanumeric)
             && after(end).is_some_and(|a| !a.is_whitespace());
-        (is_break_dash(c) && joined).then_some(end)
+        (is_break_dash(c, rules) && joined).then_some(end)
     });
     let mut dashes = dashes.peekable();
     for (at, mandatory) in unicode {
@@ -1038,6 +1047,31 @@ mod tests {
         let spans = [span("xx aaaa\u{2014}bb", &f)];
         let p = layout(&spans, 35.0, true, &powerpoint);
         assert_eq!(texts(&p, &spans)[0], "xx");
+    }
+
+    #[test]
+    fn excel_breaks_only_after_spaces_and_hyphens() {
+        let f = font();
+        let excel = ParagraphStyle {
+            breaks: BreakRules::Excel,
+            ..ParagraphStyle::default()
+        };
+        let powerpoint = ParagraphStyle {
+            breaks: BreakRules::PowerPoint,
+            ..ParagraphStyle::default()
+        };
+        let spans = [span("xx 1234-5678", &f)];
+        let p = layout(&spans, 40.0, true, &excel);
+        assert_eq!(texts(&p, &spans), ["xx|1234-", "5678"]);
+        // PowerPoint breaks after an en dash, Excel does not.
+        let spans = [span("xx aaaa\u{2013}bbbb", &f)];
+        let p = layout(&spans, 45.0, true, &powerpoint);
+        assert_eq!(texts(&p, &spans), ["xx|aaaa\u{2013}", "bbbb"]);
+        let p = layout(&spans, 45.0, true, &excel);
+        assert_eq!(texts(&p, &spans), ["xx", "aaaa\u{2013}bbbb"]);
+        let spans = [span("xx aaaa/bbbb", &f)];
+        let p = layout(&spans, 45.0, true, &excel);
+        assert_eq!(texts(&p, &spans), ["xx", "aaaa/bbbb"]);
     }
 
     #[test]

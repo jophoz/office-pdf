@@ -26,6 +26,7 @@ xlsx/probe-grid-arial	2	0.8981	0.9371
 xlsx/probe-header-footer	11	0.8561	0.9415
 xlsx/probe-images	1	0.9507	0.9857
 xlsx/probe-kerning	2	0.7030	0.9365
+xlsx/probe-line-breaks	3	0.6318	0.9242
 xlsx/probe-number-formats	2	0.3709	0.8875
 xlsx/probe-pagination	19	0.8744	0.9727
 xlsx/probe-picture-pages	6	0.9886	0.9932

@@ -238,7 +238,8 @@ de gradiente.
   espaço e de `-`, `–` e `—`, também entre dígitos (`BreakRules`); avanços
   arredondados à grade de 576 dpi (`advance_grid`). Corpus: B 0,966 →
   0,987 (docs/MEASUREMENTS.md "Quebra de linha no PowerPoint" e "Avanços
-  no PowerPoint").
+  no PowerPoint"). O Excel quebra as células só depois de espaço e de `-`
+  (`BreakRules::Excel`; "Quebra de texto no Excel").
 - [x] **Fonte para o que falta**: cada caractere que a fonte do run não
   tem sai na fonte de resgate do PowerPoint (Arial, Cambria Math, Sans
   Serif Collection, Segoe UI Symbol) e do Excel (a mesma ordem, mais
@@ -252,8 +253,10 @@ de gradiente.
 - [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
   finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
   (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam
-  até 1 pt por linha fora da grade; a quebra no Excel não foi medida (o
-  XLSX segue o UAX #14).
+  até 1 pt por linha fora da grade; no XLSX a quebra por caractere de
+  uma palavra longa às vezes leva um caractere a menos que o Excel
+  (`xlsx/probe-line-breaks`: a largura útil dele fica entre 78,25 e
+  79,4 pt numa coluna de 14, a nossa abaixo disso).
 
 ## Pendências pequenas
 

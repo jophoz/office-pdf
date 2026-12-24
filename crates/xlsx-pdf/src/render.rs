@@ -12,7 +12,7 @@ use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, 
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pdf_writer::{Name, Ref};
-use text_layout::{Align, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
+use text_layout::{Align, BreakRules, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
 use xlsx::drawing::{Anchor, Marker};
 use xlsx::numfmt::{self, FormatColor, Locale, Part};
 use xlsx::sheet::SheetData;
@@ -1296,6 +1296,7 @@ impl PageDrawer<'_> {
             .collect();
         let style = ParagraphStyle {
             align: halign,
+            breaks: BreakRules::Excel,
             ..ParagraphStyle::default()
         };
         let para = layout(&spans, inner, wrap && !numeric, &style);
