@@ -1,6 +1,9 @@
 # Análise de reuso: docxide-pdf como base para conversores XLSX e PPTX
 
 Análise feita sobre `main` em `6e305e96` (versão 0.21.4), sem alterar código.
+A seção 4.2 (erros e API) foi revista em 2026-12-24 contra `a4f7f499`
+(0.23.3 e mais commits), a versão da subtree em `crates/docx-pdf`; o resto
+descreve a 0.21.4.
 Os números de linhas e contagens abaixo vêm do próprio repositório
 (`wc -l`, `grep`); as afirmações sobre crates externas (calamine, office2pdf)
 são de conhecimento geral e devem ser conferidas antes de decidir.
@@ -318,17 +321,27 @@ seria mais caro e arriscado que escrever um layout de parágrafo de 500 a
 
 ### 4.2 Erros
 
-- `Error` é um enum simples com `Display` e `std::error::Error`. Ele expõe
-  `zip::ZipError` e `roxmltree::Error` e não é `#[non_exhaustive]`. O plano
-  da 0.22 (`current_focus/public-api-0.22.md`) corrige os dois.
+- `Error` é `#[non_exhaustive]`, com `Display` e `std::error::Error`, e tem
+  uma só variante, `InvalidDocx(String)` (não é ZIP, ou não há
+  `word/document.xml` com corpo legível). Não expõe mais `zip::ZipError` nem
+  `roxmltree::Error`: a 0.22 cumpriu o plano de
+  `current_focus/public-api-0.22.md`.
 - O parsing é **tolerante por desenho**: partes ausentes viram `None`
   (`read_zip_text` retorna `Option`), atributos inválidos caem em padrões.
   Para um conversor isso é bom: documentos levemente corrompidos ainda geram
   PDF. O custo é que **falhas silenciosas** não aparecem como erro, só como
   diferença visual.
-- A API está mudando: 7 funções `convert_*` serão substituídas por um
-  `convert() -> Conversion` na 0.22, uma quebra anunciada. Quem depende da
-  crate precisa fixar a versão.
+- A API é uma função só desde a 0.22: `convert(&[u8], &ConvertOptions) ->
+  Result<Conversion, Error>` (as sete `convert_*` saíram). As opções são um
+  construtor (`ConvertOptions::new().font_dirs(…).font_cache(…)`, também
+  `revisions`, `resample_pictures`, `font` para fontes em memória,
+  `system_fonts`, `compression`, `display_list`); a biblioteca não lê
+  variáveis de ambiente. `Conversion` traz `pdf`, `bookmarks`,
+  `missing_fonts` (fontes pedidas que nenhuma face atende) e `display`
+  (lista de exibição por página). `ConvertOptions` e `Conversion` também
+  são `#[non_exhaustive]`: o upstream promete crescer por campos e métodos
+  novos, não por funções. O `office_pdf::convert` usa essa API (só o
+  `pdf`).
 
 ### 4.3 `unsafe`
 
