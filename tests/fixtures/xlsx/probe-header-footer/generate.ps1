@@ -17,6 +17,11 @@
 # - Pagina: the same margins, alignWithMargins off.
 # - Segunda: different first page on a sheet that does not start the
 #   print job.
+# - Lados: left and right sections of several formats (header) and of
+#   several lines (footer).
+# - Italico: italic runs before and after upright text, at the end of a
+#   line, bold italic and a section all in italic; cells B1:B4 (column B
+#   30 wide) with italic text and rich text in the three alignments.
 
 . "$PSScriptRoot\..\..\..\..\tools\office-export\common.ps1"
 
@@ -42,7 +47,7 @@ Use-Excel {
     $normal = $wb.Styles.Item('Normal').Font
     Set-ComInvariant $normal 'Name' 'Calibri'
     Set-ComInvariant $normal 'Size' ([double]11)
-    $names = 'Primeira', 'Tamanhos', 'Linhas', 'Fontes', 'Escala', 'NaoEscala', 'Margens', 'Pagina', 'Segunda'
+    $names = 'Primeira', 'Tamanhos', 'Linhas', 'Fontes', 'Escala', 'NaoEscala', 'Margens', 'Pagina', 'Segunda', 'Lados', 'Italico'
     while ($wb.Worksheets.Count -lt $names.Count) { [void]$wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) }
     for ($i = 0; $i -lt $names.Count; $i++) { $wb.Worksheets.Item($i + 1).Name = $names[$i] }
     $inch = { param($v) $xl.InchesToPoints($v) }
@@ -114,6 +119,38 @@ Use-Excel {
     $ps.DifferentFirstPageHeaderFooter = $true
     $ps.FirstPage.CenterHeader.Text = 'primeira da segunda'
     $ps.CenterHeader = 'outras'
+
+    $ws = $wb.Worksheets.Item('Lados')
+    Fill-Grid $ws 5 3
+    $ps = $ws.PageSetup
+    $ps.LeftHeader = '&Bnegrito &Bnormal'
+    $ps.RightHeader = '&Iitálico &Inormal'
+    $ps.LeftFooter = "esquerda um`nesquerda dois"
+    $ps.RightFooter = "direita um`ndireita dois"
+
+    $ws = $wb.Worksheets.Item('Italico')
+    $ws.Columns.Item(2).ColumnWidth = 30
+    $cells = @(
+        @('Itálico', 0, 7, -4152),
+        @('itálico normal', 1, 7, -4131),
+        @('normal itálico', 8, 7, -4152),
+        @('Itálico', 0, 7, -4108)
+    )
+    for ($i = 0; $i -lt $cells.Count; $i++) {
+        $c = $ws.Cells.Item($i + 1, 2)
+        $c.Value2 = $cells[$i][0]
+        $c.HorizontalAlignment = $cells[$i][3]
+        if ($cells[$i][1] -eq 0) { $c.Font.Italic = $true }
+        else { $c.Characters($cells[$i][1], $cells[$i][2]).Font.Italic = $true }
+    }
+    $ws.Range('B1:B4').Borders.LineStyle = 1
+    $ps = $ws.PageSetup
+    $ps.LeftHeader = '&Iinício&I meio'
+    $ps.CenterHeader = 'meio &Iitálico'
+    $ps.RightHeader = 'reto &Ifim'
+    $ps.LeftFooter = '&B&Inegrito itálico&B&I x'
+    $ps.CenterFooter = '&Ia&I b &Ic&I d'
+    $ps.RightFooter = '&Itudo itálico'
 
     $wb.Worksheets.Item(1).Activate()
     Save-Workbook $wb $PSScriptRoot

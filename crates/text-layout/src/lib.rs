@@ -133,6 +133,10 @@ pub struct Span<'a> {
     /// Measured but not drawn: Excel's `_x` number format blank, as wide as
     /// the character.
     pub hidden: bool,
+    /// Points of advance after the span's last character, unless the next
+    /// span has some too, and at the end of a line that ends in the span:
+    /// Excel's italic overhang (docs/MEASUREMENTS.md "Itálico no Excel").
+    pub overhang: f32,
 }
 
 /// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
@@ -156,6 +160,7 @@ impl<'a> Span<'a> {
             face_box: None,
             device_widths: None,
             hidden: false,
+            overhang: 0.0,
         }
     }
 }
@@ -401,6 +406,9 @@ struct Piece {
     drawn_len: usize,
     visible: f32,
     trailing: f32,
+    /// [`Span::overhang`], where the piece ends its span and the next span
+    /// has none. It follows the drawn text, before the trailing whitespace.
+    overhang: f32,
 }
 
 /// What a line may end after: a UAX #14 segment, or a single character of
@@ -556,11 +564,14 @@ fn piece(spans: &[Span], span: usize, range: Range<usize>) -> Piece {
     let s = &spans[span];
     let text = &s.text[range.clone()];
     let drawn = text.trim_end_matches(is_trailing_space);
+    let ends_group =
+        range.end == s.text.len() && spans.get(span + 1).is_none_or(|next| next.overhang <= 0.0);
     Piece {
         span,
         drawn_len: drawn.len(),
         visible: measure(s, drawn),
         trailing: space_width(s, &text[drawn.len()..]),
+        overhang: if ends_group { s.overhang.max(0.0) } else { 0.0 },
         range,
     }
 }
@@ -570,13 +581,14 @@ fn atom(pieces: Vec<Piece>, hard_break: bool) -> Atom {
     let last_drawn = pieces.iter().rposition(|p| p.drawn_len > 0);
     let (mut visible, mut trailing) = (0.0, 0.0);
     for (i, p) in pieces.iter().enumerate() {
+        let (v, t) = (p.visible + p.overhang, p.trailing);
         if last_drawn.is_some_and(|l| i < l) {
-            visible += p.visible + p.trailing;
+            visible += v + t;
         } else if Some(i) == last_drawn {
-            visible += p.visible;
-            trailing += p.trailing;
+            visible += v;
+            trailing += t;
         } else {
-            trailing += p.visible + p.trailing;
+            trailing += v + t;
         }
     }
     Atom {
@@ -795,12 +807,17 @@ fn place_line(
 
     let width = match atoms.split_last() {
         Some((last, rest)) => {
-            let end = if style.count_trailing_spaces && !last.hard_break {
-                last.trailing
-            } else {
-                0.0
-            };
-            rest.iter().map(|a| a.visible + a.trailing).sum::<f32>() + last.visible + end
+            let counts_end = style.count_trailing_spaces && !last.hard_break;
+            let end = if counts_end { last.trailing } else { 0.0 };
+            // A line that ends inside a span with an overhang has it too.
+            let overhang = last.pieces.last().map_or(0.0, |p| {
+                if p.overhang > 0.0 {
+                    0.0
+                } else {
+                    spans[p.span].overhang.max(0.0)
+                }
+            });
+            rest.iter().map(|a| a.visible + a.trailing).sum::<f32>() + last.visible + end + overhang
         }
         None => 0.0,
     };
@@ -828,7 +845,7 @@ fn place_line(
                 x,
                 width: p.visible,
             });
-            x += p.visible + p.trailing;
+            x += p.visible + p.overhang + p.trailing;
         }
         if i + 1 < atoms.len() && a.trailing > 0.0 {
             x += gap_extra;
@@ -1188,6 +1205,44 @@ mod tests {
         let space = hung.lines[0].fragments[0].x - counted.lines[0].fragments[0].x;
         assert!(space > 0.0, "{space}");
         assert!((counted.lines[0].width - hung.lines[0].width - space).abs() < 1e-4);
+    }
+
+    #[test]
+    fn overhang_follows_a_run_and_ends_a_line() {
+        let f = font();
+        let slanted = |text| Span {
+            overhang: 2.0,
+            ..span(text, &f)
+        };
+        let plain = layout(
+            &[span("ab ", &f), span("cd", &f)],
+            100.0,
+            false,
+            &ParagraphStyle::default(),
+        );
+        // After the drawn text of the run, before its trailing space.
+        let spans = [slanted("ab "), span("cd", &f)];
+        let p = layout(&spans, 100.0, false, &ParagraphStyle::default());
+        let (a, b) = (&p.lines[0].fragments, &plain.lines[0].fragments);
+        assert!((a[1].x - b[1].x - 2.0).abs() < 1e-4);
+        assert!((a[0].width - b[0].width).abs() < 1e-4);
+        assert!((p.lines[0].width - plain.lines[0].width - 2.0).abs() < 1e-4);
+        // Once for runs that follow each other, and at the end of the line.
+        let spans = [slanted("ab"), slanted("cd")];
+        let p = layout(&spans, 100.0, false, &ParagraphStyle::default());
+        let joined = layout(
+            &[span("abcd", &f)],
+            100.0,
+            false,
+            &ParagraphStyle::default(),
+        );
+        assert!((p.lines[0].fragments[1].x - p.lines[0].fragments[0].width).abs() < 1e-4);
+        assert!((p.lines[0].width - joined.lines[0].width - 2.0).abs() < 1e-4);
+        // A line broken inside the run ends with it too.
+        let spans = [slanted("ab\ncd")];
+        let p = layout(&spans, 100.0, false, &ParagraphStyle::default());
+        let one = layout(&[span("ab", &f)], 100.0, false, &ParagraphStyle::default());
+        assert!((p.lines[0].width - one.lines[0].width - 2.0).abs() < 1e-4);
     }
 
     #[test]

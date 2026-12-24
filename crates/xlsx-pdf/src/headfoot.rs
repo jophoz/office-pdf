@@ -312,24 +312,29 @@ fn draw_section(
                 face_box: None,
                 device_widths: fonts.device_widths(fonts.face(&s.key, r), s.size),
                 hidden: false,
+                overhang: crate::render::italic_overhang(&fonts.get(&s.key).1, s.size, 1.0),
             })
             .collect();
         let para = layout(&spans, f32::MAX, false, &ParagraphStyle::default());
         let Some(l) = para.lines.first() else {
             continue;
         };
+        // A simple section (one line in one format) sits 8 pixels inside
+        // the margins; one of several lines or formats on them, its lines
+        // centred on the exact middle (`xlsx/probe-header-footer`, sheets
+        // "Fontes", "Linhas" and "Lados"; docs/MEASUREMENTS.md "Cabeçalho e
+        // rodapé").
+        let inset = if simple { 8.0 * PX } else { 0.0 };
         let x = match align {
-            0 => left + 8.0 * PX,
-            // A section of several lines centres each on the middle.
-            1 if lines.len() > 1 => (left + page_w - right - l.width) / 2.0,
-            // One line: centred in whole printer pixels, the half pixel
-            // rounded up, then 4 pixels left (`xlsx/probe-header-footer`,
-            // docs/MEASUREMENTS.md "Cabeçalho e rodapé").
+            0 => left + inset,
+            1 if !simple => (left + page_w - right - l.width) / 2.0,
+            // Simple: centred in whole printer pixels, the half pixel
+            // rounded up, then 4 pixels left.
             1 => {
                 let blank = ((page_w - right - left - l.width) / PX).round();
                 left + ((blank / 2.0).ceil() - HEADER_CENTER_SHIFT_PX) * PX
             }
-            _ => page_w - right - 8.0 * PX - l.width,
+            _ => page_w - right - inset - l.width,
         };
         draw_paragraph(content, &para, &spans, x, y + l.baseline);
         for frag in &l.fragments {

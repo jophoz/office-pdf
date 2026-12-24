@@ -289,7 +289,7 @@ impl Fonts {
     /// The advance of `text` in `key`'s font at `size`, each piece in the
     /// face that draws it, as the cell lays it out at `scale`.
     fn width(&self, text: &str, key: &FontKey, size: f32, scale: f32) -> f32 {
-        let own = &self.get(key).0;
+        let (own, metrics) = self.get(key);
         let spans: Vec<Span> = self
             .pieces(text, key)
             .into_iter()
@@ -299,6 +299,7 @@ impl Fonts {
                     letter_spacing: crate::grid::synthetic_bold_spacing(own),
                     advance_grid: Some(advance_grid(scale)),
                     device_widths: self.device_widths(font, size * scale),
+                    overhang: italic_overhang(metrics, size, scale),
                     ..Span::new(t, font, size)
                 }
             })
@@ -372,6 +373,17 @@ fn line_box(m: &FontMetrics, size: f32, scale: f32) -> (LineBox, f32) {
         },
         descent,
     )
+}
+
+/// Excel's italic overhang in grid units at `scale`: after a run in an
+/// italic face it moves on by the face's GDI ascent sheared by its italic
+/// angle, in whole printer pixels, inside a line and at its end
+/// (`xlsx/probe-header-footer`, sheet "Italico"; docs/MEASUREMENTS.md
+/// "Itálico no Excel").
+pub(crate) fn italic_overhang(m: &FontMetrics, size: f32, scale: f32) -> f32 {
+    let m = m.with_size(size * scale);
+    let (ascent, _) = m.ascent_descent(PRINT_DPI);
+    (ascent as f32 * m.slant).round() * PX / scale
 }
 
 /// The font's external leading (GDI's, from the hhea line gap) in grid
@@ -1476,6 +1488,7 @@ impl PageDrawer<'_> {
                     face_box: None,
                     device_widths: self.fonts.device_widths(font, s.size * self.scale),
                     hidden: s.blank,
+                    overhang: italic_overhang(metrics, s.size, self.scale),
                 }
             })
             .collect();

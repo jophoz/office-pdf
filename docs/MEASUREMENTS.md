@@ -294,6 +294,29 @@ O ppem é o corpo arredondado ao pixel de 600 dpi (11 pt → 92, 14 pt →
 - Com isso, `xlsx/probe-line-breaks` quebra as palavras longas no mesmo
   caractere que o Excel nas 80 células.
 
+## Itálico no Excel
+
+Caso `xlsx/probe-header-footer`, planilha "Italico" (página 13): trechos
+em itálico antes e depois de texto reto, no fim da linha, em negrito
+itálico e uma seção inteira em itálico, nos cabeçalhos e rodapés, e
+células com itálico e rich text alinhadas à esquerda, ao centro e à
+direita.
+
+- **Depois de um trecho em itálico** o Excel avança a ascendente GDI da
+  face vezes a tangente do ângulo do itálico (`post italicAngle`), em
+  pixels inteiros: na Calibri Italic 11, 88 px × tan 11° = 17 px
+  (2,04 pt; medidos 2,00 a 2,05). O avanço fica logo depois do texto
+  desenhado, antes dos espaços do fim do trecho ("itálico normal": o
+  espaço sai 17 px adiante).
+- **No fim da linha** ele também conta, e entra na largura que alinha:
+  "Itálico" à direita numa célula sai 2,04 pt à esquerda, centrado 0,97,
+  e o mesmo nas seções da direita e do centro. Em "&Ia&I b &Ic&I d", duas
+  vezes.
+- Com isso os dez textos da página ficam a até 0,12 pt nas duas pontas.
+  Não medidos: o itálico sintético (face sem itálico) e dois trechos
+  itálicos seguidos em fontes diferentes (contamos o deslocamento só no
+  fim do último).
+
 ## Fonte para o que falta
 
 Casos `pptx/probe-glyph-fallback` e `xlsx/probe-glyph-fallback` (no
@@ -641,14 +664,16 @@ o trabalho. Em pixels de 600 dpi, com a margem truncada:
   a `margem do cabeçalho + 8 + entrelinha externa + ascendente` do topo
   (8, 11 e 20 pt conferem); no rodapé, a `margem do rodapé + 15 +
   descendente` da base. Seção com várias linhas ou vários formatos: 8 px
-  mais para fora nos dois casos. As linhas avançam pela linha padrão da
+  mais para fora nos dois casos, e também na horizontal (abaixo). As linhas avançam pela linha padrão da
   fonte (altura do texto + 8 px; 121 px na Calibri 11).
-- **Horizontal**: esquerda e direita a 8 px para dentro das margens; sem
-  `alignWithMargins`, a 0,75" das bordas do papel. Centro, numa seção de
-  uma linha: a sobra entre as margens à esquerda é a metade em pixels
+- **Horizontal**: numa seção de uma linha num formato só, esquerda e
+  direita a 8 px para dentro das margens; numa de várias linhas ou vários
+  formatos, sobre as margens (planilhas "Fontes" e "Lados", a 0,13 pt).
+  Sem `alignWithMargins`, as margens ficam a 0,75" das bordas do papel.
+  Centro, numa seção de uma linha num formato só: a sobra entre as margens à esquerda é a metade em pixels
   inteiros, o meio pixel para cima, **menos 4 px** (o espelho das células;
   9 seções de `probe-header-footer` e as de `probe-pagination`, a 0,07 pt).
-  Seção de várias linhas: cada linha no meio exato. Só medido com margens
+  Seção de várias linhas ou vários formatos: cada linha no meio exato. Só medido com margens
   simétricas. Parte das linhas sai 1 px mais larga no Excel e o centro, meio
   pixel à esquerda.
 - **Escala**: com `scaleWithDoc` o tamanho escala como o das células

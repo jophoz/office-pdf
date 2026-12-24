@@ -277,8 +277,9 @@ de gradiente.
   192, 243,90 → 244, 263,89 → 264: o fator parece ~0,1 px maior que linha
   padrão / `defaultRowHeight`; MEASUREMENTS, "Grade impressa"); o pixel a
   mais ou a menos de parte das linhas quebradas, centralizadas ou à direita
-  (MEASUREMENTS, "Desenho das células"); a seção direita "sublinhado fim
-  tachado" de `probe-header-footer` sai 0,94 pt à direita;
+  (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
+  sintético e de dois itálicos seguidos em fontes diferentes (não
+  medidos; MEASUREMENTS, "Itálico no Excel");
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
   média das paradas; rotação de texto, `shrinkToFit`, `fill` e
   `centerContinuous` reais; títulos de linha e coluna impressos
