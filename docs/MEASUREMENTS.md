@@ -265,7 +265,9 @@ glifos com `Tc` e `TJ`.
 
 ## Fonte para o que falta
 
-Caso `pptx/probe-glyph-fallback`: Arial, Calibri e Times New Roman a 24 pt
+Casos `pptx/probe-glyph-fallback` e `xlsx/probe-glyph-fallback` (no
+Excel, uma célula por caractere, Arial, Calibri e Times a 14 pt). No
+PowerPoint: Arial, Calibri e Times New Roman a 24 pt
 com 26 caracteres entre "x" (pontuação e símbolos, formas, dingbats,
 grego, cirílico, hebraico, árabe, tailandês, CJK, um emoji); no slide 2,
 uma caixa Arial por caractere.
@@ -289,6 +291,12 @@ uma caixa Arial por caractere.
   Gothic. Nenhum modelo simples (a proporção da face de resgate, o máximo
   de ascendente e descendente) dá esses valores: a linha fica com as
   métricas da fonte do run.
+
+No Excel, a mesma ordem para os símbolos, e mais quatro escolhas dele:
+o tailandês em **Tahoma**, o Han em **MS Gothic**, o Hangul em **Malgun
+Gothic** e o emoji em **Segoe UI Emoji** (como glifo; ☑ e ✔ da Segoe UI
+Symbol, não como emoji). As linhas não mudam: a altura vem gravada no
+arquivo e a baseline fica onde ficaria sem o resgate.
 
 ## Formatos de número
 

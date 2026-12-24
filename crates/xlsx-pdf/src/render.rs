@@ -169,12 +169,85 @@ fn run_style(run: &Font, cell: &TextStyle, wb: &Workbook, scale: f32) -> TextSty
 pub(crate) struct Fonts {
     entries: Vec<(FontEntry, FontMetrics)>,
     by_key: HashMap<FontKey, usize>,
+    /// Faces for characters the cell fonts lack, each with the characters
+    /// it draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans
+    /// Serif Collection, Segoe UI Symbol …, as Excel picks them).
+    rescue: Vec<(FontEntry, HashSet<char>)>,
 }
 
 impl Fonts {
     pub(crate) fn get(&self, key: &FontKey) -> &(FontEntry, FontMetrics) {
         &self.entries[self.by_key[key]]
     }
+
+    /// The face that draws a piece from [`Fonts::pieces`]: the rescue face,
+    /// else `key`'s.
+    pub(crate) fn face(&self, key: &FontKey, rescue: Option<usize>) -> &FontEntry {
+        match rescue.and_then(|i| self.rescue.get(i)) {
+            Some((e, _)) => e,
+            None => &self.get(key).0,
+        }
+    }
+
+    /// `text` cut where `key`'s font lacks a character a rescue face draws.
+    pub(crate) fn pieces<'t>(&self, text: &'t str, key: &FontKey) -> Vec<(&'t str, Option<usize>)> {
+        text_layout::rescue_pieces(text, &self.get(key).0, &self.rescue)
+    }
+
+    /// The advance of `text` in `key`'s font at `size`, each piece in the
+    /// face that draws it.
+    fn width(&self, text: &str, key: &FontKey, size: f32) -> f32 {
+        self.pieces(text, key)
+            .into_iter()
+            .map(|(t, r)| self.face(key, r).word_width(t, size, false))
+            .sum()
+    }
+}
+
+/// Excel's faces for characters the cell fonts lack: Thai in Tahoma, Han in
+/// MS Gothic, Hangul in Malgun Gothic and emoji in Segoe UI Emoji, where
+/// the face is installed and has the glyph; everything else in Word's order
+/// (`office_fonts::rescue_fonts`), which Excel shares (`xlsx/probe-glyph-fallback`,
+/// docs/MEASUREMENTS.md "Fonte para o que falta").
+fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String, HashSet<char>)> {
+    let face_for = |c: char| match c as u32 {
+        0x0E00..=0x0E7F => Some("Tahoma"),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some("Malgun Gothic"),
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FFFF => {
+            Some("MS Gothic")
+        }
+        0x1F000..=0x1FAFF => Some("Segoe UI Emoji"),
+        _ => None,
+    };
+    let mut groups: Vec<(String, HashSet<char>)> = Vec::new();
+    let mut rest = HashSet::new();
+    let empty = EmbeddedFonts::new();
+    let mut files: HashMap<&str, Option<(Vec<u8>, u32)>> = HashMap::new();
+    for &c in missing {
+        let Some(name) = face_for(c) else {
+            rest.insert(c);
+            continue;
+        };
+        let file = files
+            .entry(name)
+            .or_insert_with(|| office_fonts::font_file(name, &empty, index));
+        let covered = file.as_ref().is_some_and(|(data, i)| {
+            ttf_parser::Face::parse(data, *i).is_ok_and(|f| f.glyph_index(c).is_some())
+        });
+        if !covered {
+            rest.insert(c);
+            continue;
+        }
+        match groups.iter_mut().find(|(n, _)| n == name) {
+            Some((_, chars)) => {
+                chars.insert(c);
+            }
+            None => groups.push((name.to_string(), HashSet::from([c]))),
+        }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    groups.extend(office_fonts::rescue_fonts(&rest, index));
+    groups
 }
 
 /// A line of text in `style`: ascent and the line step, as Excel spaces
@@ -489,6 +562,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let mut fonts = Fonts {
         entries: Vec::new(),
         by_key: HashMap::new(),
+        rescue: Vec::new(),
     };
     for (i, key) in keys.iter().enumerate() {
         let entry = doc.with_parts(|pdf, alloc| {
@@ -510,6 +584,23 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .unwrap_or_else(|| FontMetrics::arial(1.0));
         fonts.by_key.insert(key.clone(), fonts.entries.len());
         fonts.entries.push((entry, metrics));
+    }
+    let missing: HashSet<char> = fonts
+        .entries
+        .iter()
+        .flat_map(|(e, _)| e.missing_chars.iter().copied())
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    for (name, chars) in excel_rescue_fonts(&missing, index) {
+        let pdf_name = format!("F{}", fonts.entries.len() + fonts.rescue.len() + 1);
+        let ctx = FontContext {
+            used_chars: &chars,
+            ..font_ctx
+        };
+        let entry = doc.with_parts(|pdf, alloc| {
+            register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
+        });
+        fonts.rescue.push((entry, chars));
     }
     // Pictures as stored: Excel already reduced them to 220 ppi on saving,
     // and its export keeps those pixels (docs/MEASUREMENTS.md, "Imagens").
@@ -534,7 +625,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         fonts: fonts
             .entries
             .iter()
-            .map(|(e, _)| (e.pdf_name.clone(), e.font_ref))
+            .map(|(e, _)| e)
+            .chain(fonts.rescue.iter().map(|(e, _)| e))
+            .map(|e| (e.pdf_name.clone(), e.font_ref))
             .collect::<Vec<(String, Ref)>>(),
         xobjects: embedder.xobjects().to_vec(),
         ..Default::default()
@@ -784,7 +877,7 @@ fn overflow_range(
         });
         let mut need: f32 = runs
             .iter()
-            .map(|(t, s)| fonts.get(&s.key).0.word_width(t.trim_end(), s.size, false))
+            .map(|(t, s)| fonts.width(t.trim_end(), &s.key, s.size))
             .sum::<f32>()
             + pad;
         if align.horizontal == HAlign::Center {
@@ -1163,10 +1256,29 @@ impl PageDrawer<'_> {
         clip.0 += EDGE_INSET;
         clip.1 -= EDGE_INSET;
 
+        // Characters the cell's font lacks go to their rescue faces; the
+        // line box stays the cell font's.
+        let mut rescues = Vec::new();
+        let spans_src: Vec<(String, TextStyle)> = spans_src
+            .iter()
+            .flat_map(|(t, s)| {
+                self.fonts
+                    .pieces(t, &s.key)
+                    .into_iter()
+                    .map(|(piece, r)| (piece.to_string(), s.clone(), r))
+                    .collect::<Vec<_>>()
+            })
+            .map(|(t, s, r)| {
+                rescues.push(r);
+                (t, s)
+            })
+            .collect();
         let spans: Vec<Span> = spans_src
             .iter()
-            .map(|(t, s)| {
-                let (font, metrics) = self.fonts.get(&s.key);
+            .zip(&rescues)
+            .map(|((t, s), &r)| {
+                let (own, metrics) = self.fonts.get(&s.key);
+                let font = self.fonts.face(&s.key, r);
                 let (lb, _) = line_box(metrics, s.size, self.scale);
                 Span {
                     text: t,
@@ -1175,7 +1287,7 @@ impl PageDrawer<'_> {
                     color: s.color,
                     line_box: lb,
                     kern: false,
-                    letter_spacing: crate::grid::synthetic_bold_spacing(font),
+                    letter_spacing: crate::grid::synthetic_bold_spacing(own),
                     rise: 0.0,
                     advance_grid: None,
                 }

@@ -626,30 +626,12 @@ impl Fonts {
         fonts
     }
 
-    /// `text` cut where `key`'s font lacks a character a rescue face draws:
-    /// each piece with the rescue face that draws it, None for the run's own.
+    /// `text` cut where `key`'s font lacks a character a rescue face draws.
     fn pieces<'t>(&self, text: &'t str, key: &FontKey) -> Vec<(&'t str, Option<usize>)> {
-        let primary = self.get(key).map(|(e, _)| e);
-        let face_of = |c: char| {
-            primary
-                .filter(|p| p.missing_chars.contains(&c))
-                .and_then(|_| self.rescue.iter().position(|(_, chars)| chars.contains(&c)))
-        };
-        let mut out: Vec<(&'t str, Option<usize>)> = Vec::new();
-        let mut start = 0;
-        let mut current = None;
-        for (i, c) in text.char_indices() {
-            let face = face_of(c);
-            if i > start && face != current {
-                out.push((&text[start..i], current));
-                start = i;
-            }
-            current = face;
+        match self.get(key) {
+            Some((primary, _)) => text_layout::rescue_pieces(text, primary, &self.rescue),
+            None => vec![(text, None)],
         }
-        if start < text.len() || out.is_empty() {
-            out.push((&text[start..], current));
-        }
-        out
     }
 
     /// The fonts for a page's resources.
@@ -911,32 +893,6 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn runs_split_where_a_rescue_face_draws() {
-        let key = FontKey {
-            name: "Arial".into(),
-            bold: false,
-            italic: false,
-        };
-        let mut arial = FontEntry::stub();
-        arial.missing_chars = ['‱', '★', '中'].into();
-        let fonts = Fonts {
-            entries: vec![(arial, 0.8)],
-            by_key: HashMap::from([(key.clone(), 0)]),
-            rescue: vec![
-                (FontEntry::stub(), ['‱'].into()),
-                (FontEntry::stub(), ['★'].into()),
-            ],
-        };
-        assert_eq!(
-            fonts.pieces("a‱★b", &key),
-            [("a", None), ("‱", Some(0)), ("★", Some(1)), ("b", None)]
-        );
-        // A character nothing rescues stays with the run's font.
-        assert_eq!(fonts.pieces("中a", &key), [("中a", None)]);
-        assert_eq!(fonts.pieces("", &key), [("", None)]);
-    }
 
     #[test]
     fn automatic_numbers() {

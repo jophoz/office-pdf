@@ -18,6 +18,5 @@ xlsx.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-office-fonts = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 ttf-parser.workspace = true

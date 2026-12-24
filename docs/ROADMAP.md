@@ -239,14 +239,15 @@ de gradiente.
   arredondados à grade de 576 dpi (`advance_grid`). Corpus: B 0,966 →
   0,987 (docs/MEASUREMENTS.md "Quebra de linha no PowerPoint" e "Avanços
   no PowerPoint").
-- [x] **Fonte para o que falta** (PPTX): cada caractere que a fonte do
-  run não tem sai na fonte de resgate do PowerPoint (Arial, Cambria Math,
-  Sans Serif Collection, Segoe UI Symbol; docs/MEASUREMENTS.md "Fonte para
-  o que falta"). Falta: a linha que muda com a face de resgate (Sans Serif
-  Collection sobe a baseline 4 pt a 24 pt, Yu Gothic e Malgun Gothic 1 pt),
-  o CJK pelo idioma do run (`ja-JP` em Yu Gothic), emoji coloridos, os
-  marcadores de lista e os rótulos de gráfico (ainda sem resgate) e o
-  mesmo no XLSX (não medido).
+- [x] **Fonte para o que falta**: cada caractere que a fonte do run não
+  tem sai na fonte de resgate do PowerPoint (Arial, Cambria Math, Sans
+  Serif Collection, Segoe UI Symbol) e do Excel (a mesma ordem, mais
+  Tahoma, MS Gothic, Malgun Gothic e Segoe UI Emoji por escrita;
+  docs/MEASUREMENTS.md "Fonte para o que falta"). Falta no PPTX: a linha
+  que muda com a face de resgate (Sans Serif Collection sobe a baseline
+  4 pt a 24 pt, Yu Gothic e Malgun Gothic 1 pt), o CJK pelo idioma do run
+  (`ja-JP` em Yu Gothic), emoji coloridos, os marcadores de lista e os
+  rótulos de gráfico (ainda sem resgate).
 - [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
   finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
   (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam

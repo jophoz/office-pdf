@@ -280,11 +280,21 @@ fn draw_section(
             Place::Header => page_h - baseline as f32 * PX,
             Place::Footer => baseline as f32 * PX,
         };
-        let spans: Vec<Span> = line
+        // Characters the font lacks go to their rescue faces.
+        let cut: Vec<(&str, &Style, Option<usize>)> = line
             .iter()
-            .map(|(t, s)| Span {
+            .flat_map(|(t, s)| {
+                fonts
+                    .pieces(t, &s.key)
+                    .into_iter()
+                    .map(move |(piece, r)| (piece, s, r))
+            })
+            .collect();
+        let spans: Vec<Span> = cut
+            .iter()
+            .map(|&(t, s, r)| Span {
                 text: t,
-                font: &fonts.get(&s.key).0,
+                font: fonts.face(&s.key, r),
                 size: s.size,
                 color: s.color,
                 line_box: LineBox {
@@ -308,7 +318,7 @@ fn draw_section(
         };
         draw_paragraph(content, &para, &spans, x, y + l.baseline);
         for frag in &l.fragments {
-            let s = &line[frag.span].1;
+            let s = cut[frag.span].1;
             decorate(content, s, fonts, x + frag.x, y, frag.width);
         }
     }

@@ -12,6 +12,7 @@
 //! Coordinates: [`layout`] measures down from the paragraph's top edge;
 //! [`draw_paragraph`] converts to PDF space (y up).
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use office_fonts::FontEntry;
@@ -138,6 +139,37 @@ impl<'a> Span<'a> {
             advance_grid: None,
         }
     }
+}
+
+/// `text` cut where `primary` lacks a character one of the `rescue` faces
+/// draws: each piece with the index of the face that draws it, None for
+/// `primary`. A character no face draws stays with `primary`.
+pub fn rescue_pieces<'t>(
+    text: &'t str,
+    primary: &FontEntry,
+    rescue: &[(FontEntry, HashSet<char>)],
+) -> Vec<(&'t str, Option<usize>)> {
+    let face_of = |c: char| {
+        if !primary.missing_chars.contains(&c) {
+            return None;
+        }
+        rescue.iter().position(|(_, chars)| chars.contains(&c))
+    };
+    let mut out: Vec<(&'t str, Option<usize>)> = Vec::new();
+    let mut start = 0;
+    let mut current = None;
+    for (i, c) in text.char_indices() {
+        let face = face_of(c);
+        if i > start && face != current {
+            out.push((&text[start..i], current));
+            start = i;
+        }
+        current = face;
+    }
+    if start < text.len() || out.is_empty() {
+        out.push((&text[start..], current));
+    }
+    out
 }
 
 /// Whether PowerPoint kerns a run of `sz` (`a:rPr sz`) with kerning from
@@ -929,6 +961,23 @@ mod tests {
         // "ab" 10 + 2, the space 5 + 1, "cd" 10 + 2.
         assert_eq!(p.lines[0].width, 30.0);
         assert_eq!(p.lines[0].fragments[1].x, 18.0);
+    }
+
+    #[test]
+    fn runs_split_where_a_rescue_face_draws() {
+        let mut arial = FontEntry::stub();
+        arial.missing_chars = ['‱', '★', '中'].into();
+        let rescue = [
+            (FontEntry::stub(), HashSet::from(['‱'])),
+            (FontEntry::stub(), HashSet::from(['★'])),
+        ];
+        assert_eq!(
+            rescue_pieces("a‱★b", &arial, &rescue),
+            [("a", None), ("‱", Some(0)), ("★", Some(1)), ("b", None)]
+        );
+        // A character nothing rescues stays with the run's font.
+        assert_eq!(rescue_pieces("中a", &arial, &rescue), [("中a", None)]);
+        assert_eq!(rescue_pieces("", &arial, &rescue), [("", None)]);
     }
 
     #[test]
