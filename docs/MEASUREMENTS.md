@@ -343,14 +343,37 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   (106: 31) a 20 pt, e Century a 11 e 40 pt (`probe-synthetic-styles`).
   É metade da folga da coluna (`2·⌈MDW/4⌉ + 1`), mais 3,5 px. Um nível de
   recuo soma 6,12 pt (51 px, com MDW 47).
-- **Texto na vertical**: em cima, linha de base a 0,48 pt + ascendente
-  abaixo da borda; no meio, o bloco ascendente + descendente centralizado;
-  embaixo, a linha de base fica a (passo da linha − ascendente) acima da
-  borda, **a mesma para todas as células da linha**, pela maior fonte
-  (o "Base" de 11 pt divide a linha de base com o "Ag" de 20 pt). O passo
-  das linhas quebradas é a linha padrão impressa da fonte (15,24 pt em
-  Aptos Narrow 11). Ascendente e descendente vêm da VDMX quando a fonte
-  tem uma, como no GDI.
+- **Texto na vertical** (`probe-text-vertical`: linhas fixas de 90 pt,
+  Calibri e Arial de 8 a 60 pt, Normal Calibri 11; repetido com a Normal
+  em Times New Roman 14, com os mesmos resultados em cima e no meio). Em
+  pixels de impressora (600 dpi), com ascendente, descendente e entrelinha
+  externa do GDI na célula:
+  - **em cima**: linha de base a 4 + entrelinha externa + ascendente
+    abaixo da borda (as 28 linhas, a até 0,1 pt);
+  - **no meio**: o bloco entrelinha + ascendente + descendente centralizado
+    em pixels inteiros, o pixel ímpar embaixo (a linha de base fica a
+    ⌊(altura − bloco)/2 + ½⌋ + descendente acima da borda de baixo);
+  - **embaixo** (o padrão): a linha de base fica acima da borda de baixo,
+    **a mesma para todas as células da linha** (o "Base" de 11 pt divide a
+    linha de base com o "Ag" de 20 pt). Para fontes do tamanho da Normal
+    ou menores, ela fica a descendente da Normal + 7 (o padding da linha
+    menos 1): 25 + 7 = 32 com Calibri 11 e 28 + 7 = 35 com Times 14,
+    qualquer que seja a fonte da célula. Acima disso não achamos a regra.
+    Pixels acima da divisa com a Normal Calibri: Calibri 32, 32, 37, 54,
+    76, 103, 153; Arial 32, 32, 32, 43, 59, 87, 131 (8, 11, 14, 20, 28, 40
+    e 60 pt; iguais em linhas fixas e automáticas). Com a Normal Times:
+    Calibri 35, 35, 35, 50, 71, 97, 143; Arial 35, 35, 35, 40, 55, 81, 122.
+    O `x14ac:dyDescent` gravado em cada linha depende só da fonte da célula,
+    com piso no valor da Normal (Calibri 0,3, 0,3, 0,35, 0,5, 0,7, 0,95,
+    1,4; Arial 0,3 até 14 pt, 0,4, 0,55, 0,8, 1,2). A posição segue o
+    atributo, cerca de 110·dy − 1 px com a Normal Calibri e 103·dy − 1,5
+    com a Times, mas nenhuma medida da Normal explica a razão entre as
+    duas inclinações. Usamos o piso da Normal e, acima dele, descendente +
+    entrelinha externa + 7 da fonte da célula (erro de até 1,4 pt);
+  - **linhas quebradas**: o passo é a linha padrão impressa da fonte
+    (15,24 pt em Aptos Narrow 11).
+
+  Ascendente e descendente vêm da VDMX quando a fonte tem uma, como no GDI.
 - **Transbordo**: texto sem quebra avança pelas vizinhas vazias (à direita,
   à esquerda se alinhado à direita, aos dois lados se centralizado) e é
   cortado pela primeira cheia; **as divisas verticais que ele cruza não são

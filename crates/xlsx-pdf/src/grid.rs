@@ -203,6 +203,8 @@ pub struct Grid {
     /// The Normal font's padding over its text height on screen, which
     /// [`Grid::content_height`] adds to other fonts.
     screen_row_padding: f32,
+    /// The workbook's Normal font.
+    normal: FontMetrics,
 }
 
 impl Grid {
@@ -225,6 +227,7 @@ impl Grid {
             default_row_pt,
             row_scale: print_row_pt / default_row_pt,
             screen_row_padding: default_row_pt * screen_dpi / 72.0 - screen_text as f32,
+            normal,
         };
         grid.default_col_px = match format.default_col_width {
             Some(w) => grid.screen_px(w),
@@ -290,6 +293,11 @@ impl Grid {
     pub fn content_height(&self, font: &FontMetrics, lines: u32) -> f32 {
         let line = font.text_height(self.screen_dpi) as f32 + self.screen_row_padding;
         (line * lines.max(1) as f32).round() * 72.0 / self.screen_dpi
+    }
+
+    /// The workbook's Normal font, at its size.
+    pub fn normal(&self) -> &FontMetrics {
+        &self.normal
     }
 
     /// Printed points per stored point of row height, for anything placed

@@ -1,8 +1,8 @@
 ﻿# probe-text-inset: where Excel puts the origin of cell text against the
 # cell's edges, by size and length. Calibri (Normal font, 11 pt) and Arial
 # at 8 to 60 pt, "H", "HHHHHHHHHH" and "iiiiiiiiii" at each size, in column B
-# (85 wide, so nothing overflows): first all left-aligned, then the same
-# rows right-aligned.
+# (80 wide, so nothing overflows; column A 2 wide, so both fit the page):
+# first all left-aligned, then the same rows right-aligned.
 #
 # Measures (docs/MEASUREMENTS.md, "Desenho das células"): the gap from the
 # column's border (thin borders on every cell) to the first glyph's origin
@@ -18,7 +18,8 @@ Use-Excel {
     Set-ComInvariant $normal 'Name' 'Calibri'
     Set-ComInvariant $normal 'Size' ([double]11)
     $ws = $wb.Worksheets.Item(1)
-    $ws.Columns('B').ColumnWidth = 85
+    $ws.Columns('A').ColumnWidth = 2
+    $ws.Columns('B').ColumnWidth = 80
     $script:row = 2
     foreach ($align in -4131, -4152) {  # xlLeft, xlRight
         foreach ($font in 'Calibri', 'Arial') {

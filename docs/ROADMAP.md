@@ -245,10 +245,15 @@ de gradiente.
   conflituoso: só vale se o upstream extrair as fontes num crate próprio.
   Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
   de `crates/docx-pdf`, como no upstream).
-- `xlsx_pdf::render`, a medir ou fazer: a baseline na célula erra por
-  corpo (`probe-text-inset`, alinhado embaixo: Calibri +0,7 pt a 8 pt,
-  −0,26 a 14, +1,0 a 28, +2,3 a 60; Arial +0,8 a 8, −0,77 a 20, +0,4 a
-  60); a altura impressa das linhas erra 1 px em parte das alturas (24,6 pt
+- `xlsx_pdf::render`, a medir ou fazer: a baseline alinhada embaixo, em
+  fontes maiores que a Normal (`probe-text-vertical`: Calibri +1,3 pt a
+  60, Arial −0,8 a 20; segue o `x14ac:dyDescent` da linha, mas a escala
+  muda com a Normal, ver MEASUREMENTS); a escala das linhas quando o
+  `defaultRowHeight` gravado não é a linha da fonte Normal (`probe-wrap`
+  grava 13,8 sob Aptos Narrow 11, cuja linha é 14,4; o Excel imprime
+  ×1,058 e nós ×1,096; calcular pela fonte não serve porque a Aptos Narrow
+  em nuvem daqui mede 1 px a mais na tela que a do Excel); a altura
+  impressa das linhas erra 1 px em parte das alturas (24,6 pt
   na Calibri sai 206 px no Excel e 207 aqui: nem arredondar nem truncar
   o fator da fonte Normal explica as 15 fontes de `probe-print-scale`); a
   largura do texto no Excel

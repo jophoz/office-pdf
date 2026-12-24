@@ -48,7 +48,9 @@ impl Shown {
         }
     }
 }
-/// From a top-aligned cell's edge to the text's ascent.
+
+/// From a top-aligned cell's edge to the text's external leading (4 printer
+/// pixels; the ascent follows the leading).
 const TOP_PAD: f32 = 0.48;
 /// Text is clipped this far inside the cell's edges (inside a thin border).
 const EDGE_INSET: f32 = 0.48;
@@ -191,6 +193,27 @@ fn line_box(m: &FontMetrics, size: f32, scale: f32) -> (LineBox, f32) {
         },
         descent,
     )
+}
+
+/// The font's external leading (GDI's, from the hhea line gap) in grid
+/// units at `scale`: Excel puts it above the ascent of a top-aligned or
+/// centred line (docs/MEASUREMENTS.md, "Desenho das células").
+fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
+    let m = m.with_size(size * scale);
+    let (ascent, descent) = m.ascent_descent(PRINT_DPI);
+    m.text_height(PRINT_DPI).saturating_sub(ascent + descent) as f32 * PX / scale
+}
+
+/// How far under the baseline a bottom-aligned line ends at the least: the
+/// Normal font's GDI descent and the row padding less a pixel. Lines in
+/// fonts no larger than the Normal sit there (Calibri 11 and Times New
+/// Roman 14 as Normal: 25 + 7 and 28 + 7 printer pixels, whatever the
+/// cell's font); in grid units at `scale`.
+fn bottom_floor(normal: &FontMetrics, scale: f32) -> f32 {
+    let (_, descent) = normal
+        .with_size(normal.size * scale)
+        .ascent_descent(PRINT_DPI);
+    (descent as f32 + LINE_PADDING - 1.0) * PX / scale
 }
 
 /// What a cell shows.
@@ -983,8 +1006,9 @@ impl PageDrawer<'_> {
             if self.row_h(row) <= 0.0 {
                 continue;
             }
-            // Bottom-aligned single lines share the row's lowest baseline.
-            let mut row_descent: f32 = 0.0;
+            // Bottom-aligned single lines share the row's lowest baseline,
+            // no lower than the Normal font's.
+            let mut row_descent = bottom_floor(self.grid.normal(), self.scale);
             let mut items = Vec::new();
             for (at, cell) in self
                 .sheet
@@ -1028,7 +1052,7 @@ impl PageDrawer<'_> {
                     };
                     for s in styles {
                         let (lb, _) = line_box(&self.fonts.get(&s.key).1, s.size, self.scale);
-                        row_descent = row_descent.max(lb.descent);
+                        row_descent = row_descent.max(lb.descent - PX / self.scale);
                     }
                 }
                 items.push((*at, shown, align));
@@ -1169,15 +1193,21 @@ impl PageDrawer<'_> {
             (s, &self.fonts.get(&s.key).1)
         };
         let (_, gdi_descent) = line_box(first_metrics, first_style.size, self.scale);
+        let leading = external_leading(first_metrics, first_style.size, self.scale);
         let top = match align.vertical {
-            VAlign::Top | VAlign::Justify | VAlign::Distributed => y + TOP_PAD,
+            // The baseline 4 px + external leading + ascent under the top.
+            VAlign::Top | VAlign::Justify | VAlign::Distributed => y + TOP_PAD + leading,
+            // The block (external leading, the lines, the last descent)
+            // centred in whole printer pixels, the odd one below it.
             VAlign::Center => {
                 let last = para.lines.last().unwrap_or(first);
-                let block = last.baseline + gdi_descent;
-                y + (h - block) / 2.0
+                let block = leading + last.baseline + gdi_descent;
+                let px = PX / self.scale;
+                let below = ((h - block) / px / 2.0 + 0.5).floor() * px;
+                y + h - below - (block - leading)
             }
             VAlign::Bottom if para.lines.len() == 1 && !wrap => {
-                y + h - row_descent.max(first.height - first.baseline) - first.baseline
+                y + h - row_descent - first.baseline
             }
             VAlign::Bottom => y + h - para.height,
         };
@@ -1665,5 +1695,21 @@ mod tests {
         // 20 pt at 50 % prints at 10.02 pt, MDW 46, 16 px.
         let pad = text_pad(&arial, 20.04, 0.5);
         assert!((pad - 16.0 * PX / 0.5).abs() < 1e-4, "{pad}");
+    }
+
+    #[test]
+    fn vertical_placement_uses_the_external_leading_and_the_normal_descent() {
+        // probe-text-vertical, Arial: external leading 3 px at 11 pt and
+        // 16 at 60 (the hhea line gap, 67/2048 em).
+        let arial = FontMetrics::arial(1.0);
+        for (size, px) in [(11.04, 3.0), (60.0, 16.0)] {
+            let leading = external_leading(&arial, size, 1.0);
+            assert!((leading - px * PX).abs() < 1e-4, "{size}: {leading}");
+        }
+        // Bottom-aligned lines end no higher than the Normal font's descent
+        // and the row padding less a pixel: 19 + 7 px for Arial 11 without
+        // its VDMX (434/2048 of 92 ppem).
+        let floor = bottom_floor(&FontMetrics::arial(11.04), 1.0);
+        assert!((floor - 26.0 * PX).abs() < 1e-4, "{floor}");
     }
 }
