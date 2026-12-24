@@ -55,6 +55,24 @@ impl Shown {
 const TOP_PAD: f32 = 0.48;
 /// Text is clipped this far inside the cell's edges (inside a thin border).
 const EDGE_INSET: f32 = 0.48;
+/// How far Excel stretches the page across and down: it lays the page out
+/// in printer pixels and maps them to points as if
+/// the paper were one pixel narrower and one shorter than it is: A4's 4961
+/// by 7016 pixels at 600 dpi fill 595.32 by 841.92 pt as 4960 by 7015, from
+/// the top left corner. Cell edges drift 0.1 px per column (+0.83 px over 8
+/// columns of `xlsx/probe-center`), text 0.02 pt down 97 pt below the top.
+/// A page centred horizontally keeps whole pixels across (`parse-basics`,
+/// `probe-pagination`), though centred vertically it stretches down
+/// (docs/MEASUREMENTS.md, "Grade impressa").
+fn device_stretch(w: f32, h: f32, centered_across: bool) -> (f32, f32) {
+    let stretch = |pt: f32| {
+        let px = (pt * PRINT_DPI / 72.0).round();
+        if px > 1.0 { px / (px - 1.0) } else { 1.0 }
+    };
+    let sx = if centered_across { 1.0 } else { stretch(w) };
+    (sx, stretch(h))
+}
+
 /// Centred text that does not wrap sits this many printer pixels right of
 /// the middle of its cell, in any font, size, column width and print scale
 /// (docs/MEASUREMENTS.md, "Desenho das células"; `xlsx/probe-center`).
@@ -848,6 +866,20 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         for page in &layout.pages {
             deadline.check()?;
             let mut content = Content::new();
+            content.save_state();
+            let stretch = device_stretch(
+                page.width,
+                page.height,
+                sheet.print_options.horizontal_centered,
+            );
+            content.transform([
+                stretch.0,
+                0.0,
+                0.0,
+                stretch.1,
+                0.0,
+                page.height * (1.0 - stretch.1),
+            ]);
             for (b, block) in page.blocks.iter().enumerate() {
                 // Pictures print with the body, not in repeated titles.
                 let body = b + 1 == page.blocks.len();
@@ -863,6 +895,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     grid: &grid,
                     pictures: if body { sheet_pictures } else { &[] },
                     picture_scale: (*col_scale, *row_scale),
+                    stretch,
                 };
                 drawer.draw(&mut content);
             }
@@ -887,6 +920,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 &fonts,
                 wb,
             );
+            content.restore_state();
             sheet_page += 1;
             doc.add_page([page.width, page.height], content, &resources);
         }
@@ -1030,6 +1064,8 @@ struct PageDrawer<'a> {
     pictures: &'a [(Anchor, String)],
     /// Printed points per stored point, across and down.
     picture_scale: (f32, f32),
+    /// The page's [`device_stretch`], which pictures' sizes escape.
+    stretch: (f32, f32),
 }
 
 impl PageDrawer<'_> {
@@ -1166,6 +1202,9 @@ impl PageDrawer<'_> {
             if w <= 0.0 || h <= 0.0 || x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0 {
                 continue;
             }
+            // Excel prints the picture in whole pixels: only its place
+            // stretches with the page (`probe-images`: 627 px wide, 75.24 pt).
+            let (w, h) = (w / self.stretch.0, h / self.stretch.1);
             // Grid space is y down: the image's top row goes at `y`.
             content.save_state();
             content.transform([w, 0.0, 0.0, -h, x, y + h]);

@@ -402,8 +402,7 @@ Conclusões (Excel pt-BR):
   (`#,##0 ;(#,##0)` alinhado à direita termina um espaço antes da borda; o
   `_)` também numa seção de texto, `_(@_)`). Desenhamos o caractere como
   um span medido e não desenhado. No `probe-number-formats` as frações
-  erravam até 6,8 pt e os `_)` 0,9 pt; agora sobra só o desvio das
-  colunas.
+  erravam até 6,8 pt e os `_)` 0,9 pt; agora ficam a 0,02 pt.
 - **Datas**: serial 0 é `00/01/1900` e 60 é `29/02/1900`; o dia da semana
   conta o serial 1 como domingo. Fora de 0 ≤ serial < 2958466 (31/12/9999),
   `####` na largura da célula. O tempo arredonda para a menor unidade
@@ -464,6 +463,19 @@ Conclusões:
 - As margens não escalam: a coluna A começa na margem esquerda.
 - A imagem de `probe-images` impressa 4,5 % maior é a mesma escala das
   colunas (47/45 em Aptos Narrow 11).
+- **Do pixel ao ponto**: as larguras impressas são pixels inteiros, mas o
+  PDF as converte como se a folha tivesse um pixel a menos em cada
+  direção: A4, 4961 × 7016 px a 600 dpi, vira 595,32 × 841,92 pt como
+  4960 × 7015, a partir do canto superior esquerdo (×1,0002 na horizontal,
+  ×1,00014 na vertical). As divisas se afastam 0,1 px por coluna (+0,83 px
+  em 8 colunas de `probe-center`, folha 2) e o texto desce 0,02 pt a
+  97 pt do topo. Com `horizontalCentered` a horizontal fica em pixels
+  inteiros (`parse-basics`, páginas 4 a 7 de `probe-pagination`); a
+  centralização vertical não muda a vertical. As imagens também ficam em
+  pixels inteiros (627 px de largura, 75,24 pt): só a posição escala. Com
+  isso, as divisas de todas as fixtures ficam a ±0,17 px (o arredondamento
+  a 0,01 pt do PDF) e o erro médio de x do texto cai de 0,02–0,06 pt para
+  menos de 0,01 pt.
 
 ## Desenho das células
 
@@ -511,7 +523,8 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   desenhados são os mesmos; parte das linhas sai 1 px antes ou depois
   (2 ou 4 px à direita), sem relação com a largura de contorno, a largura
   na tela (96 ou 120 dpi) nem os recuos laterais dos glifos. Na folha 4
-  sobra até 0,6 px na maioria das linhas (com o desvio das colunas) e
+  sobra até 0,6 px na maioria das linhas (com o desvio das colunas, já
+  corrigido: "Grade impressa") e
   de 0,8 a 1,6 px em 16 de 147; o `probe-wrap` fica a 0,14 pt.
 - **Texto na vertical** (`probe-text-vertical`: linhas fixas de 90 pt,
   Calibri e Arial de 8 a 60 pt, Normal Calibri 11; repetido com a Normal
