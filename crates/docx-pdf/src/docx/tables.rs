@@ -150,10 +150,48 @@ impl CondFormat {
         self.shading = cond.shading.or(self.shading);
         self.bold = cond.bold.or(self.bold);
         self.italic = cond.italic.or(self.italic);
-        self.color = cond.color.or(self.color);
+        self.color = cond.color.map(|c| c.unwrap_or([0, 0, 0])).or(self.color);
         self.font_size = cond.font_size.or(self.font_size);
         self.font_name = cond.font_name.clone().or(self.font_name.take());
     }
+}
+
+/// How far Word lifts a `vertAnchor="text"` table for its `tblpYSpec`, in
+/// points. The spec ignores the attribute under a text anchor, but Word lifts
+/// the table a quarter point per value past "top" and moves the line before
+/// it below the table (probe 2026-12-11, a 100pt table after a two-line
+/// paragraph: top 0, center 0.25, bottom 0.5, inside 0.75, outside 1pt;
+/// inline is an ordinary text anchor; trnava's "outside" table).
+fn text_relative_lift(y_spec: Option<&str>) -> Option<f32> {
+    match y_spec? {
+        "top" => Some(0.0),
+        "center" => Some(0.25),
+        "bottom" => Some(0.5),
+        "inside" => Some(0.75),
+        "outside" => Some(1.0),
+        _ => None,
+    }
+}
+
+/// A row whose cells are all vertically merged and all hide their marks is
+/// as tall as its end-of-row mark at least, an empty paragraph in the default
+/// paragraph style (Word online probes 2026-12-10 on
+/// sungurlare_school_lunch_tender_list's menu titles: such rows are 25.44pt
+/// under Calibri 11 / 1.15 / 10pt after, 15.44 with no space after, 38.08
+/// under 20pt; without hideMark, or unmerged, the cells size the row).
+fn row_end_mark<R: Read + Seek>(
+    cells: &[TableCell],
+    ctx: &mut ParseContext<'_, R>,
+    lists: &mut ListCounters,
+) -> Option<Box<crate::model::Paragraph>> {
+    if cells.is_empty()
+        || !cells
+            .iter()
+            .all(|c| c.hide_mark && c.v_merge != VMerge::None)
+    {
+        return None;
+    }
+    super::paragraph::default_mark_paragraph(ctx, lists, &Default::default()).map(Box::new)
 }
 
 pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
@@ -274,6 +312,8 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
         let h_position = match tblp.attribute((WML_NS, "tblpXSpec")) {
             Some("center") => HorizontalPosition::AlignCenter,
             Some("right") => HorizontalPosition::AlignRight,
+            Some("inside") => HorizontalPosition::AlignInside,
+            Some("outside") => HorizontalPosition::AlignOutside,
             Some(_) => HorizontalPosition::AlignLeft,
             None => {
                 let offset = twips_attr(tblp, "tblpX").unwrap_or(0.0);
@@ -284,6 +324,11 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
         let bottom_from_text = twips_attr(tblp, "bottomFromText").unwrap_or(0.0);
         let left_from_text = twips_attr(tblp, "leftFromText").unwrap_or(0.0);
         let right_from_text = twips_attr(tblp, "rightFromText").unwrap_or(0.0);
+        let lift = if v_anchor == "text" {
+            text_relative_lift(tblp.attribute((WML_NS, "tblpYSpec")))
+        } else {
+            None
+        };
         TablePosition {
             allow_overlap: tbl_pr
                 .and_then(|pr| wml(pr, "tblOverlap"))
@@ -297,6 +342,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
             bottom_from_text,
             left_from_text,
             right_from_text,
+            text_relative_lift: lift,
         }
     });
 
@@ -523,6 +569,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                 },
                 own_top: None,
                 own_bottom: None,
+                ..Default::default()
             });
 
             // Apply conditional formatting overrides from tblStylePr.
@@ -602,8 +649,26 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                     right: border_or_fallback(parse_cell_border_right(bdr), cond.borders.right),
                     own_top: None,
                     own_bottom: None,
+                    ..Default::default()
                 })
                 .unwrap_or(cond.borders);
+            // A row starting or ending a page its table breaks across draws
+            // the table's outer edge there, or the cell's own.
+            let tc_borders = tc_pr.and_then(|pr| wml(pr, "tcBorders"));
+            let outer = |edge: &str, table_edge: Option<CellBorder>| {
+                let table_edge = table_edge.unwrap_or_default();
+                tc_borders.map_or(table_edge, |bdr| {
+                    border_or_fallback(parse_cell_border(bdr, edge), table_edge)
+                })
+            };
+            let borders = CellBorders {
+                page_top: outer("top", row_effective_tbl_borders.as_ref().map(|tb| tb.top)),
+                page_bottom: outer(
+                    "bottom",
+                    row_effective_tbl_borders.as_ref().map(|tb| tb.bottom),
+                ),
+                ..borders
+            };
 
             // Inline shading overrides conditional shading. An explicit fill
             // color wins; otherwise a pattern fill (stripes/cross/pctNN) with an
@@ -753,19 +818,34 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                         &numbering,
                         &ctx.styles.defaults,
                     );
-                    super::apply_indent_chars(
-                        &mut indents,
-                        indent_chars,
-                        super::paragraph::indent_char_widths(
-                            &runs,
-                            para_style,
-                            &ctx.styles,
-                            ctx.grid_char_delta,
-                        ),
+                    let char_widths = super::paragraph::indent_char_widths(
+                        &runs,
+                        para_style,
+                        &ctx.styles,
+                        ctx.grid_char_delta,
+                    );
+                    let chars_counts =
+                        super::apply_indent_chars(&mut indents, indent_chars, char_widths);
+                    let scaled_chars_indent = super::paragraph::scaled_chars_indent(
+                        &runs,
+                        chars_counts,
+                        char_widths.1 - ctx.grid_char_delta,
                     );
                     let (indent_left, indent_right, indent_hanging, indent_first_line) = indents;
-                    let num_tab_stop =
-                        super::paragraph::num_tab_override(ppr).or(numbering.tab_stop);
+                    // w:bidi mirrors a cell paragraph as it does a body one
+                    // (`paragraph::build_paragraph`): dhivehi's cell text
+                    // starts at the cell's right edge.
+                    let bidi = super::paragraph::paragraph_bidi(ppr, para_style, ctx);
+                    let (alignment, indent_left, indent_right) = if bidi {
+                        (
+                            super::paragraph::mirrored(alignment),
+                            indent_right,
+                            indent_left,
+                        )
+                    } else {
+                        (alignment, indent_left, indent_right)
+                    };
+                    let num_tab_stop = super::paragraph::num_tab_stop(ppr, numbering.tab_stop);
                     let (auto_space_de, auto_space_dn) =
                         super::paragraph::auto_space(ppr, para_style);
                     let space_before =
@@ -793,7 +873,18 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                     } else {
                         space_after
                     };
-                    let tab_stops = super::resolve_tab_stops(ppr, para_style);
+                    let mut tab_stops = super::resolve_tab_stops(ppr, para_style);
+                    // As in the body: carbon_farming's "(a)<tab>" cells hang 284
+                    // twips with no tab stops, and Word starts the text there,
+                    // not at the next default stop. Stops count from the start
+                    // edge, so the indent is the unmirrored one.
+                    if !ctx.styles.defaults.no_indent_as_num_tab {
+                        super::paragraph::add_hanging_tab_stop(
+                            &mut tab_stops,
+                            indents.0,
+                            indent_hanging,
+                        );
+                    }
                     cell_blocks.push(Block::Paragraph(Paragraph {
                         deleted_text: parsed.deleted_text,
                         widow_control: super::paragraph::widow_control(
@@ -812,6 +903,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                         indent_right,
                         indent_hanging,
                         indent_first_line,
+                        scaled_chars_indent,
                         num_level_tab_stop: num_tab_stop,
                         no_indent_num_tab: ctx.styles.defaults.no_indent_as_num_tab,
                         horizontal_rule: parsed.horizontal_rule,
@@ -847,8 +939,10 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                         frame_props: super::parse_frame_props(
                             ppr,
                             para_style.and_then(|s| s.frame_attrs.as_ref()),
+                            ctx.styles.defaults.frames_default_to_text,
                         ),
                         bookmarks: super::paragraph::bookmark_names(p),
+                        bidi,
                         ..numbering.into_paragraph()
                     }));
                     super::paragraph::merge_field_code_paragraphs(&mut cell_blocks);
@@ -884,8 +978,10 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
             });
             grid_col += grid_span as usize;
         }
+        let end_mark = row_end_mark(&cells, ctx, lists);
         rows.push(TableRow {
             cells,
+            end_mark,
             grid_before,
             height: row_height,
             height_exact,
@@ -936,6 +1032,85 @@ fn fit_cell_text(blocks: &mut [Block]) {
                     id: CELL_FIT_ID,
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn text_anchored_relative_y_spec_lifts_by_quarter_points() {
+        use super::text_relative_lift;
+        assert_eq!(text_relative_lift(Some("top")), Some(0.0));
+        assert_eq!(text_relative_lift(Some("outside")), Some(1.0));
+        assert_eq!(text_relative_lift(Some("inline")), None);
+        assert_eq!(text_relative_lift(None), None);
+    }
+
+    use super::WML_NS;
+    use crate::model::Block;
+
+    #[test]
+    fn cell_paragraph_takes_the_implicit_stop_at_its_hanging_indent() {
+        let stops = |ppr: &str, compat: &str| {
+            let doc = crate::docx::parse_parts(&[
+                (
+                    "word/document.xml",
+                    &format!(
+                        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>(a)</w:t><w:tab/><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>"#
+                    ),
+                ),
+                (
+                    "word/settings.xml",
+                    &format!(
+                        r#"<w:settings xmlns:w="{WML_NS}"><w:compat>{compat}</w:compat></w:settings>"#
+                    ),
+                ),
+            ]);
+            let Block::Table(t) = &doc.sections[0].blocks[0] else {
+                panic!("expected a table");
+            };
+            let Block::Paragraph(p) = &t.rows[0].cells[0].content[0] else {
+                panic!("expected a paragraph");
+            };
+            p.tab_stops.iter().map(|s| s.position).collect::<Vec<_>>()
+        };
+        let hanging = r#"<w:ind w:left="980" w:right="200" w:hanging="980"/>"#;
+        assert_eq!(stops(hanging, ""), [49.0]);
+        // wa_child_services_regulations' "<tab>(i)<tab>" keeps its own stop too.
+        let with_stop = format!(r#"<w:tabs><w:tab w:val="left" w:pos="500"/></w:tabs>{hanging}"#);
+        assert_eq!(stops(&with_stop, ""), [25.0, 49.0]);
+        assert_eq!(stops(&format!("<w:bidi/>{hanging}"), ""), [49.0]);
+        assert!(stops(r#"<w:ind w:left="980"/>"#, "").is_empty());
+        assert!(stops(hanging, "<w:doNotUseIndentAsNumberingTabStop/>").is_empty());
+    }
+
+    #[test]
+    fn merged_rows_that_hide_their_marks_keep_an_end_mark() {
+        let row = |tc_pr: &str| {
+            format!(
+                r#"<w:tr><w:tc><w:tcPr>{tc_pr}</w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/>{}</w:tcPr><w:p/></w:tc></w:tr>"#,
+                if tc_pr.contains("hideMark") {
+                    "<w:hideMark/>"
+                } else {
+                    ""
+                }
+            )
+        };
+        for (tc_pr, marked) in [
+            (r#"<w:vMerge w:val="restart"/><w:hideMark/>"#, true),
+            (r#"<w:vMerge w:val="restart"/>"#, false),
+            ("<w:hideMark/>", false),
+        ] {
+            let doc = crate::docx::parse_document_xml(&format!(
+                r#"<w:document xmlns:w="{WML_NS}"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}</w:tbl><w:sectPr/></w:body></w:document>"#,
+                row(tc_pr)
+            ));
+            let Block::Table(t) = &doc.sections[0].blocks[0] else {
+                panic!("expected a table");
+            };
+            assert_eq!(t.rows[0].end_mark.is_some(), marked, "{tc_pr}");
         }
     }
 }

@@ -4,14 +4,14 @@ use super::canvas::Content;
 
 use crate::model::{
     ArrowEnd, ConnectorShape, ConnectorType, FloatingImage, HRelativeFrom, HorizontalPosition,
-    SectionProperties, Span, VRelativeFrom, VerticalPosition, WrapType,
+    LineEnd, LineEndSize, SectionProperties, Span, VRelativeFrom, VerticalPosition, WrapType,
 };
 
 use super::color::{fill_rgb, stroke_rgb};
-use super::helpers::draw_circle;
 use super::tagging::Tags;
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_h_position(
     h_relative_from: HRelativeFrom,
     h_position: &HorizontalPosition,
@@ -20,13 +20,14 @@ pub(crate) fn resolve_h_position(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> f32 {
     let (origin, area_width) = match h_relative_from {
         HRelativeFrom::Page => (0.0, sp.page_width),
         HRelativeFrom::Column => (col_x, col_w),
         HRelativeFrom::Margin => (sp.margin_left, text_width),
     };
-    h_position.place(origin, area_width, obj)
+    h_position.on_page(sheet).place(origin, area_width, obj)
 }
 
 pub(super) fn resolve_fi_x(
@@ -35,6 +36,7 @@ pub(super) fn resolve_fi_x(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> f32 {
     let x = resolve_h_position(
         fi.h_relative_from,
@@ -44,6 +46,7 @@ pub(super) fn resolve_fi_x(
         col_x,
         col_w,
         text_width,
+        sheet,
     );
     // A wrapping picture wider than the page starts at its left edge (probe
     // p20d, 621pt at column -71.5pt on a 612pt page: x 0; an external corpus
@@ -64,10 +67,11 @@ pub(super) fn wraps_in_column(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     fi.wrap_type.wraps_beside()
-        && side_gaps(fi, sp, col_x, col_w, text_width).is_some()
-        && !image_blocks_band(fi, sp, col_x, col_w, text_width)
+        && side_gaps(fi, sp, col_x, col_w, text_width, sheet).is_some()
+        && !image_blocks_band(fi, sp, col_x, col_w, text_width, sheet)
 }
 
 /// The free room left and right of a float in the column, None when the
@@ -78,8 +82,9 @@ pub(super) fn side_gaps(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> Option<(f32, f32)> {
-    let (left, right) = raw_side_gaps(fi, sp, col_x, col_w, text_width);
+    let (left, right) = raw_side_gaps(fi, sp, col_x, col_w, text_width, sheet);
     (left < col_w && right < col_w).then_some((left, right))
 }
 
@@ -89,8 +94,9 @@ fn raw_side_gaps(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> (f32, f32) {
-    let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+    let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, sheet);
     let left = fi_x - fi.dist_left - col_x;
     let right = col_x + col_w - (fi_x + fi.image.display_width + fi.dist_right);
     (left, right)
@@ -106,8 +112,9 @@ pub(super) fn no_strip_beside(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> bool {
-    let (left, right) = raw_side_gaps(fi, sp, col_x, col_w, text_width);
+    let (left, right) = raw_side_gaps(fi, sp, col_x, col_w, text_width, sheet);
     let (l, r) = polygon_edges(fi);
     (left + l).max(right + fi.image.display_width - r) < super::MIN_EMPTY_STRIP
 }
@@ -149,16 +156,17 @@ pub(super) fn image_blocks_band(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     if fi.v_relative_from == VRelativeFrom::Paragraph
-        || side_gaps(fi, sp, col_x, col_w, text_width).is_none()
+        || side_gaps(fi, sp, col_x, col_w, text_width, sheet).is_none()
     {
         return false;
     }
     match fi.wrap_type {
         WrapType::TopAndBottom => true,
         WrapType::Square | WrapType::Tight | WrapType::Through => {
-            no_strip_beside(fi, sp, col_x, col_w, text_width)
+            no_strip_beside(fi, sp, col_x, col_w, text_width, sheet)
         }
         _ => false,
     }
@@ -175,7 +183,7 @@ pub(super) fn image_band(fi: &FloatingImage, sp: &SectionProperties) -> (f32, f3
 }
 
 pub(crate) fn resolve_fi_y_top(fi: &FloatingImage, sp: &SectionProperties, slot_top: f32) -> f32 {
-    let span = fi.effect_extent.vertical(fi.image.display_height);
+    let span = fi.v_span();
     // sample500kB's picture tops its anchor paragraph, 89pt below the margin;
     // a paragraph-relative picture centred or bottom-aligned keeps the margin
     // area, unlike a text box, which aligns on its paragraph.
@@ -195,9 +203,11 @@ pub(crate) fn resolve_fi_y_top(fi: &FloatingImage, sp: &SectionProperties, slot_
 /// floating image with a higher relativeHeight paints above a shape with a
 /// lower one (annotation #191 — a cursor icon was hidden behind a bar shape
 /// because images painted into the page content stream, always below deferred
-/// shapes).
+/// shapes). Only the floats `keep` selects are drawn; XObject names stay keyed
+/// by each float's index in the whole paragraph.
 pub(super) fn render_floating_images(
     floating_images: &[FloatingImage],
+    keep: impl Fn(&FloatingImage) -> bool,
     global_block_idx: usize,
     pdf_names: &HashMap<(usize, usize), String>,
     effect_pdf_names: &HashMap<(usize, usize), super::images::EffectXObjs>,
@@ -210,8 +220,12 @@ pub(super) fn render_floating_images(
     front: &mut Vec<(u32, Content)>,
     tags: &mut Tags,
     page: usize,
+    sheet: usize,
 ) {
     for (fi_idx, fi) in floating_images.iter().enumerate() {
+        if !keep(fi) {
+            continue;
+        }
         let mut buf = super::tagging::artifact_content();
         if render_one_floating_image(
             fi,
@@ -227,6 +241,7 @@ pub(super) fn render_floating_images(
             &mut buf,
             tags,
             page,
+            sheet,
         ) {
             let layer = if fi.behind_doc {
                 &mut *behind
@@ -257,12 +272,13 @@ fn render_one_floating_image(
     // `content` must be inside the default artifact.
     tags: &mut Tags,
     page: usize,
+    sheet: usize,
 ) -> bool {
     let Some(pdf_name) = pdf_names.get(&(global_block_idx, fi_idx)) else {
         return false;
     };
     let img = &fi.image;
-    let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+    let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, sheet);
     let fi_y_top = anchor.fi_y_top(fi, sp);
     let fi_y_bottom = fi_y_top - img.display_height;
 
@@ -313,15 +329,14 @@ fn render_one_floating_image(
         fi_fx,
     );
 
-    if let Some(sc) = img.stroke_color {
+    if let Some(outline) = img.outline {
         super::shape_path::stroke_image_border(
             content,
             fi_x,
             fi_y_bottom,
             img.display_width,
             img.display_height,
-            sc,
-            img.stroke_width,
+            outline,
             img.clip_geometry.as_ref(),
         );
     }
@@ -368,6 +383,7 @@ pub(super) fn connector_top_left(
     col_w: f32,
     text_width: f32,
     slot_top: f32,
+    sheet: usize,
 ) -> (f32, f32) {
     let x = resolve_h_position(
         conn.h_relative_from,
@@ -377,6 +393,7 @@ pub(super) fn connector_top_left(
         col_x,
         col_w,
         text_width,
+        sheet,
     );
     let y = super::header_footer::resolve_tb_y_top(
         conn.v_relative_from,
@@ -386,6 +403,20 @@ pub(super) fn connector_top_left(
         slot_top,
     );
     (x, y)
+}
+
+/// The unit direction in which a straight connector's compound lines are
+/// offset (PDF y up). Word takes the left of the unflipped line, drawn from
+/// the top-left to the bottom-right corner, and mirrors that with the flips:
+/// a thickThin line keeps its thick line on top whichever way it runs
+/// (picture-connector-outline-compound).
+fn compound_normal(width: f32, height: f32, flip_h: bool, flip_v: bool) -> (f32, f32) {
+    let len = width.hypot(height);
+    if len < 1e-6 {
+        return (0.0, 1.0);
+    }
+    let (nx, ny) = (height / len, width / len);
+    (if flip_h { -nx } else { nx }, if flip_v { -ny } else { ny })
 }
 
 pub(super) fn render_connector(conn: &ConnectorShape, content: &mut Content, cx: f32, cy: f32) {
@@ -401,129 +432,220 @@ pub(super) fn render_connector(conn: &ConnectorShape, content: &mut Content, cx:
                 (false, true) => (cx, cy - conn.height, cx + conn.width, cy),
                 (true, true) => (cx + conn.width, cy - conn.height, cx, cy),
             };
-            content.move_to(x0, y0);
-            content.line_to(x1, y1);
-            content.stroke();
-            if conn.head_end != ArrowEnd::None {
-                draw_arrow_head(
-                    content,
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    conn.head_end,
-                    conn.stroke_color,
-                    conn.stroke_width,
-                );
+            let w = conn.stroke_width;
+            let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            // The shaft stops where each end's decoration takes over.
+            let (head_cut, tail_cut) = (
+                line_end_dims(conn.head_end, w).shaft_cut,
+                line_end_dims(conn.tail_end, w).shaft_cut,
+            );
+            if len > 0.001 && head_cut + tail_cut < len {
+                let (ux, uy) = ((x1 - x0) / len, (y1 - y0) / len);
+                let (nx, ny) = compound_normal(conn.width, conn.height, *flip_h, *flip_v);
+                // Every parallel line ends where a single line would: flat
+                // ends, the arrowheads drawn once at the full width.
+                for &(offset, thickness) in conn.stroke_compound.lines() {
+                    let (ox, oy) = (nx * offset * w, ny * offset * w);
+                    if thickness != 1.0 {
+                        content.set_line_width(thickness * w);
+                    }
+                    content.move_to(x0 + ux * head_cut + ox, y0 + uy * head_cut + oy);
+                    content.line_to(x1 - ux * tail_cut + ox, y1 - uy * tail_cut + oy);
+                    content.stroke();
+                }
+                content.set_line_width(w);
             }
-            if conn.tail_end != ArrowEnd::None {
-                draw_arrow_head(
-                    content,
-                    x1,
-                    y1,
-                    x0,
-                    y0,
-                    conn.tail_end,
-                    conn.stroke_color,
-                    conn.stroke_width,
-                );
-            }
+            draw_line_end(
+                content,
+                (x0, y0),
+                (x1, y1),
+                conn.head_end,
+                conn.stroke_color,
+                w,
+            );
+            draw_line_end(
+                content,
+                (x1, y1),
+                (x0, y0),
+                conn.tail_end,
+                conn.stroke_color,
+                w,
+            );
         }
         ConnectorType::Arc {
             start_angle,
             end_angle,
             rotation,
         } => {
-            render_arc(
-                content,
-                cx,
-                cy,
-                conn.width,
-                conn.height,
-                *start_angle,
-                *end_angle,
-                *rotation,
-            );
+            // The arc runs clockwise, so outward is to the left of travel, as
+            // for a closed preset.
+            for &(offset, thickness) in conn.stroke_compound.lines() {
+                let o = offset * conn.stroke_width;
+                if thickness != 1.0 {
+                    content.set_line_width(thickness * conn.stroke_width);
+                }
+                render_arc(
+                    content,
+                    cx - o,
+                    cy + o,
+                    conn.width + 2.0 * o,
+                    conn.height + 2.0 * o,
+                    *start_angle,
+                    *end_angle,
+                    *rotation,
+                );
+            }
         }
     }
 
     content.restore_state();
 }
 
-fn draw_arrow_head(
+/// A line end's size and how far the line stops short of its end point.
+struct LineEndDims {
+    /// Along the line: the tip to the back (centred on the end point for a
+    /// diamond or oval).
+    length: f32,
+    /// Across the line, each side of it.
+    half_width: f32,
+    shaft_cut: f32,
+}
+
+/// Word's line-end geometry, measured from its export (arrow probe
+/// 2026-12-11: 0.25-6pt lines, every w/len at 0.75 and 3pt). Sizes scale
+/// with the line width but never with less than 2pt. A closed end is
+/// sm/med/lg = 2/3/5 of that across and along (6 x 6 at 0.75pt med, 15 x 6
+/// at 3pt len lg w sm). The open arrow is a V stroked at the line width,
+/// round-capped, its outer point on the end point; its centre line runs
+/// 2/3/4.5 back and 2.5/3.5/5 across (cap centres 6.74 back, 3.5 out at
+/// 0.75pt med/med). The line stops at the V's apex, half a unit inside a
+/// triangle, at a stealth's notch (1/2/3 units back by its length), and runs
+/// on under a diamond or oval.
+fn line_end_dims(end: LineEnd, w: f32) -> LineEndDims {
+    use LineEndSize::{Large, Medium, Small};
+    let unit = w.max(2.0);
+    let open = end.kind == ArrowEnd::Arrow;
+    let length = unit
+        * match end.length {
+            Small => 2.0,
+            Medium => 3.0,
+            Large if open => 4.5,
+            Large => 5.0,
+        };
+    let across = match end.width {
+        Small if open => 2.5,
+        Small => 2.0,
+        Medium if open => 3.5,
+        Medium => 3.0,
+        Large => 5.0,
+    };
+    let half_width = unit * across / 2.0;
+    let shaft_cut = match end.kind {
+        ArrowEnd::None | ArrowEnd::Diamond | ArrowEnd::Oval => 0.0,
+        ArrowEnd::Arrow => open_arrow_apex_inset(length, half_width, w),
+        ArrowEnd::Triangle => length - unit / 2.0,
+        ArrowEnd::Stealth => {
+            unit * match end.length {
+                Small => 1.0,
+                Medium => 2.0,
+                Large => 3.0,
+            }
+        }
+    };
+    LineEndDims {
+        length,
+        half_width,
+        shaft_cut,
+    }
+}
+
+/// How far behind the end point an open arrow's centre-line apex sits: the
+/// stroke's outer miter reaches the end point.
+fn open_arrow_apex_inset(length: f32, half_width: f32, w: f32) -> f32 {
+    let sin = half_width / length.hypot(half_width);
+    w / 2.0 / sin
+}
+
+fn draw_line_end(
     content: &mut Content,
-    tip_x: f32,
-    tip_y: f32,
-    other_x: f32,
-    other_y: f32,
-    end_type: ArrowEnd,
+    (tip_x, tip_y): (f32, f32),
+    (other_x, other_y): (f32, f32),
+    end: LineEnd,
     color: [u8; 3],
-    stroke_width: f32,
+    w: f32,
 ) {
     let dx = tip_x - other_x;
     let dy = tip_y - other_y;
     let len = (dx * dx + dy * dy).sqrt();
-    if len < 0.001 {
+    if end.kind == ArrowEnd::None || len < 0.001 {
         return;
     }
-    let ux = dx / len;
-    let uy = dy / len;
-    // Word's "med" arrow: width ~4.5x stroke, length ~4.5x stroke (heuristic)
-    let arrow_len = (stroke_width * 4.5).max(3.0);
-    let arrow_half = (stroke_width * 2.5).max(1.5);
-
-    // Base point: along the line, behind the tip
-    let bx = tip_x - ux * arrow_len;
-    let by = tip_y - uy * arrow_len;
-    // Perpendicular
-    let px = -uy;
-    let py = ux;
-
-    let p1x = bx + px * arrow_half;
-    let p1y = by + py * arrow_half;
-    let p2x = bx - px * arrow_half;
-    let p2y = by - py * arrow_half;
+    let (ux, uy) = (dx / len, dy / len);
+    let (px, py) = (-uy, ux);
+    let dims = line_end_dims(end, w);
+    let (l, hw) = (dims.length, dims.half_width);
+    // A point `back` behind the tip and `side` across the line.
+    let at = |back: f32, side: f32| (tip_x - ux * back + px * side, tip_y - uy * back + py * side);
 
     content.save_state();
-    match end_type {
+    fill_rgb(content, color);
+    match end.kind {
         ArrowEnd::Arrow => {
-            // Open arrow: two strokes from tip
-            content.move_to(p1x, p1y);
-            content.line_to(tip_x, tip_y);
-            content.line_to(p2x, p2y);
+            let apex = dims.shaft_cut;
+            let (ax, ay) = at(apex, 0.0);
+            let (b1x, b1y) = at(apex + l, hw);
+            let (b2x, b2y) = at(apex + l, -hw);
+            content.set_line_cap(pdf_writer::types::LineCapStyle::RoundCap);
+            content.set_line_join(pdf_writer::types::LineJoinStyle::MiterJoin);
+            content.set_miter_limit(10.0);
+            content.move_to(b1x, b1y);
+            content.line_to(ax, ay);
+            content.line_to(b2x, b2y);
             content.stroke();
         }
         ArrowEnd::Triangle | ArrowEnd::Stealth => {
-            fill_rgb(content, color);
+            let (p1x, p1y) = at(l, hw);
+            let (p2x, p2y) = at(l, -hw);
             content.move_to(tip_x, tip_y);
             content.line_to(p1x, p1y);
-            if matches!(end_type, ArrowEnd::Stealth) {
-                let mid_x = bx + ux * (arrow_len * 0.35);
-                let mid_y = by + uy * (arrow_len * 0.35);
-                content.line_to(mid_x, mid_y);
+            if end.kind == ArrowEnd::Stealth {
+                let (nx, ny) = at(dims.shaft_cut, 0.0);
+                content.line_to(nx, ny);
             }
             content.line_to(p2x, p2y);
             content.close_path();
             content.fill_nonzero();
         }
         ArrowEnd::Diamond => {
-            fill_rgb(content, color);
-            let mid_x = tip_x - ux * (arrow_len * 0.5);
-            let mid_y = tip_y - uy * (arrow_len * 0.5);
-            let back_x = tip_x - ux * arrow_len;
-            let back_y = tip_y - uy * arrow_len;
-            content.move_to(tip_x, tip_y);
-            content.line_to(mid_x + px * arrow_half, mid_y + py * arrow_half);
-            content.line_to(back_x, back_y);
-            content.line_to(mid_x - px * arrow_half, mid_y - py * arrow_half);
+            let points = [
+                at(-l / 2.0, 0.0),
+                at(0.0, hw),
+                at(l / 2.0, 0.0),
+                at(0.0, -hw),
+            ];
+            content.move_to(points[0].0, points[0].1);
+            for (x, y) in &points[1..] {
+                content.line_to(*x, *y);
+            }
             content.close_path();
             content.fill_nonzero();
         }
         ArrowEnd::Oval => {
-            fill_rgb(content, color);
-            let cx = tip_x - ux * (arrow_len * 0.5);
-            let cy = tip_y - uy * (arrow_len * 0.5);
-            draw_circle(content, cx, cy, arrow_half);
+            // An ellipse on the end point, its axes along and across the line.
+            const K: f32 = 0.552_284_8;
+            let (a, b) = (l / 2.0, hw);
+            let p = |u: f32, v: f32| at(-u, v);
+            let start = p(a, 0.0);
+            content.move_to(start.0, start.1);
+            for (c1, c2, end) in [
+                (p(a, b * K), p(a * K, b), p(0.0, b)),
+                (p(-a * K, b), p(-a, b * K), p(-a, 0.0)),
+                (p(-a, -b * K), p(-a * K, -b), p(0.0, -b)),
+                (p(a * K, -b), p(a, -b * K), p(a, 0.0)),
+            ] {
+                content.cubic_to(c1.0, c1.1, c2.0, c2.1, end.0, end.1);
+            }
+            content.close_path();
             content.fill_nonzero();
         }
         ArrowEnd::None => {}
@@ -607,6 +729,7 @@ pub(super) fn textbox_blocks_band(
     sp: &SectionProperties,
     (col_x, col_w): (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     if tb.v_relative_from == VRelativeFrom::Paragraph {
         return false;
@@ -614,7 +737,7 @@ pub(super) fn textbox_blocks_band(
     match tb.wrap_type {
         WrapType::TopAndBottom => true,
         WrapType::Square | WrapType::Tight => {
-            textbox_room_beside(tb, para, sp, (col_x, col_w), text_width)
+            textbox_room_beside(tb, para, sp, (col_x, col_w), text_width, sheet)
                 .is_some_and(|room| room < MIN_EMPTY_STRIP)
         }
         _ => false,
@@ -626,9 +749,10 @@ fn textbox_x(
     sp: &SectionProperties,
     (col_x, col_w): (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> f32 {
     let (rel, pos) = (tb.h_relative_from, &tb.h_position);
-    resolve_h_position(rel, pos, tb.h_span(), sp, col_x, col_w, text_width)
+    resolve_h_position(rel, pos, tb.h_span(), sp, col_x, col_w, text_width, sheet)
 }
 
 /// The rectangle (left, top, width, height; y from the page bottom) a text
@@ -641,8 +765,7 @@ fn textbox_wrap_rect(
     y_top: f32,
     h: f32,
 ) -> (f32, f32, f32, f32) {
-    let quarter = (tb.rotation_deg.rem_euclid(180.0) / 90.0).round() as i32 % 2 == 1;
-    if !quarter {
+    if !crate::model::quarter_turn(tb.rotation_deg) {
         return (x, y_top, tb.width_pt, h);
     }
     let (cx, cy) = (x + tb.width_pt / 2.0, y_top - h / 2.0);
@@ -659,9 +782,10 @@ fn textbox_span(
     sp: &SectionProperties,
     col: (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> WrapSpan {
     let anchor = sp.page_height - sp.margin_top;
-    let x = textbox_x(tb, sp, col, text_width);
+    let x = textbox_x(tb, sp, col, text_width, sheet);
     let (rel, pos) = (tb.v_relative_from, &tb.v_position);
     let y = header_footer::resolve_tb_y_top(rel, pos, tb.v_span(tb.height_pt), sp, anchor);
     let (left, top, w, h) = textbox_wrap_rect(tb, x, y, tb.height_pt);
@@ -676,8 +800,9 @@ fn picture_span(
     sp: &SectionProperties,
     (col_x, col_w): (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> WrapSpan {
-    let x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+    let x = resolve_fi_x(fi, sp, col_x, col_w, text_width, sheet);
     let y = resolve_fi_y_top(fi, sp, sp.page_height - sp.margin_top);
     (
         (x - fi.dist_left, x + fi.image.display_width + fi.dist_right),
@@ -698,10 +823,11 @@ pub(super) fn textbox_wraps_beside(
     sp: &SectionProperties,
     col: (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     !tb.on_line
         && tb.wrap_type.wraps_beside()
-        && textbox_room_beside(tb, para, sp, col, text_width)
+        && textbox_room_beside(tb, para, sp, col, text_width, sheet)
             .is_some_and(|room| room >= MIN_EMPTY_STRIP)
 }
 
@@ -713,9 +839,10 @@ pub(super) fn textbox_room_beside(
     sp: &SectionProperties,
     (col_x, col_w): (f32, f32),
     text_width: f32,
+    sheet: usize,
 ) -> Option<f32> {
     let col = (col_x, col_w);
-    let ((own_left, own_right), (top, bottom)) = textbox_span(tb, sp, col, text_width);
+    let ((own_left, own_right), (top, bottom)) = textbox_span(tb, sp, col, text_width, sheet);
     if own_left >= col_x + col_w || own_right <= col_x {
         return None;
     }
@@ -726,12 +853,12 @@ pub(super) fn textbox_room_beside(
         .textboxes
         .iter()
         .filter(|o| !std::ptr::eq(*o, tb) && !o.on_line && o.wrap_type.wraps_beside())
-        .map(|o| textbox_span(o, sp, col, text_width))
+        .map(|o| textbox_span(o, sp, col, text_width, sheet))
         .chain(
             para.floating_images
                 .iter()
                 .filter(|fi| fi.wrap_type.wraps_beside())
-                .map(|fi| picture_span(fi, sp, col, text_width)),
+                .map(|fi| picture_span(fi, sp, col, text_width, sheet)),
         )
         .filter(|&(_, (t, b))| t > bottom && b < top);
     let mut free = vec![(col_x, col_x + col_w)];
@@ -764,13 +891,14 @@ pub(super) fn textbox_zones(
     text_width: f32,
     anchor: ParaAnchor,
     ctx: &RenderContext,
+    sheet: usize,
 ) -> Vec<FloatZone> {
     para.textboxes
         .iter()
-        .filter(|tb| textbox_wraps_beside(tb, para, sp, col, text_width))
+        .filter(|tb| textbox_wraps_beside(tb, para, sp, col, text_width, sheet))
         .map(|tb| {
             let top = anchor.drawing_top(false, tb.v_from_line);
-            textbox_zone(tb, sp, col, text_width, top, ctx)
+            textbox_zone(tb, sp, col, text_width, top, ctx, sheet)
         })
         .collect()
 }
@@ -784,11 +912,12 @@ fn textbox_zone(
     text_width: f32,
     anchor_top: f32,
     ctx: &RenderContext,
+    sheet: usize,
 ) -> FloatZone {
     let h = textbox_render::textbox_height(tb, ctx);
     let (rel, pos) = (tb.v_relative_from, &tb.v_position);
     let y_top = header_footer::resolve_tb_y_top(rel, pos, tb.v_span(h), sp, anchor_top);
-    FloatZone::for_textbox(tb, textbox_x(tb, sp, col, text_width), y_top, h)
+    FloatZone::for_textbox(tb, textbox_x(tb, sp, col, text_width, sheet), y_top, h)
 }
 
 /// The band (down from the page top) of a textbox that `textbox_blocks_band`.
@@ -799,8 +928,9 @@ pub(super) fn blocking_textbox_band(
     col: (f32, f32),
     text_width: f32,
     ctx: &RenderContext,
+    sheet: usize,
 ) -> Option<Band> {
-    if !textbox_blocks_band(tb, para, sp, col, text_width) {
+    if !textbox_blocks_band(tb, para, sp, col, text_width, sheet) {
         return None;
     }
     let h = textbox_render::textbox_height(tb, ctx);
@@ -859,6 +989,15 @@ pub(super) fn para_line_h(p: &Paragraph, ctx: &RenderContext) -> f32 {
 pub(super) const MIN_EMPTY_STRIP: f32 = 18.0;
 
 pub(super) const MIN_TABLE_SIDE_ROOM: f32 = 72.0;
+
+/// How far right of a body-level floating table's box (its right border's
+/// centre line) text beside it starts: the table's `float_wrap_gap`, with
+/// the line put on the nearest point of Word's 0.25pt device grid, which the
+/// drawing then stretches over the page (281.25 is drawn at 281.38). All the
+/// probes (see `float_wrap_gap`) land there.
+pub(super) fn table_text_gap(obj_right: f32, gap: f32) -> f32 {
+    super::line_render::quarter_pt(obj_right + gap) - obj_right
+}
 
 pub(crate) struct FloatTableExtent {
     pub(super) left: f32,
@@ -925,6 +1064,20 @@ pub(super) fn left_text_region(
         left,
         (float_left.min(col_right - para.indent_right) - left).max(0.0),
     )
+}
+
+/// The part of a line's height, from its top, that meets a float below it:
+/// from compatibility mode 15 the leading multiple line spacing adds under the
+/// text does not count, before it the whole line does (Word probes, Arial 10 at
+/// 1.5 lines: a float's top 12pt down leaves the 17.25pt line alone in mode 15,
+/// 11.25pt wraps it; mode 14 wraps it from 16.75pt). Annotation #120's caption
+/// stays above its float this way.
+pub(super) fn float_overlap_h(line_h: f32, leading: f32, compat_mode: u32) -> f32 {
+    if compat_mode < 15 {
+        line_h
+    } else {
+        line_h - leading
+    }
 }
 
 impl FloatZone {
@@ -998,6 +1151,23 @@ impl FloatZone {
             wrap_text: tb.wrap_text,
             para_relative: tb.v_relative_from == VRelativeFrom::Paragraph,
             from_table: false,
+        }
+    }
+
+    /// Whether a line `line_h` tall from `line_top` reaches down into the zone;
+    /// `box_h` of it (`float_overlap_h`) counts against a float.
+    ///
+    /// Word wraps a line beside a float however little that box enters it, for
+    /// page-, margin- and paragraph-anchored floats and polygons alike (Word
+    /// probes, a picture's top stepped 0.5pt through a line: 0.5pt in wraps,
+    /// boxes that meet do not).
+    /// ponytail: floating tables keep an unprobed 20% threshold (case40,
+    /// case45-47).
+    pub(super) fn reached_by(&self, line_top: f32, line_h: f32, box_h: f32) -> bool {
+        if self.from_table {
+            line_top - line_h < self.top_y - line_h * 0.2
+        } else {
+            line_top - box_h < self.top_y - 0.1
         }
     }
 
@@ -1372,6 +1542,7 @@ impl FloatingTablePos {
     /// Where a floating table goes: `tblpX`/`tblpXSpec` against its anchor
     /// column (`col_x`, `col_w`), `tblpY` below the page, the margin or the
     /// text (`text_y`: where its anchor paragraph's flow is).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve(
         table: &crate::model::Table,
         pos: &crate::model::TablePosition,
@@ -1380,7 +1551,9 @@ impl FloatingTablePos {
         col_w: f32,
         text_y: f32,
         ctx: &RenderContext,
+        sheet: usize,
     ) -> Self {
+        let h_position = pos.h_position.on_page(sheet);
         let h_relative_from = match pos.h_anchor {
             "page" => HRelativeFrom::Page,
             "margin" => HRelativeFrom::Margin,
@@ -1388,12 +1561,13 @@ impl FloatingTablePos {
         };
         let x = resolve_h_position(
             h_relative_from,
-            &pos.h_position,
+            &h_position,
             table.col_widths.iter().sum::<f32>().into(),
             sp,
             col_x,
             col_w,
             sp.text_width(),
+            sheet,
         );
         // Before compat 15 an offset places the first cell's text, not
         // its border, as tblInd does inline: Word draws case46's R1 at
@@ -1404,7 +1578,7 @@ impl FloatingTablePos {
         // A right-aligned one mirrors it: its last cell's text ends at the
         // margin and its border a cell margin past (case40, case45).
         use crate::model::HorizontalPosition::{AlignRight, Offset};
-        let x = match pos.h_position {
+        let x = match h_position {
             Offset(_) if ctx.compat_mode < 15 => x - table.first_cell_left_margin(),
             Offset(_) => x + table::word2013_border_shift(table),
             AlignRight => x + table.float_box_right_margin(ctx.compat_mode),
@@ -1422,7 +1596,7 @@ impl FloatingTablePos {
         let y = match pos.v_anchor {
             "page" => sp.page_height - anchored.max(0.0),
             "margin" => sp.page_height - sp.margin_top - anchored,
-            _ => text_y - pos.v_offset_pt,
+            _ => text_y - pos.v_offset_pt + pos.text_relative_lift.unwrap_or(0.0),
         };
         FloatingTablePos {
             x,
@@ -1538,6 +1712,86 @@ pub(super) fn rectangular_polygon_clearance(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_reaches_a_float_however_little_its_box_enters() {
+        let zone = |top_y| super::FloatZone {
+            top_y,
+            bottom_y: top_y - 60.0,
+            obj_left: 420.0,
+            obj_right: 540.0,
+            left_from_text: 9.0,
+            right_from_text: 9.0,
+            polygon_pts: None,
+            wrap_text: crate::model::WrapText::BothSides,
+            para_relative: false,
+            from_table: false,
+        };
+        let reached = |down: f32, line_h: f32, leading: f32, mode| {
+            let box_h = super::float_overlap_h(line_h, leading, mode);
+            zone(-down).reached_by(0.0, line_h, box_h)
+        };
+        // Word probes, Arial 10: single, then 1.5 lines.
+        for mode in [14, 15] {
+            assert!(!reached(11.5, 11.5, 0.0, mode));
+            assert!(reached(11.0, 11.5, 0.0, mode));
+        }
+        assert!(!reached(12.0, 17.25, 5.75, 15));
+        assert!(reached(11.25, 17.25, 5.75, 15));
+        assert!(!reached(17.25, 17.25, 5.75, 14));
+        assert!(reached(16.75, 17.25, 5.75, 14));
+        // own-float-anchor-line-*: Aptos 12 at 1.16 lines.
+        assert!(!reached(15.0, 16.75, 2.29, 15));
+        assert!(reached(14.0, 16.75, 2.29, 15));
+        // Annotation #120's caption, 1.5 lines, its float 17.97pt down.
+        assert!(!reached(17.97, 20.7, 6.9, 15));
+        let table = super::FloatZone {
+            from_table: true,
+            ..zone(-10.0)
+        };
+        assert!(!table.reached_by(0.0, 11.5, 11.5));
+        assert!(table.reached_by(0.0, 13.0, 13.0));
+    }
+
+    #[test]
+    fn compound_lines_keep_their_side_through_flips() {
+        // Word's thickThin connectors: thick on top of a horizontal line and
+        // right of a vertical one, either way round; on the upper side of a
+        // diagonal, mirrored with it.
+        let n = super::compound_normal;
+        assert_eq!(n(200.0, 0.0, false, false), (0.0, 1.0));
+        assert_eq!(n(200.0, 0.0, true, false), (-0.0, 1.0));
+        assert_eq!(n(0.0, 80.0, false, false), (1.0, 0.0));
+        assert_eq!(n(0.0, 80.0, false, true), (1.0, -0.0));
+        let (x, y) = n(110.0, 80.0, false, false);
+        assert!(x > 0.0 && y > 0.0);
+        let (x, y) = n(110.0, 80.0, true, false);
+        assert!(x < 0.0 && y > 0.0);
+    }
+
+    #[test]
+    fn table_text_gap_matches_word_probes() {
+        // (table right, rightFromText, right border band, grid point Word's line starts at)
+        for (right, rft, band, start) in [
+            (271.5f32, 9.0f32, 0.0f32, 281.25f32),
+            (271.5, 0.0, 0.0, 272.75),
+            (272.0, 0.5, 0.0, 273.25),
+            (272.10, 9.0, 0.0, 281.75),
+            (272.15, 9.0, 0.0, 282.0),
+            (266.6, 9.0, 0.0, 276.25),
+            (271.5, 9.0, 0.5, 280.75),
+            (266.6, 9.0, 0.5, 275.75),
+            (266.6, 9.0, 1.5, 276.25),
+            (270.5, 9.0, 3.0, 281.0),
+        ] {
+            let past_edge = if band > 0.0 { band / 2.0 } else { 0.75 };
+            let got = right + super::table_text_gap(right, rft.max(0.5) + past_edge);
+            assert!(
+                (got - start).abs() < 1e-3,
+                "{right} {rft}: {got} != {start}"
+            );
+        }
+    }
+
     use super::*;
     use crate::model::Block;
 
@@ -1563,7 +1817,7 @@ mod tests {
             .unwrap();
         assert_eq!(conn.v_relative_from, VRelativeFrom::Page);
         let tw = sp.text_width();
-        let (_, y) = connector_top_left(conn, sp, sp.margin_left, tw, tw, 500.0);
+        let (_, y) = connector_top_left(conn, sp, sp.margin_left, tw, tw, 500.0, 1);
         assert!((sp.page_height - y - 60.6).abs() < 0.1);
     }
 
@@ -1583,6 +1837,86 @@ mod tests {
             HorizontalPosition::Offset(5.0).place(10.0, 50.0, span),
             15.0
         );
+    }
+
+    /// inside-outside-alignment-plain's outside picture and outside frame,
+    /// both margin-relative: right on odd sheets, left on even ones.
+    #[test]
+    fn inside_and_outside_alternate_with_the_sheet() {
+        let bytes =
+            include_bytes!("../../tests/fixtures/cases/inside-outside-alignment-plain/input.docx");
+        let doc = crate::docx::parse_bytes(bytes, crate::RevisionView::Final).unwrap();
+        let sp = &doc.sections[0].properties;
+        let paras = || {
+            doc.sections[0].blocks.iter().filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                Block::Table(_) => None,
+            })
+        };
+        let picture = &paras().next().unwrap().floating_images[0];
+        let frame = paras().find_map(|p| p.frame_props.as_ref()).unwrap();
+        let tw = sp.text_width();
+        let pic_x = |sheet| resolve_fi_x(picture, sp, sp.margin_left, tw, tw, sheet);
+        assert_eq!((pic_x(1), pic_x(2), pic_x(5)), (468.0, 72.0, 468.0));
+        let frame_x = |sheet| {
+            resolve_h_position(
+                frame.h_relative_from,
+                &frame.h_position,
+                frame.width.into(),
+                sp,
+                sp.margin_left,
+                tw,
+                tw,
+                sheet,
+            )
+        };
+        assert_eq!((frame_x(1), frame_x(2)), (420.0, 72.0));
+        let start =
+            include_bytes!("../../tests/fixtures/cases/inside-outside-alignment-start/input.docx");
+        let start = crate::docx::parse_bytes(start, crate::RevisionView::Final).unwrap();
+        assert_eq!(
+            super::super::page_builder::first_page_number(&start.sections),
+            2
+        );
+    }
+
+    /// inside-outside-alignment-hf's floating tables: tblpXSpec inside and
+    /// outside alternate with the sheet like wp:align, against the margin or
+    /// the page edge (T3, 108pt wide, ends at 612 on sheet 1 and starts at 0
+    /// on sheet 2 in Word's export).
+    #[test]
+    fn table_x_spec_inside_and_outside_alternate_with_the_sheet() {
+        let bytes =
+            include_bytes!("../../tests/fixtures/cases/inside-outside-alignment-hf/input.docx");
+        let doc = crate::docx::parse_bytes(bytes, crate::RevisionView::Final).unwrap();
+        let sp = &doc.sections[0].properties;
+        let tables: Vec<_> = doc.sections[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Table(t) => t.position.as_ref().map(|p| (t, p)),
+                Block::Paragraph(_) => None,
+            })
+            .take(3)
+            .collect();
+        let specs: Vec<_> = tables.iter().map(|(_, p)| p.h_position).collect();
+        use HorizontalPosition::{AlignInside, AlignOutside};
+        assert_eq!(specs, [AlignOutside, AlignInside, AlignOutside]);
+        let (t3, p3) = tables[2];
+        let tw = sp.text_width();
+        let x = |sheet: usize| {
+            resolve_h_position(
+                HRelativeFrom::Page,
+                &p3.h_position.on_page(sheet),
+                t3.col_widths.iter().sum::<f32>().into(),
+                sp,
+                sp.margin_left,
+                tw,
+                tw,
+                sheet,
+            )
+        };
+        assert_eq!((x(1), x(2)), (504.0, 0.0));
     }
 
     /// victorian_universal_design_policy's page-bottom footer box (effectExtent
@@ -1615,6 +1949,51 @@ mod tests {
             0.0,
         );
         assert!((top - tb.height_pt - 0.95).abs() < 0.01);
+    }
+
+    /// group-align-vertical: each aligned group's top edge where Word's
+    /// export draws it (PDF y), by relativeFrom, alignment and group height.
+    #[test]
+    fn aligned_group_shapes_count_down_from_the_aligned_group_top() {
+        use crate::model::GroupVAlign::{Bottom, Center, Top};
+        let bytes = include_bytes!("../../tests/fixtures/cases/group-align-vertical/input.docx");
+        let doc = crate::docx::parse_bytes(bytes, crate::RevisionView::Final).unwrap();
+        let sp = &doc.sections[0].properties;
+        let word_top = |rel: VRelativeFrom, align, h: f32| match (rel, align, h as i32) {
+            (VRelativeFrom::Page, Top, 64) => 792.0,
+            (VRelativeFrom::Page, Center, 64) => 428.0,
+            (VRelativeFrom::Page, Bottom, 64) => 64.0,
+            (VRelativeFrom::Margin, Top, 64) => 720.0,
+            (VRelativeFrom::Margin, Center, 64) => 428.0,
+            (VRelativeFrom::Margin, Bottom, 64) => 136.0,
+            (VRelativeFrom::Margin, Center, 90) => 441.0,
+            (VRelativeFrom::TopMargin, Center, 64) => 788.0,
+            (VRelativeFrom::BottomMargin, Center, 64) => 68.0,
+            other => panic!("no Word measurement for {other:?}"),
+        };
+        let mut checked = 0;
+        for p in doc.sections[0].blocks.iter().filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p),
+            _ => None,
+        }) {
+            for tb in &p.textboxes {
+                let VerticalPosition::InGroup { align, group_h, y } = tb.v_position else {
+                    continue;
+                };
+                let top = super::super::header_footer::resolve_tb_y_top(
+                    tb.v_relative_from,
+                    &tb.v_position,
+                    tb.v_span(tb.height_pt),
+                    sp,
+                    0.0,
+                );
+                let expected = word_top(tb.v_relative_from, align, group_h) - y;
+                assert!((top - expected).abs() < 0.01, "{top} != {expected}");
+                checked += 1;
+            }
+        }
+        // 12 aligned groups, each with a text box and two shapes.
+        assert_eq!(checked, 36);
     }
 
     #[test]
@@ -1677,5 +2056,56 @@ mod table_wrap_indent_tests {
         assert_eq!(right_text_region(78.0, 552.0, 299.0, &para), (299.0, 241.0));
         para.indent_left = 500.0;
         assert_eq!(right_text_region(78.0, 552.0, 299.0, &para), (578.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod line_end_tests {
+    use super::*;
+
+    fn end(kind: ArrowEnd, width: LineEndSize, length: LineEndSize) -> LineEnd {
+        LineEnd {
+            kind,
+            width,
+            length,
+        }
+    }
+
+    #[test]
+    fn line_ends_match_words_arrow_probe() {
+        use LineEndSize::{Large, Medium, Small};
+        let close = |a: f32, b: f32| (a - b).abs() < 0.02;
+        // Open arrows: (w, len, line width) -> Word's round-cap centre back
+        // from the end point, out from the line, and where the line stops.
+        for (w, len, lw, back, out, cut) in [
+            (Medium, Medium, 0.75, 6.74, 3.5, 0.74),
+            (Medium, Medium, 2.0, 7.98, 3.5, 1.98),
+            (Medium, Medium, 6.0, 23.95, 10.5, 5.94),
+            (Small, Large, 0.75, 10.40, 2.5, 1.40),
+            (Large, Small, 0.75, 4.48, 5.0, 0.48),
+            (Large, Large, 3.0, 16.59, 7.5, 3.09),
+        ] {
+            let d = line_end_dims(end(ArrowEnd::Arrow, w, len), lw);
+            assert!(close(d.shaft_cut + d.length, back), "{w:?} {len:?} {lw}");
+            assert!(close(d.half_width, out) && close(d.shaft_cut, cut));
+        }
+        // A med/med triangle is 6 x 6 on a 0.75pt line, 9 x 9 on 3pt; the
+        // line stops 5 and 7.5 short of its point.
+        let t = line_end_dims(end(ArrowEnd::Triangle, Medium, Medium), 0.75);
+        assert_eq!((t.length, t.half_width, t.shaft_cut), (6.0, 3.0, 5.0));
+        let t = line_end_dims(end(ArrowEnd::Triangle, Medium, Medium), 3.0);
+        assert_eq!((t.length, t.half_width, t.shaft_cut), (9.0, 4.5, 7.5));
+        // Closed sm/lg: 2 and 5 units (closed-ends probe).
+        let t = line_end_dims(end(ArrowEnd::Triangle, Small, Large), 3.0);
+        assert_eq!((t.length, t.half_width, t.shaft_cut), (15.0, 3.0, 13.5));
+        // A stealth's notch sits 1/2/3 units back by its length; a diamond
+        // runs to the end.
+        let s = line_end_dims(end(ArrowEnd::Stealth, Medium, Medium), 3.0);
+        assert_eq!(s.shaft_cut, 6.0);
+        let s = line_end_dims(end(ArrowEnd::Stealth, Small, Large), 0.75);
+        assert_eq!((s.length, s.shaft_cut), (10.0, 6.0));
+        let d = line_end_dims(end(ArrowEnd::Diamond, Medium, Medium), 3.0);
+        assert_eq!(d.shaft_cut, 0.0);
+        assert_eq!(line_end_dims(LineEnd::default(), 3.0).shaft_cut, 0.0);
     }
 }

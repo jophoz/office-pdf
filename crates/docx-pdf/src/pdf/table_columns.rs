@@ -320,7 +320,14 @@ fn natural_widths(
                     }
                     let end = (grid_col + span).min(ncols);
                     let current: f32 = natural[grid_col..end].iter().sum();
-                    let required = para_w + h_pad;
+                    // A paragraph's single line starts at its left indent,
+                    // pulled out by a hanging indent but never pushed in by a
+                    // first-line one (Word probe 2026-12-11, "Таблица 1.2" in
+                    // a `tblW auto` cell, text 60.8pt: left 5pt → 66.1pt,
+                    // right 20pt → 81.1pt, left 20pt hanging 10pt → 71.1pt,
+                    // first line 28.35pt → 61.1pt).
+                    let (before, after) = super::helpers::border_box_indents(para);
+                    let required = para_w + h_pad + before + after;
                     if required > current {
                         let preferred: f32 = table.col_widths[grid_col..end].iter().sum();
                         for col in grid_col..end {
@@ -338,6 +345,23 @@ fn natural_widths(
     }
     raise_natural_for_nested_tables(table, fonts, cm, &mut natural);
     natural
+}
+
+/// Each column's min- and max-content width, both at least the cell padding.
+fn content_bounds(
+    table: &Table,
+    fonts: &HashMap<String, FontEntry>,
+    cm: &CellMargins,
+    min_widths: &[f32],
+) -> (Vec<f32>, Vec<f32>) {
+    let min_cell = cm.left + cm.right;
+    let minw: Vec<f32> = min_widths.iter().map(|m| m.max(min_cell)).collect();
+    let maxw = natural_widths(table, fonts, cm)
+        .iter()
+        .zip(&minw)
+        .map(|(n, m)| n.max(*m))
+        .collect();
+    (minw, maxw)
 }
 
 /// Raise each column's natural width to fit any directly nested table at its
@@ -450,15 +474,33 @@ pub(super) fn squeeze_to_width(widths: &mut [f32], min: &[f32], avail: f32) {
     }
 }
 
-/// Each grid column's longest unbreakable word plus its cell padding.
+/// Each grid column's longest unbreakable word plus its cell padding and
+/// paragraph indents, the first-line indent included: the room a squeeze
+/// shares out is measured above this.
 pub(super) fn min_content_widths(table: &Table, fonts: &HashMap<String, FontEntry>) -> Vec<f32> {
-    column_max(table, |cell| cell_min_content_width(table, cell, fonts))
+    column_max(table, |cell| {
+        cell_min_content_width(table, cell, fonts, true)
+    })
+}
+
+/// `min_content_widths` without the first-line indent: the width AutoFit
+/// never takes a column below. Word breaks the first word inside a first-line
+/// indent rather than widen the column for it (Word probe 2026-12-11: a
+/// 47.3pt grid column, 10pt left and 9pt right indent, 28.35pt first line,
+/// stays 47.3pt and prints "э / таж и / выше", tcW auto or 946 tw alike; a
+/// `tblW auto` cell of "Таблица 1.2" under a 28.35pt first line is 61.1pt,
+/// the text alone, and breaks "Табли / ца 1.2").
+fn min_floor_widths(table: &Table, fonts: &HashMap<String, FontEntry>) -> Vec<f32> {
+    column_max(table, |cell| {
+        cell_min_content_width(table, cell, fonts, false)
+    })
 }
 
 fn cell_min_content_width(
     table: &Table,
     cell: &TableCell,
     fonts: &HashMap<String, FontEntry>,
+    first_line: bool,
 ) -> f32 {
     if cell.text_direction != TextDirection::LrTb {
         return 0.0;
@@ -473,8 +515,10 @@ fn cell_min_content_width(
         // still expose extra text area there.
         let inset = if table.fixed_layout {
             h_pad + para.indent_left.min(0.0) + para.indent_right.min(0.0)
-        } else {
+        } else if first_line {
             h_pad + para.indent_left + para.indent_right + para.indent_first_line.max(0.0)
+        } else {
+            h_pad + para.indent_left + para.indent_right
         };
         // A word continued from the previous run adds to its width.
         let mut joined_width = 0.0f32;
@@ -631,7 +675,7 @@ fn cell_preferred_widths(
         *w = w.max(*min);
     }
     for (cols, cell) in merged() {
-        let need = cell_min_content_width(table, cell, fonts)
+        let need = cell_min_content_width(table, cell, fonts, false)
             .max(cell_hard_content_width(table, cell, false));
         if need <= widths[cols.clone()].iter().sum::<f32>() {
             continue;
@@ -651,12 +695,13 @@ fn cell_preferred_widths(
     // case100: 9889 tw of cells on a 9357 tw page, every column within
     // 0.6pt; autofit-saved-grid-auto-nested-address's empty column keeps
     // its 10.8pt of margins).
+    // A nested table's cells too wide for the cell holding it squeeze the
+    // same way, whatever their saved grid (Word probe 2026-12-11: 8388/1183
+    // tw cells fill a 436.95pt host, the column boundary 380.2pt in, under
+    // grids of 7586/1113, 6000/2699 and 5000/1000 tw alike; karelia page 11).
     if overflows(&widths) {
-        if nested {
-            return None;
-        }
-        let floor: Vec<f32> = min_widths
-            .iter()
+        let floor: Vec<f32> = squeeze_floor_widths(table, fonts, min_widths)
+            .into_iter()
             .zip(hard_content_widths(table, true))
             .map(|(m, h)| {
                 m.max(h)
@@ -671,8 +716,23 @@ fn cell_preferred_widths(
 /// Each grid column's narrowest auto-fit width: its longest word, and at
 /// least its widest picture, since a picture never wraps (advocacy's nested
 /// picture table collapsed to its padding, the picture clipped away).
-pub(super) fn autofit_min_widths(table: &Table, fonts: &HashMap<String, FontEntry>) -> Vec<f32> {
+/// The width a squeeze leaves each column of `table`: its `floor`, or its
+/// longest word with the first-line indent if wider (the room a column gives
+/// up is measured above its first line too).
+pub(super) fn squeeze_floor_widths(
+    table: &Table,
+    fonts: &HashMap<String, FontEntry>,
+    floor: &[f32],
+) -> Vec<f32> {
     min_content_widths(table, fonts)
+        .into_iter()
+        .zip(floor)
+        .map(|(first_line, floor)| first_line.max(*floor))
+        .collect()
+}
+
+pub(super) fn autofit_min_widths(table: &Table, fonts: &HashMap<String, FontEntry>) -> Vec<f32> {
+    min_floor_widths(table, fonts)
         .iter()
         .zip(hard_content_widths(table, false))
         .map(|(text, hard)| text.max(hard))
@@ -705,6 +765,37 @@ pub(super) fn auto_fit_columns(
 
     let cm = &table.cell_margins;
     let min_widths = autofit_min_widths(table, fonts);
+    // A top-level table's room beside its indent.
+    let room = fill_width.map(|w| w - table.table_indent + overhang);
+    // A nested table's room in its cell, measured the same way.
+    let cell_room = available_width.map(|w| w - table.table_indent + overhang);
+
+    // A table with neither a saved grid nor cell widths (bare `<w:gridCol/>`,
+    // tcW absent or auto) is sized from its content alone: max-content columns
+    // when they fit, else each column keeps its longest word and shares the
+    // rest by max − min. A percentage table's columns then scale up to it
+    // (`apply_pct_width`; issue #189, Word probes 2026-12-13: "x" beside a
+    // 430pt sentence gets 7.5pt of a 100% table; 180pt of words beside 727pt
+    // gets 103pt), an auto one's stay within the room beside its indent
+    // (issue #201, Word probes 2026-12-18, columns within 1pt), in its host
+    // cell for a nested one (probes 2026-12-21: a wrapping nested table
+    // fills the cell, its outer border edges inside it).
+    // ponytail: a percentage is squeezed at the text width; apply_pct_width
+    // then scales to the pre-compat-15 basis that adds the edge margins
+    // (within 0.5pt of Word's probes, closer than squeezing at that basis).
+    let content_target = match table.width_pct {
+        Some(pct) => fill_width.map(|w| w * pct.min(1.0)),
+        None => room.or(cell_room).filter(|_| table.auto_width),
+    };
+    if table.grid_inferred
+        && table.cells_unsized
+        && !table.fixed_layout
+        && let Some(target) = content_target.filter(|t| *t > 0.0)
+    {
+        let (minw, mut widths) = content_bounds(table, fonts, cm, &min_widths);
+        squeeze_to_width(&mut widths, &minw, target);
+        return widths;
+    }
 
     // Word's AutoFit (tblLayout=autofit, the default) ignores the stored
     // gridCol widths for a `tblW type="auto"` table and re-derives column
@@ -739,17 +830,13 @@ pub(super) fn auto_fit_columns(
     // shrinks to the words (Word probes, issue #140). A dxa tcW keeps the grid.
     // ponytail: content too wide for the page keeps the grid, as a Word-saved
     // grid already holds Word's full-width result (nabl's 9-column amendment
-    // sheet) and our redistribution drifts from it; a made-up grid stays wrong.
+    // sheet) and our redistribution drifts from it.
     if table.auto_width
         && !table.fixed_layout
         && ((grid_uniform && has_nested_table) || table.cells_unsized)
         && let Some(avail) = fill_width.filter(|a| *a > 0.0)
     {
-        let natural = natural_widths(table, fonts, cm);
-        let min_cell = cm.left + cm.right;
-        let maxw: Vec<f32> = (0..ncols)
-            .map(|i| natural[i].max(min_widths[i]).max(min_cell))
-            .collect();
+        let (minw, maxw) = content_bounds(table, fonts, cm, &min_widths);
         // AutoFit to Contents: when every column fits at max-content
         // width, Word leaves the table narrower than the window rather
         // than stretching it to fill.
@@ -757,7 +844,6 @@ pub(super) fn auto_fit_columns(
             return maxw;
         }
         if grid_uniform && has_nested_table {
-            let minw: Vec<f32> = (0..ncols).map(|i| min_widths[i].max(min_cell)).collect();
             return distribute_autofit(&minw, &maxw, avail);
         }
     }
@@ -774,9 +860,7 @@ pub(super) fn auto_fit_columns(
         table,
         fonts,
         &min_widths,
-        fill_width
-            .map(|w| w - table.table_indent + overhang)
-            .or(available_width),
+        room.or(available_width),
         fill_width.is_none(),
     ) {
         return widths;
@@ -980,27 +1064,50 @@ pub(super) fn auto_fit_columns(
             .flat_map(|r| r.grid_cells())
             .filter(|(_, span, _)| *span == 1)
             .all(|(_, _, c)| c.width_pct.is_some());
+    // The room a column gives up is measured above its first line too,
+    // though no column is widened for one (`min_floor_widths`):
+    // autofit-indent-first-line's 4.9pt first line moves Word's third
+    // column 0.25pt right.
     let mut extra_needed: f32 = 0.0;
-    let mut shrinkable: f32 = 0.0;
     for i in (0..ncols).filter(|_| !pct_shares) {
         if min_widths[i] > widths[i] {
             extra_needed += min_widths[i] - widths[i];
             widths[i] = min_widths[i];
-        } else {
-            shrinkable += widths[i] - min_widths[i];
         }
     }
-    if extra_needed > 0.0 && shrinkable > 0.0 {
-        let factor = extra_needed.min(shrinkable) / shrinkable;
+    // A widened column sits at its floor, so it has no room to give.
+    let slack_floor = if extra_needed > 0.0 {
+        squeeze_floor_widths(table, fonts, &min_widths)
+    } else {
+        Vec::new()
+    };
+    let shrinkable: f32 = widths
+        .iter()
+        .zip(&slack_floor)
+        .map(|(w, f)| (w - f).max(0.0))
+        .sum();
+    // An AutoFit-width table grows past its grid for a longest word, up to
+    // the room beside its indent, before it squeezes the other columns
+    // (case6: Word widens "/api/auth/refresh"'s column and keeps the rest,
+    // the table reaching the text width plus both cell margins).
+    let target = match room {
+        Some(room) if table.auto_width && extra_needed > 0.0 => {
+            total.max((total + extra_needed).min(room))
+        }
+        _ => total,
+    };
+    let squeeze = extra_needed - (target - total);
+    if squeeze > 0.0 && shrinkable > 0.0 {
+        let factor = squeeze.min(shrinkable) / shrinkable;
         for i in 0..ncols {
-            if widths[i] > min_widths[i] {
-                let available = widths[i] - min_widths[i];
+            if widths[i] > slack_floor[i] {
+                let available = widths[i] - slack_floor[i];
                 widths[i] -= available * factor;
             }
         }
         let new_total: f32 = widths.iter().sum();
-        if (new_total - total).abs() > 0.01 {
-            let scale = total / new_total;
+        if (new_total - target).abs() > 0.01 {
+            let scale = target / new_total;
             for w in &mut widths {
                 *w *= scale;
             }
@@ -1109,6 +1216,119 @@ mod tests {
     }
 
     #[test]
+    fn squeeze_shares_the_width_between_min_and_max_content() {
+        // Word probe p189c (TNR 12, 0.5pt margins): 180pt of words ("epsilon"
+        // longest) beside 727pt of Lorem ("consectetur") in 469pt → 103pt.
+        let mut got = vec![180.93, 727.83];
+        squeeze_to_width(&mut got, &[35.66, 55.64], 469.0);
+        assert!((got[0] - 102.8).abs() < 0.1 && (got.iter().sum::<f32>() - 469.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn pct_table_without_grid_or_cell_widths_fits_its_content() {
+        let cell = |text: &str| {
+            format!(
+                r#"<w:tc><w:p><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/><w:sz w:val="20"/></w:rPr><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+            )
+        };
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr><w:tblW w:type="pct" w:w="5000"/></w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:sectPr/></w:body></w:document>"#,
+            cell("x"),
+            cell("a sentence of several words"),
+        );
+        let doc = crate::docx::parse_document_xml(&xml);
+        let Block::Table(table) = &doc.sections[0].blocks[0] else {
+            panic!("table");
+        };
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let mut widths = auto_fit_columns(table, &fonts, None, Some(468.0), 0.0);
+        apply_pct_width(table, &mut widths, 468.0, 15);
+        // Issue #189: the one-letter column stays narrow instead of half the table.
+        assert!(
+            widths[0] < 40.0 && (widths.iter().sum::<f32>() - 468.0).abs() < 0.01,
+            "{widths:?}"
+        );
+    }
+
+    #[test]
+    fn unsized_auto_table_squeezes_its_content_into_the_page() {
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let fit = |tbl_pr: &str, text: &str, overhang: f32, nested: bool| {
+            let cells = ["x", text].map(|t| format!(
+                r#"<w:tc><w:p><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/></w:rPr><w:t>{t}</w:t></w:r></w:p></w:tc>"#
+            )).concat();
+            let doc = crate::docx::parse_document_xml(&format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl><w:sectPr/></w:body></w:document>"#
+            ));
+            let Block::Table(table) = &doc.sections[0].blocks[0] else {
+                panic!("table");
+            };
+            let widths = if nested {
+                auto_fit_columns(table, &fonts, Some(200.0), None, overhang)
+            } else {
+                auto_fit_columns(table, &fonts, None, Some(200.0), overhang)
+            };
+            (widths[0], widths.iter().sum::<f32>())
+        };
+        let long = "several words ".repeat(20);
+        let indent = r#"<w:tblInd w:w="600" w:type="dxa"/>"#;
+        let half = r#"<w:tblW w:w="50%" w:type="pct"/>"#;
+        // Issue #201: the one-letter column stays narrow and the table fills
+        // the room beside its indent, or its percentage of the text width;
+        // content that fits is not stretched.
+        // A nested one fills its host cell the same way (Word probes
+        // 2026-12-21, autofit-nested-unsized-columns), less half its outer
+        // borders (a negative overhang).
+        for (tbl_pr, overhang, room, nested) in [
+            ("", 0.0, 200.0, false),
+            (indent, 0.0, 170.0, false),
+            ("", 5.4, 205.4, false),
+            (half, 0.0, 100.0, false),
+            ("", 0.0, 200.0, true),
+            (indent, 0.0, 170.0, true),
+            ("", -0.5, 199.5, true),
+        ] {
+            let (first, total) = fit(tbl_pr, &long, overhang, nested);
+            assert!(
+                first < 20.0 && (total - room).abs() < 0.01,
+                "{first} {total}"
+            );
+        }
+        assert!(fit("", "word", 0.0, false).1 < 60.0);
+        assert!(fit("", "word", 0.0, true).1 < 60.0);
+    }
+
+    #[test]
+    fn autofit_width_table_grows_for_a_long_word_before_squeezing() {
+        let cell = |text: &str| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/><w:sz w:val="20"/></w:rPr><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+            )
+        };
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr><w:tblW w:type="auto" w:w="0"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:sectPr/></w:body></w:document>"#,
+            cell("abcdefghijklmnop"),
+            cell("x"),
+        );
+        let doc = crate::docx::parse_document_xml(&xml);
+        let Block::Table(table) = &doc.sections[0].blocks[0] else {
+            panic!("table");
+        };
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let fit = |fill: f32| auto_fit_columns(table, &fonts, None, Some(fill), 10.8);
+        let close = |got: Vec<f32>, want: [f32; 2]| {
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01),
+                "{got:?}"
+            );
+        };
+        // Room for the 81pt word column: the other column keeps its 50pt.
+        close(fit(200.0), [81.0, 50.0]);
+        // 10.2pt short of room (131 − 120.8): the other column gives it up.
+        close(fit(110.0), [81.0, 39.8]);
+    }
+
+    #[test]
     fn nested_autofit_preserves_each_level_of_cell_padding() {
         let mut content = String::from(
             r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/><w:sz w:val="20"/></w:rPr><w:t>abc def</w:t></w:r></w:p>"#,
@@ -1128,6 +1348,121 @@ mod tests {
             let width = auto_fit_columns(table, &fonts, Some(150.0), None, 0.0)[0];
             assert!((width - (35.0 + 10.0 * levels as f32)).abs() < 0.001);
         }
+    }
+
+    /// A one-cell AutoFit table of "abcd" (TestFont 12pt: 24pt) without cell
+    /// margins, its paragraph indented by `ind` (karelia page 9's tables).
+    fn indented_cell(tbl_w: &str, grid: u32, ind: &str) -> Table {
+        indented_text_cell(tbl_w, grid, ind, "abcd")
+    }
+
+    fn indented_text_cell(tbl_w: &str, grid: u32, ind: &str, text: &str) -> Table {
+        const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let xml = format!(
+            r#"<w:document xmlns:w="{W}"><w:body><w:tbl><w:tblPr>{tbl_w}<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="{grid}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:pPr>{ind}</w:pPr><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>"#
+        );
+        let mut doc = crate::docx::parse_document_xml(&xml);
+        let Block::Table(table) = doc.sections[0].blocks.remove(0) else {
+            panic!("table")
+        };
+        table
+    }
+
+    #[test]
+    fn first_line_indent_never_widens_an_autofit_column() {
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let first_line = r#"<w:ind w:left="200" w:right="180" w:firstLine="567"/>"#;
+        let table = indented_cell(r#"<w:tblW w:w="840" w:type="dxa"/>"#, 946, first_line);
+        // 24pt word + 19pt of side indents fit the 47.3pt grid; the 28.35pt
+        // first line would need 71.35pt.
+        let widths = auto_fit_columns(&table, &fonts, None, Some(450.0), 0.0);
+        assert!((widths[0] - 47.3).abs() < 0.01, "{widths:?}");
+        assert!((min_floor_widths(&table, &fonts)[0] - 43.0).abs() < 0.01);
+        assert!((min_content_widths(&table, &fonts)[0] - 71.35).abs() < 0.01);
+        // A word longer than the grid still widens it.
+        let long = indented_cell(r#"<w:tblW w:w="840" w:type="dxa"/>"#, 600, first_line);
+        let widths = auto_fit_columns(&long, &fonts, None, Some(450.0), 0.0);
+        assert!((widths[0] - 43.0).abs() < 0.01, "{widths:?}");
+    }
+
+    #[test]
+    fn natural_width_holds_side_and_hanging_indents_not_first_line() {
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let auto = r#"<w:tblW w:w="0" w:type="auto"/>"#;
+        // "ab cd" is 30pt on one line, its longest word 12pt.
+        for (ind, width) in [
+            (r#"<w:ind w:left="100"/>"#, 35.0),
+            (r#"<w:ind w:right="400"/>"#, 50.0),
+            (r#"<w:ind w:left="400" w:hanging="200"/>"#, 40.0),
+            (r#"<w:ind w:firstLine="567"/>"#, 30.0),
+        ] {
+            let table = indented_text_cell(auto, 2000, ind, "ab cd");
+            let widths = auto_fit_columns(&table, &fonts, None, Some(450.0), 0.0);
+            assert!((widths[0] - width).abs() < 0.01, "{ind}: {widths:?}");
+        }
+    }
+
+    #[test]
+    fn nested_cells_wider_than_the_host_squeeze_whatever_the_grid() {
+        const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let cell = |tw: u32, text: &str| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="{tw}" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/></w:rPr><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+            )
+        };
+        let row = format!(
+            "<w:tr>{}{}</w:tr>",
+            cell(8388, "ab cdefgh"),
+            cell(1183, "ab")
+        );
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let widths = |grid: [u32; 2]| {
+            let xml = format!(
+                r#"<w:document xmlns:w="{W}"><w:body><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="{}"/><w:gridCol w:w="{}"/></w:tblGrid>{row}{row}</w:tbl><w:sectPr/></w:body></w:document>"#,
+                grid[0], grid[1]
+            );
+            let mut doc = crate::docx::parse_document_xml(&xml);
+            let Block::Table(table) = doc.sections[0].blocks.remove(0) else {
+                panic!("table")
+            };
+            auto_fit_columns(&table, &fonts, Some(436.95), None, 0.0)
+        };
+        // 478.55pt of cells in a 436.95pt host cell.
+        let squeezed = widths([7586, 1113]);
+        assert!(
+            (squeezed.iter().sum::<f32>() - 436.95).abs() < 0.01,
+            "{squeezed:?}"
+        );
+        assert!(squeezed[0] < 419.4 && squeezed[1] < 59.15, "{squeezed:?}");
+        assert_eq!(squeezed, widths([6000, 2699]));
+        assert_eq!(squeezed, widths([5000, 1000]));
+    }
+
+    #[test]
+    fn squeezes_measure_room_above_the_first_line() {
+        const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let fonts = HashMap::from([("TestFont".into(), FontEntry::stub())]);
+        let first_col = |ind: &str| {
+            let cell = |tw: u32, ind: &str| {
+                format!(
+                    r#"<w:tc><w:tcPr><w:tcW w:w="{tw}" w:type="dxa"/></w:tcPr><w:p><w:pPr>{ind}</w:pPr><w:r><w:rPr><w:rFonts w:ascii="TestFont" w:hAnsi="TestFont"/></w:rPr><w:t>abcdefgh</w:t></w:r></w:p></w:tc>"#
+                )
+            };
+            let xml = format!(
+                r#"<w:document xmlns:w="{W}"><w:body><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:sectPr/></w:body></w:document>"#,
+                cell(4000, ind),
+                cell(4000, "")
+            );
+            let mut doc = crate::docx::parse_document_xml(&xml);
+            let Block::Table(table) = doc.sections[0].blocks.remove(0) else {
+                panic!("table")
+            };
+            auto_fit_columns(&table, &fonts, None, Some(300.0), 0.0)[0]
+        };
+        // 400pt of cells on a 300pt page: a first line leaves its column less
+        // room to give up, though it never widens it.
+        let plain = first_col("");
+        assert!(first_col(r#"<w:ind w:firstLine="1200"/>"#) > plain + 1.0);
     }
 
     #[test]
@@ -1261,6 +1596,7 @@ mod tests {
                         revision_label: None,
                     })
                     .collect(),
+                end_mark: None,
                 grid_before: 0,
                 height: None,
                 height_exact: false,

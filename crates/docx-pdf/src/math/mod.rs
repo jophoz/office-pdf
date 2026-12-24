@@ -36,10 +36,11 @@ pub struct MathBox {
     /// Each top-level atom's start, ascent and descent: a broken zone's parts
     /// take only their own atoms' height.
     atoms: Vec<(f32, f32, f32)>,
-    /// A display zone (`m:oMathPara`), and how far its continuation lines
-    /// are indented.
+    /// A display zone (`m:oMathPara`), how far its continuation lines are
+    /// indented, and whether they go flush right instead (`m:wrapRight`).
     pub display: bool,
     pub wrap_indent: f32,
+    pub wrap_right: bool,
     /// The math font's own line box at the zone's size (`MathFont::line_metrics`):
     /// what a line of nothing but plain math is sized by.
     pub line_ascent: f32,
@@ -156,6 +157,7 @@ impl MathBox {
                 atoms,
                 display: self.display,
                 wrap_indent: self.wrap_indent,
+                wrap_right: self.wrap_right,
                 leading: self.leading,
                 line_ascent: self.line_ascent,
                 line_descent: self.line_descent,
@@ -175,11 +177,13 @@ impl MathBox {
     }
 }
 
-/// Lay out one zone at `size` points.
+/// Lay out one zone at `size` points whose structures are sized
+/// `structure_size` (`MathZone::structure_size`).
 pub(crate) fn layout(
     root: &MathRow,
     display: bool,
     size: f32,
+    structure_size: f32,
     font: &MathFont,
     settings: &MathSettings,
     text: TextMeasure,
@@ -188,6 +192,8 @@ pub(crate) fn layout(
         font,
         settings,
         base: size,
+        structure_base: structure_size,
+        sized: (size - structure_size).abs() > 0.01,
         display,
         text,
     };
@@ -208,11 +214,21 @@ pub(crate) fn layout(
     let strikes = cx.strikes(&atoms, &xs, st);
     let (mut b, breaks) = assemble(atoms, &xs, before);
     b.items.extend(strikes);
-    let (line_ascent, line_descent) = font.line_metrics(size);
+    // Sized runs keep their structures' line box and MathLeading
+    // (`mp33_runsize`: 9pt runs under 12pt structures make 12pt-math lines).
+    let (line_ascent, line_descent) = font.line_metrics(structure_size);
     MathBox {
         atoms: extents,
         display,
-        wrap_indent: settings.wrap_indent,
+        // Word (probe `mp18_wright`): flush-right continuation lines take no
+        // indent, so a relation anywhere past the line start ends the line:
+        // y=a1x1+… puts 𝑦 alone on the first line.
+        wrap_indent: if settings.wrap_right {
+            0.0
+        } else {
+            settings.wrap_indent
+        },
+        wrap_right: settings.wrap_right,
         breaks,
         // A zone ending in an italic glyph keeps its italic correction: text
         // after x̂ starts 0.36pt further on (probe `mp22_acc`, four zones).
@@ -220,7 +236,7 @@ pub(crate) fn layout(
         ascent,
         descent,
         items: b.items,
-        leading: font.constant(Constants::math_leading, size),
+        leading: font.constant(Constants::math_leading, structure_size),
         line_ascent,
         line_descent,
     }
@@ -335,6 +351,20 @@ struct B {
 }
 
 impl B {
+    /// The glyph the box starts with (id, baseline offset, size), when one
+    /// stands at its left edge.
+    fn first_glyph(&self) -> Option<(u16, f32, f32)> {
+        self.items
+            .iter()
+            .filter_map(|it| match it {
+                MathItem::Glyph {
+                    gid, x, y, size, ..
+                } if *x < 0.01 => Some((*gid, *y, *size)),
+                _ => None,
+            })
+            .next()
+    }
+
     fn empty() -> Self {
         Self {
             w: 0.0,
@@ -410,6 +440,14 @@ struct Ctx<'a> {
     font: &'a MathFont<'a>,
     settings: &'a MathSettings,
     base: f32,
+    structure_base: f32,
+    /// Runs sized unlike their structures (`m:ctrlPr`, else the paragraph
+    /// style): Word draws script levels in the base glyphs, sets scripts at
+    /// the base's bare advance as if it were a box, and takes their shifts at
+    /// the structures' size (probes `mp33_runsize`, `mp34_ctrlpr`: 9pt runs
+    /// with no ctrlPr in 12pt text raise a superscript 4.50, 12pt's
+    /// SuperscriptShiftUp; with a 9pt ctrlPr, 3.50 and ssty as usual).
+    sized: bool,
     /// A display zone (`m:oMathPara`).
     display: bool,
     text: TextMeasure<'a>,
@@ -424,12 +462,26 @@ type Constant<'a> = fn(&Constants<'a>) -> MathValue<'a>;
 
 impl<'a> Ctx<'a> {
     fn size(&self, st: St) -> f32 {
+        self.size_at(self.base, st)
+    }
+
+    fn size_at(&self, base: f32, st: St) -> f32 {
         let pct = match st.script_level() {
-            0 => return self.base,
+            0 => return base,
             1 => self.font.script_percent(),
             _ => self.font.script_script_percent(),
         };
-        half_point_floor(self.base * pct / 100.0)
+        half_point_floor(base * pct / 100.0)
+    }
+
+    /// The script level whose `ssty` alternates a glyph takes.
+    fn ssty_level(&self, st: St) -> usize {
+        if self.sized { 0 } else { st.script_level() }
+    }
+
+    /// A script-shift or SpaceAfterScript constant: at the structures' size.
+    fn ks(&self, st: St, f: Constant<'a>) -> f32 {
+        self.font.constant(f, self.size_at(self.structure_base, st))
     }
 
     /// A MATH constant in points at `st`'s size.
@@ -443,7 +495,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn glyph(&self, ch: char, st: St, color: Option<[u8; 3]>) -> B {
-        let gid = self.font.glyph(ch, st.script_level());
+        let gid = self.font.glyph(ch, self.ssty_level(st));
         self.glyph_id(gid, ch, self.size(st), color)
     }
 
@@ -480,12 +532,15 @@ impl<'a> Ctx<'a> {
     /// empty numerator, script, limit, radicand, matrix cell or delimiter;
     /// probes `mp23_nary`–`mp25_empty`).
     fn placeholder(&self, st: St) -> B {
-        let gid = self.font.glyph('\u{2B1A}', st.script_level());
+        let gid = self.font.glyph('\u{2B1A}', self.ssty_level(st));
         let (w, asc, desc) = self.font.metrics(gid, self.size(st));
         B {
             w,
             asc,
             desc,
+            // A lone glyph's scripts don't hang from its ink: Word's □² raises
+            // the 2 by SuperscriptShiftUp (`mp24_empty` row G).
+            single_glyph: Some(gid),
             ..B::empty()
         }
     }
@@ -612,6 +667,7 @@ impl<'a> Ctx<'a> {
             }
         }
         text.chars()
+            .filter(|&ch| !crate::fonts::is_non_drawing_format_char(ch))
             .map(|ch| {
                 // An ideographic space pads equations in Japanese papers; the
                 // math font has no glyph for it. It is an em of nothing.
@@ -632,7 +688,7 @@ impl<'a> Ctx<'a> {
                     '\'' if run.normal.is_none() => '\u{2032}',
                     c => c,
                 };
-                let gid = self.font.glyph(drawn, st.script_level());
+                let gid = self.font.glyph(drawn, self.ssty_level(st));
                 let mut b = self.glyph_id(gid, drawn, size, run.color);
                 if italic {
                     b.first_italic = true;
@@ -690,7 +746,14 @@ impl<'a> Ctx<'a> {
                 let mut name_b = self.row(name, st);
                 name_b.first = Class::Op;
                 name_b.last = Class::Op;
-                self.hbox(vec![name_b, self.row(body, st)], st)
+                let mut body_b = self.row(body, st);
+                if body.is_empty() {
+                    // Word spaces an empty argument like an inner atom: sin⬚
+                    // then c sits a thin space further (`mp25_empty` row C).
+                    body_b.first = Class::Inner;
+                    body_b.last = Class::Inner;
+                }
+                self.hbox(vec![name_b, body_b], st)
             }
             MathNode::Accent { chr, body } => self.accent(*chr, body, st),
             MathNode::Bar { top, body } => self.bar(*top, body, st),
@@ -862,10 +925,37 @@ impl<'a> Ctx<'a> {
         let sub_b = sub.map(|r| self.row(r, st.sub()));
         let sup_b = sup.map(|r| self.row(r, st.sup()));
         if !pre {
-            let (bw, ic) = (base.w, base.ic);
-            // The superscript clears the base's italic correction.
-            let drop = base.single_glyph.is_none();
-            return self.attach(base, sub_b, sup_b, (bw, bw + ic), drop, st);
+            let lone = base.single_glyph.is_some() && !self.sized;
+            let (bw, ic) = (base.w, if self.sized { 0.0 } else { base.ic });
+            let (sub_shift, sup_shift) =
+                self.script_shifts(&base, sub_b.as_ref(), sup_b.as_ref(), !lone, st);
+            let (sub_x, sup_x) = self.cut_ins(
+                &base,
+                sub_b.as_ref(),
+                sup_b.as_ref(),
+                (sub_shift, sup_shift),
+                st,
+            );
+            // The superscript clears the base's italic correction; the atom
+            // ends where its scripts do, plus SpaceAfterScript, and neither
+            // carries the base's italic correction on nor starts "italic":
+            // 𝑎𝑥² keeps 𝑎's correction before the 𝑥, and + after 𝑥₁ sits
+            // no correction further (probe `mp35_spacing`, 24pt: within
+            // 0.15pt where 𝑥₁+ was 0.7 and 𝑎𝑥² 0.6 off).
+            let mut b = B {
+                first: base.first,
+                last: base.last,
+                ..B::empty()
+            };
+            b.put(base, 0.0, 0.0);
+            if let Some(s) = sub_b {
+                b.put(s, bw + sub_x, -sub_shift);
+            }
+            if let Some(s) = sup_b {
+                b.put(s, bw + ic + sup_x, sup_shift);
+            }
+            b.w += self.ks(st, Constants::space_after_script);
+            return b;
         }
         let drop = base.single_glyph.is_none();
         let (sub_shift, sup_shift) =
@@ -905,8 +995,60 @@ impl<'a> Ctx<'a> {
         if let Some(s) = sup {
             b.put(s, sup_x, sup_shift);
         }
-        b.w += self.k(st, Constants::space_after_script);
+        b.w += self.ks(st, Constants::space_after_script);
         b
+    }
+
+    /// The MATH cut-in kerns of a lone-glyph base and its scripts (sub, sup),
+    /// each the larger of the sums at the script's near edge and at the
+    /// base's ink edge (OpenType's rule; no probe has the two differ). Word
+    /// (probes `mp30_norscript`, `mp31_subsup`, 12 and 24pt): 𝑒^max's text
+    /// starts at 𝑒's top-right kern (0.76pt at 24pt), 𝑒^𝑥 adds 𝑥's
+    /// bottom-left; 𝑒_max sits −60 units nearer. A subscript takes only the
+    /// base's kern: 𝑥₁'s 1 would cut in 0.27pt by its own top-left kern, and
+    /// Word's doesn't (`mp_lines`, `mp13_eqarr`: seven of them).
+    // A superscript kerns by its first glyph's corner, so x^10 by its 1:
+    // Word's x^10…x^19 sit 0.25pt nearer than x^2 (`mp6_break`).
+    fn cut_ins(
+        &self,
+        base: &B,
+        sub: Option<&B>,
+        sup: Option<&B>,
+        (sub_shift, sup_shift): (f32, f32),
+        st: St,
+    ) -> (f32, f32) {
+        use font::Corner;
+        let Some(gid) = base.single_glyph.filter(|_| !self.sized) else {
+            return (0.0, 0.0);
+        };
+        let size = self.size(st);
+        let larger = |sums: [f32; 2]| sums[0].max(sums[1]);
+        // The script's own corner is read `shift` below each height, the
+        // subscript's too (its shift taken as a distance): 𝑥₁'s 1 cuts in by
+        // its top-left −65 at 12–36pt, 𝑥₄'s 4 (−120 only above 0) not at all
+        // (probe `mp36_variants`).
+        let script = |first: Option<(u16, f32, f32)>, corner, h: f32, shift: f32| {
+            first.map_or(0.0, |(g, y, size)| {
+                self.font.kern(g, corner, h - shift - y, size)
+            })
+        };
+        let sub_x = sub.map_or(0.0, |s| {
+            let first = s.first_glyph();
+            let heights = [s.asc - sub_shift, -base.desc];
+            larger(heights.map(|h| {
+                self.font.kern(gid, Corner::BottomRight, h, size)
+                    + script(first, Corner::TopLeft, h, sub_shift)
+            }))
+        });
+        let sup_x = sup.map_or(0.0, |s| {
+            let first = s.first_glyph();
+            let heights = [sup_shift - s.desc, base.asc];
+            larger(heights.map(|h| {
+                self.font.kern(gid, Corner::TopRight, h, size)
+                    + script(first, Corner::BottomLeft, h, sup_shift)
+            }))
+        });
+        (sub_x, sup_x)
     }
 
     /// Script shifts (sub down, sup up), the OpenType MATH rules. With
@@ -926,30 +1068,31 @@ impl<'a> Ctx<'a> {
             (0.0, 0.0)
         };
         let mut sub_shift = sub.map_or(0.0, |s| {
-            self.k(st, Constants::subscript_shift_down)
-                .max(b_desc + self.k(st, Constants::subscript_baseline_drop_min))
-                .max(s.asc - self.k(st, Constants::subscript_top_max))
+            self.ks(st, Constants::subscript_shift_down)
+                .max(b_desc + self.ks(st, Constants::subscript_baseline_drop_min))
+                .max(s.asc - self.ks(st, Constants::subscript_top_max))
         });
         let mut sup_shift = sup.map_or(0.0, |s| {
             let up = if st.cramped {
-                self.k(st, Constants::superscript_shift_up_cramped)
+                self.ks(st, Constants::superscript_shift_up_cramped)
             } else {
-                self.k(st, Constants::superscript_shift_up)
+                self.ks(st, Constants::superscript_shift_up)
             };
-            up.max(b_asc - self.k(st, Constants::superscript_baseline_drop_max))
-                .max(s.desc + self.k(st, Constants::superscript_bottom_min))
+            up.max(b_asc - self.ks(st, Constants::superscript_baseline_drop_max))
+                .max(s.desc + self.ks(st, Constants::superscript_bottom_min))
         });
         if let (Some(sb), Some(sp)) = (sub, sup) {
-            let gap_min = self.k(st, Constants::sub_superscript_gap_min);
+            let gap_min = self.ks(st, Constants::sub_superscript_gap_min);
             let gap = (sup_shift - sp.desc) - (sb.asc - sub_shift);
+            // Word opens a short gap symmetrically: x_i^2 moves its i down and
+            // its 2 up by about half each (probe `mp31_subsup`: 2.45/4.40
+            // alone, 2.75/4.75 together at 12pt; OpenType's rule lowers only
+            // the subscript).
             if gap < gap_min {
-                sub_shift += gap_min - gap;
-                let max_bottom = self.k(st, Constants::superscript_bottom_max_with_subscript);
-                let delta = max_bottom - (sup_shift - sp.desc);
-                if delta > 0.0 {
-                    sup_shift += delta;
-                    sub_shift -= delta;
-                }
+                sub_shift += (gap_min - gap) / 2.0;
+                sup_shift += (gap_min - gap) / 2.0;
+                let max_bottom = self.ks(st, Constants::superscript_bottom_max_with_subscript);
+                sup_shift += (max_bottom - (sup_shift - sp.desc)).max(0.0);
             }
         }
         (sub_shift, sup_shift)
@@ -1134,7 +1277,8 @@ impl<'a> Ctx<'a> {
             .iter()
             .fold((0.0f32, 0.0f32), |(a, d), b| (a.max(b.asc), d.max(b.desc)));
         // Delimiters cover the content symmetrically about the axis (TeX's
-        // δ) less a 3/8 em shortfall, and grow past any delimiter inside them;
+        // δ) less a 3/8 em shortfall (but see the share below), and grow past
+        // any delimiter inside them;
         // even at base size they sit centred on the axis. m:grow off keeps the
         // base glyph. Fitted on 36 Word probes at 12pt (inline and display
         // x, y, b², x+y, fractions, nested fractions and delimiters): all but
@@ -1142,7 +1286,14 @@ impl<'a> Ctx<'a> {
         // in [4.47, 4.58) pt.
         let inner = bodies.iter().map(|b| b.fence).fold(0.0f32, f32::max);
         let target = if grow {
-            let cover = 2.0 * (asc - axis).max(desc + axis) - size * 3.0 / 8.0;
+            let delta2 = 2.0 * (asc - axis).max(desc + axis);
+            // Also at least a share of δ, as TeX's delimiterfactor: Word's
+            // (½) takes the 19.80pt paren where δ less the shortfall asks
+            // only 14.36. Any share in [0.77, 0.85) fits 119 of 121 Word
+            // delimiters (`mp5_delim`, `mp24`–`mp26`, `mp35_spacing`,
+            // `mp36_variants` at 12–36pt; the misses an inline ∑'s, as
+            // before); TeX's 0.901 fits 83.
+            let cover = (delta2 - size * 3.0 / 8.0).max(delta2 * 0.8);
             // A hair over the inner delimiter takes the next variant.
             cover.max(inner + 0.01)
         } else {
@@ -1170,7 +1321,20 @@ impl<'a> Ctx<'a> {
             }
         }
         parts.extend(close.map(|c| fence(c, Class::Close)));
+        // Delimiters stretched past their glyph make an inner atom, a thin
+        // space from ordinary neighbours: 𝑎(½)𝑐 and 𝑎(matrix)𝑐, not 𝑎(𝑥)𝑐 or
+        // 𝑎(𝑥²)𝑐 (probe `mp35_spacing`).
+        let grown = open.or(close).is_some_and(|ch| {
+            let plain = self.glyph(ch, st, None);
+            parts
+                .iter()
+                .any(|p| p.fence > plain.asc + plain.desc + 0.01)
+        });
         let mut b = self.hbox(parts, st);
+        if grown {
+            b.first = Class::Inner;
+            b.last = Class::Inner;
+        }
         b.first_italic = false;
         b.ic = 0.0;
         b

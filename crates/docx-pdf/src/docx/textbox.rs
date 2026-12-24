@@ -3,13 +3,15 @@ use std::io::Read;
 use crate::geometry::{FormulaOp, PathFill};
 use crate::model::{
     ArrowEnd, AutoFit, ConnectorShape, ConnectorType, CustomGeometry, CustomGuideDef,
-    CustomPathCommand, CustomPathDef, HRelativeFrom, HorizontalPosition, Paragraph, ShapeFill,
-    ShapeGeometry, Table, TextAnchor, Textbox, TextboxLink, VRelativeFrom, VerticalPosition,
+    CustomPathCommand, CustomPathDef, HRelativeFrom, HorizontalPosition, LineEnd, LineEndSize,
+    Paragraph, ShapeFill, ShapeGeometry, Table, TextAnchor, TextDirection, Textbox, TextboxLink,
+    VRelativeFrom, VerticalPosition,
 };
 
-use super::color::{apply_color_transforms, parse_solid_fill, resolve_dml_color};
+use super::color::{apply_color_transforms, parse_solid_fill, resolve_dml_color, solid_fill_alpha};
 use super::images::{extent_dimensions, parse_anchor_position};
 use super::styles::{ThemeFillStyle, ThemeFonts};
+use super::theme::GradientShape;
 use super::{
     DML_NS, ParseContext, WML_NS, WPG_NS, WPS_NS, angle_attr, dml as find_dml,
     dml_children as find_dml_all, emu_attr_opt, frac_attr, wps as find_wps,
@@ -58,7 +60,11 @@ pub(super) fn parse_txbx_content<R: Read + std::io::Seek>(
         resolve_outline_level: true,
         ..Default::default()
     };
-    for node in txbx_content.children() {
+    // Unwrap block-level content controls (w:sdt), w:customXml and
+    // mc:AlternateContent like the body does: a paragraph inside a block sdt in
+    // a text box was dropped (repro 02-textbox-block-sdt). `markup = true` keeps
+    // the current handling of fully deleted paragraphs.
+    for node in super::collect_block_nodes(txbx_content, true) {
         if node.has_tag_name((WML_NS, "tbl")) {
             let table = super::parse_table_node(node, ctx, &mut lists);
             tables.push((paragraphs.len(), table));
@@ -78,12 +84,9 @@ pub(super) fn parse_txbx_content<R: Read + std::io::Seek>(
     // A story ending in a table keeps a final paragraph mark below it, in the
     // default paragraph style: it counts for the box's anchor and autofit.
     if tables.last().is_some_and(|&(at, _)| at == paragraphs.len()) {
-        let mark = format!(r#"<w:p xmlns:w="{WML_NS}"/>"#);
-        if let Ok(mark) = roxmltree::Document::parse(&mark) {
-            let para =
-                super::paragraph::build_paragraph(mark.root_element(), ctx, &mut lists, &opts);
-            paragraphs.push(para);
-        }
+        paragraphs.extend(super::paragraph::default_mark_paragraph(
+            ctx, &mut lists, &opts,
+        ));
     }
     ctx.in_text_box = outer;
     TxbxContent { paragraphs, tables }
@@ -103,12 +106,7 @@ fn parse_gradient_fill(sp_pr: roxmltree::Node, theme: &ThemeFonts) -> Option<Sha
         return None;
     }
 
-    // OOXML a:lin @ang is in 60,000ths of a degree
-    let angle_deg = find_dml(grad_fill, "lin")
-        .and_then(|lin| angle_attr(lin, "ang"))
-        .unwrap_or(0.0);
-
-    Some(ShapeFill::LinearGradient { stops, angle_deg })
+    Some(GradientShape::of(grad_fill).fill(stops))
 }
 
 fn parse_style_fill(wsp: roxmltree::Node, theme: &ThemeFonts) -> Option<ShapeFill> {
@@ -124,9 +122,14 @@ fn parse_style_fill(wsp: roxmltree::Node, theme: &ThemeFonts) -> Option<ShapeFil
 
     let base_color = resolve_dml_color(fill_ref, theme)?;
 
-    let fill_style_idx = (idx as usize).saturating_sub(1);
-    match theme.fill_styles.get(fill_style_idx) {
-        Some(ThemeFillStyle::Gradient { stops, angle_deg }) if !stops.is_empty() => {
+    // 1001 and up index the background fill style list (Word draws
+    // path-gradient-circle's idx 1002 and 1003 with its circle gradients).
+    let style = match idx {
+        1001.. => theme.bg_fill_styles.get(idx as usize - 1001),
+        _ => theme.fill_styles.get(idx as usize - 1),
+    };
+    match style {
+        Some(ThemeFillStyle::Gradient { stops, shape }) if !stops.is_empty() => {
             let resolved_stops: Vec<([u8; 3], f32)> = stops
                 .iter()
                 .map(|stop| {
@@ -134,10 +137,7 @@ fn parse_style_fill(wsp: roxmltree::Node, theme: &ThemeFonts) -> Option<ShapeFil
                     (color, stop.position)
                 })
                 .collect();
-            Some(ShapeFill::LinearGradient {
-                stops: resolved_stops,
-                angle_deg: *angle_deg,
-            })
+            Some(shape.fill(resolved_stops))
         }
         _ => Some(ShapeFill::Solid(base_color)),
     }
@@ -316,7 +316,8 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
     display: (f32, f32),
 ) -> Option<Textbox> {
     let sp_pr = find_sp_pr(wsp);
-    let (glow, reflection, soft_edge) = super::images::parse_shape_effects(sp_pr);
+    let (glow, reflection, soft_edge, shadow) =
+        super::images::parse_shape_effects(sp_pr, ctx.theme);
 
     // Connectors are declined so the caller falls through to the connector
     // parser, which renders flipH/flipV and arc sweep angles that the
@@ -349,6 +350,11 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
             .or_else(|| (!group_fill).then(|| parse_style_fill(wsp, ctx.theme))?)
     };
 
+    let fill_alpha = match fill {
+        Some(ShapeFill::Solid(_)) => fill_pr.and_then(solid_fill_alpha),
+        _ => None,
+    };
+
     let ln_node = sp_pr.and_then(|sp| find_dml(sp, "ln"));
     let ln_no_fill = ln_node.is_some_and(|ln| find_dml(ln, "noFill").is_some());
     let explicit_ln_width = ln_node.and_then(|ln| emu_attr_opt(ln, "w"));
@@ -378,6 +384,9 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
     let outline_inset = ((outline_width as f64 * 12700.0).round() as i64 / 2) as f32 / 12700.0;
 
     let stroke_dash: &[f32] = ln_node.map_or(&[], parse_prst_dash);
+    let stroke_compound = ln_node
+        .and_then(|ln| ln.attribute("cmpd"))
+        .map_or_else(Default::default, crate::model::CompoundLine::from_dml);
 
     let shape_type = sp_pr.map(parse_shape_geometry).unwrap_or_default();
 
@@ -395,18 +404,14 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
     let wa_props = body_pr
         .map(super::wordart::parse_wordart_body_pr)
         .unwrap_or(super::wordart::WordArtBodyProps {
-            is_wordart: false,
             text_warp: None,
             auto_fit: AutoFit::None,
         });
 
-    // Word's default body insets are 0.05" top/bottom and 0.1" left/right;
-    // WordArt's are zero.
-    let (v_inset, h_inset) = if wa_props.is_wordart {
-        (0.0, 0.0)
-    } else {
-        (3.6, 7.2)
-    };
+    // Word's default body insets are 0.05" top/bottom and 0.1" left/right,
+    // WordArt's too (online probe 2026-12-15: a textPlain box without lIns
+    // keeps its glyphs 7.2pt in, one with lIns="0" reaches its edge).
+    let (v_inset, h_inset) = (3.6, 7.2);
     let inset = |attr, default| {
         body_pr
             .and_then(|bp| emu_attr_opt(bp, attr))
@@ -436,6 +441,28 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
         .map(|tc| parse_txbx_content(tc, ctx))
         .unwrap_or_default();
 
+    // eaVert turns Latin text like vert (textbox-vertical-text box 5) but sets
+    // East Asian characters upright in columns, which is not built: a box
+    // holding any stays horizontal rather than lay them on their side.
+    let east_asian = || {
+        paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| r.text.chars().any(super::is_east_asian_char))
+    };
+    // WordArt keeps its own warp: its text never turns.
+    let warped = wa_props
+        .text_warp
+        .as_ref()
+        .is_some_and(|w| w.preset != "textNoShape");
+    let text_direction = match body_pr.and_then(|bp| bp.attribute("vert")) {
+        _ if warped => TextDirection::LrTb,
+        Some("vert") => TextDirection::TbRl,
+        Some("eaVert") if !east_asian() => TextDirection::TbRl,
+        Some("vert270") => TextDirection::BtLr,
+        _ => TextDirection::LrTb,
+    };
+
     // A text-less shape with its own picture fill is a picture with the
     // shape's outline (`picture_filled_shape`), not an outline around nothing.
     let own_picture_fill = !group_fill && has_picture_fill;
@@ -463,12 +490,15 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
         paragraphs,
         tables,
         fill,
+        fill_alpha,
         picture_fill,
         shape_type,
         stroke_color,
         stroke_width,
         stroke_dash,
+        stroke_compound,
         text_anchor,
+        text_direction,
         margin_top: inset("tIns", v_inset) + outline_inset,
         margin_left: inset("lIns", h_inset) + outline_inset,
         margin_bottom: inset("bIns", v_inset) + outline_inset,
@@ -480,6 +510,7 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
         glow,
         reflection,
         soft_edge,
+        shadow,
         ..Textbox::default()
     })
 }
@@ -545,7 +576,8 @@ pub(super) fn parse_connector_shape_node(
         "arc" => {
             let rotation = xfrm.and_then(|x| angle_attr(x, "rot")).unwrap_or(0.0);
 
-            let mut adj1 = 0.0_f32;
+            // The arc preset's own defaults: a quarter from 270° to 0°.
+            let mut adj1 = 270.0_f32;
             let mut adj2 = 0.0_f32;
             for gd in prst_geom
                 .descendants()
@@ -585,19 +617,29 @@ pub(super) fn parse_connector_shape_node(
         .and_then(|ln| emu_attr_opt(ln, "w"))
         .unwrap_or_else(|| parse_style_stroke_width(wsp, theme));
 
-    let (head_end, tail_end) = ln_node
-        .map(|ln| {
-            let head = find_dml(ln, "headEnd")
-                .and_then(|n| n.attribute("type"))
-                .map(ArrowEnd::from_attr)
-                .unwrap_or_default();
-            let tail = find_dml(ln, "tailEnd")
-                .and_then(|n| n.attribute("type"))
-                .map(ArrowEnd::from_attr)
-                .unwrap_or_default();
-            (head, tail)
-        })
-        .unwrap_or_default();
+    let line_end = |tag| {
+        ln_node
+            .and_then(|ln| find_dml(ln, tag))
+            .map_or_else(LineEnd::default, |n| {
+                let size = |attr| {
+                    n.attribute(attr)
+                        .map(LineEndSize::from_attr)
+                        .unwrap_or_default()
+                };
+                LineEnd {
+                    kind: n
+                        .attribute("type")
+                        .map(ArrowEnd::from_attr)
+                        .unwrap_or_default(),
+                    width: size("w"),
+                    length: size("len"),
+                }
+            })
+    };
+    let (head_end, tail_end) = (line_end("headEnd"), line_end("tailEnd"));
+    let stroke_compound = ln_node
+        .and_then(|ln| ln.attribute("cmpd"))
+        .map_or_else(Default::default, crate::model::CompoundLine::from_dml);
 
     Some(ConnectorShape {
         behind_doc: false,
@@ -609,6 +651,7 @@ pub(super) fn parse_connector_shape_node(
         height: 0.0,
         stroke_color,
         stroke_width,
+        stroke_compound,
         connector_type,
         head_end,
         tail_end,
@@ -670,6 +713,31 @@ fn parse_style_stroke_width(wsp: roxmltree::Node, theme: &ThemeFonts) -> f32 {
 #[cfg(test)]
 mod connector_layer_tests {
     use super::*;
+
+    #[test]
+    fn connector_reads_compound_and_arc_defaults() {
+        let theme = ThemeFonts::default();
+        let parse = |body: &str| {
+            let xml = format!(
+                r#"<wps:wsp xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr>{body}</wps:spPr></wps:wsp>"#
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            parse_connector_shape_node(doc.root_element(), &theme).unwrap()
+        };
+        let line = parse(r#"<a:prstGeom prst="line"/><a:ln w="101600" cmpd="thickThin"/>"#);
+        assert_eq!(line.stroke_compound, crate::model::CompoundLine::ThickThin);
+        let arc = parse(r#"<a:prstGeom prst="arc"><a:avLst/></a:prstGeom>"#);
+        assert_eq!(arc.stroke_compound, crate::model::CompoundLine::Single);
+        let ConnectorType::Arc {
+            start_angle,
+            end_angle,
+            ..
+        } = arc.connector_type
+        else {
+            panic!("arc");
+        };
+        assert_eq!((start_angle, end_angle), (270.0, 0.0));
+    }
 
     #[test]
     fn anchored_connector_preserves_behind_document_layer() {

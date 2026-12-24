@@ -2,7 +2,7 @@ mod alt_chunk;
 pub(crate) mod arabic;
 mod chartex;
 mod charts;
-mod color;
+pub(crate) mod color;
 mod comments;
 mod doc_fields;
 mod embedded_fonts;
@@ -14,6 +14,7 @@ mod images;
 mod math;
 mod math_speech;
 mod media;
+pub(crate) use media::{CmykUse, decode_cmyk_jpeg};
 pub(crate) mod numbering;
 mod paragraph;
 mod runs;
@@ -46,7 +47,7 @@ use styles::{ParagraphStyle, StyleDefaults, parse_line_spacing, parse_styles, pa
 
 use doc_fields::{
     double_wide_char_spacing, expand_toc_fields, grid_char_pitch, link_textbox_stories,
-    resolve_body_stylerefs, resolve_seq_fields,
+    resolve_body_stylerefs, resolve_seq_fields, whiten_auto_text_on_dark,
 };
 use embedded_fonts::parse_font_table;
 use headers_footers::{parse_endnotes, parse_footnotes};
@@ -124,8 +125,9 @@ pub(in crate::docx) struct CommentRanges {
     pub(in crate::docx) reference_order: Vec<u32>,
 }
 
-fn is_text_node(n: roxmltree::Node) -> bool {
-    n.has_tag_name((WML_NS, "t")) || n.has_tag_name((WML_NS, "delText"))
+fn has_text(n: roxmltree::Node) -> bool {
+    (n.has_tag_name((WML_NS, "t")) || n.has_tag_name((WML_NS, "delText")))
+        && wml_text(n).is_some_and(|t| !t.is_empty())
 }
 
 /// Comment ranges as Word reads them, over the whole body (a range may start
@@ -155,17 +157,13 @@ fn comment_ranges(root: roxmltree::Node) -> CommentRanges {
             let text_before = n
                 .ancestors()
                 .find(|a| a.has_tag_name((WML_NS, "p")))
-                .is_some_and(|p| {
-                    p.descendants()
-                        .take_while(|d| *d != n)
-                        .any(|d| is_text_node(d) && d.text().is_some_and(|t| !t.is_empty()))
-                });
+                .is_some_and(|p| p.descendants().take_while(|d| *d != n).any(|d| has_text(d)));
             if !text_before {
                 unballooned.extend(id(n));
             }
         } else if n.has_tag_name((WML_NS, "commentReference")) {
             reference_order.extend(id(n));
-        } else if is_text_node(n) && n.text().is_some_and(|t| !t.is_empty()) {
+        } else if has_text(n) {
             with_text.extend(open.iter().copied());
         } else if n.has_tag_name((WML_NS, "p")) && !open.is_empty() {
             open_at.insert(n.range().start, open.clone());
@@ -246,11 +244,15 @@ pub(super) fn parse_hex_color(val: &str) -> Option<[u8; 3]> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
-pub(super) fn parse_text_color(val: &str) -> Option<[u8; 3]> {
+/// A `w:color` value: `Some(None)` for `auto`, which overrides an inherited
+/// colour and still lets Word turn the text white on a dark background
+/// (`doc_fields::whiten_auto_text_on_dark`; spanish_secondary's `auto` cell
+/// text under a `000000` Normal style is white on navy).
+pub(super) fn parse_text_color(val: &str) -> Option<Option<[u8; 3]>> {
     if val == "auto" {
-        return Some([0, 0, 0]);
+        return Some(None);
     }
-    parse_hex_color(val)
+    parse_hex_color(val).map(Some)
 }
 
 /// Parse a `w:shd` child element on a `w:rPr` (or similar) node.
@@ -505,6 +507,7 @@ pub(super) fn frame_attrs(fp: roxmltree::Node) -> FrameAttrs {
 pub(super) fn parse_frame_props(
     ppr: Option<roxmltree::Node>,
     style_attrs: Option<&FrameAttrs>,
+    defaults_to_text: bool,
 ) -> Option<FrameProperties> {
     let direct = ppr.and_then(|p| wml(p, "framePr"));
     if direct.is_none() && style_attrs.is_none() {
@@ -539,7 +542,9 @@ pub(super) fn parse_frame_props(
     let h_position = if let Some(xa) = attr("xAlign") {
         match xa {
             "center" => HorizontalPosition::AlignCenter,
-            "right" | "outside" => HorizontalPosition::AlignRight,
+            "right" => HorizontalPosition::AlignRight,
+            "inside" => HorizontalPosition::AlignInside,
+            "outside" => HorizontalPosition::AlignOutside,
             _ => HorizontalPosition::AlignLeft,
         }
     } else {
@@ -559,10 +564,19 @@ pub(super) fn parse_frame_props(
     };
     // The spec ignores a drop cap's vertical position: it sits at the top of
     // the next paragraph.
+    // Before compat 15 a wrapping one without vAnchor or w:y sits at its
+    // paragraph: Word puts empty-margin-frame-14-*'s box below the table before
+    // it, where the next line wraps on both its sides, and
+    // hidden-ptab-frames-compat14's framed text on the line after the one above
+    // it; with w:y it is margin-relative there too, and compat 15 keeps the
+    // margin. ponytail: yAlign without vAnchor is unprobed; it keeps the margin.
+    let text_below = matches!(attr("wrap"), Some("none") | Some("notBeside"));
+    let unpositioned = attr("y").is_none() && attr("yAlign").is_none();
     let v_anchor = match attr("vAnchor") {
         _ if drop_cap.is_some() => VRelativeFrom::Paragraph,
         Some("page") => VRelativeFrom::Page,
         Some("text") => VRelativeFrom::Paragraph,
+        None if defaults_to_text && !text_below && unpositioned => VRelativeFrom::Paragraph,
         _ => VRelativeFrom::Margin,
     };
     Some(FrameProperties {
@@ -579,7 +593,7 @@ pub(super) fn parse_frame_props(
         width: twips("w"),
         height: twips("h"),
         height_exact: attr("hRule") == Some("exact"),
-        text_below: matches!(attr("wrap"), Some("none") | Some("notBeside")),
+        text_below,
         h_space: twips("hSpace"),
         v_space: twips("vSpace"),
         drop_cap,
@@ -771,6 +785,16 @@ pub(super) struct IndentChars {
     pub(super) first_line: Option<f32>,
 }
 
+impl IndentChars {
+    /// What survives numId 0: the right indent only.
+    pub(super) fn right_only(self) -> Self {
+        Self {
+            right: self.right,
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn extract_indent_chars(ind: roxmltree::Node) -> IndentChars {
     let chars = |attrs: &[&str]| {
         attrs
@@ -795,12 +819,13 @@ pub(super) fn extract_indent_chars(ind: roxmltree::Node) -> IndentChars {
 /// value is the first line's position and the hanging (chars or twips) is
 /// added for the body, so left=480 hanging=200 hangingChars=200 and
 /// leftChars=200 hangingChars=200 start at 0/24 and 24/48pt. `firstLineChars`
-/// alone keeps the twips left.
+/// alone keeps the twips left. Returns the (first line, hanging) counts of
+/// first-run characters it applied.
 pub(super) fn apply_indent_chars(
     ind: &mut (f32, f32, f32, f32),
     chars: IndentChars,
     char_widths: (f32, f32),
-) {
+) -> (f32, f32) {
     let (side_width, char_width) = char_widths;
     let on = |v: Option<f32>| v.filter(|v| *v != 0.0);
     let chars = IndentChars {
@@ -814,6 +839,10 @@ pub(super) fn apply_indent_chars(
         *right = r * side_width;
     }
     let first_chars = chars.first_line.map(|f| f * char_width);
+    let counts = (
+        chars.first_line.unwrap_or(0.0),
+        chars.hanging.unwrap_or(0.0),
+    );
     if chars.left.is_some() || chars.hanging.is_some() {
         let base = chars.left.map_or(0.0, |l| l * side_width);
         let hang = match (chars.hanging, first_chars) {
@@ -828,6 +857,7 @@ pub(super) fn apply_indent_chars(
         *first = f;
         *hanging = 0.0;
     }
+    counts
 }
 
 pub(super) fn extract_indents(
@@ -1106,10 +1136,25 @@ fn parse_zip<R: Read + std::io::Seek>(
     let mut styles = parse_styles(zip, &theme, settings.styles_from_normal_template);
     styles.defaults.no_html_auto_spacing = settings.no_html_auto_spacing;
     styles.defaults.no_indent_as_num_tab = settings.no_indent_as_num_tab;
-    let numbering = parse_numbering(zip);
+    styles.defaults.frames_default_to_text = settings.compat_mode < 15;
+    styles.defaults.ligatures_allowed = settings.compat_mode >= 15 || settings.open_type_features;
+    let mut numbering = parse_numbering(zip);
+    numbering.css_highlights = theme.css_highlights;
     let rels = parse_part_relationships(zip, "word/document.xml");
     let ft = parse_font_table(zip);
     let (embedded_fonts, font_table) = (ft.embedded_fonts, ft.font_table);
+    styles.defaults.latinless_fonts = std::sync::Arc::new(
+        font_table
+            .iter()
+            .filter(|(_, e)| !e.latin_code_page)
+            .map(|(name, e)| {
+                let stand_in = e.alt_name.clone().unwrap_or_else(|| {
+                    crate::fonts::family_fallback(Some(e.family), e.charset).to_string()
+                });
+                (name.clone(), stand_in)
+            })
+            .collect(),
+    );
     let mut media = media::MediaParts::default();
     let (footnotes, footnote_separator) = parse_footnotes(
         zip,
@@ -1227,6 +1272,21 @@ fn parse_zip<R: Read + std::io::Seek>(
                     let mut runs = prev.runs;
                     runs.append(&mut para.runs);
                     para.runs = runs;
+                }
+
+                // Nor does it open a floating table's anchor paragraph: Word
+                // sets the anchor's first line level with the float's top
+                // (probe 2026-12-11: beside a vertAnchor="text" float the
+                // auto-spaced anchor starts at the table top, 0pt down, where
+                // a written 14pt before still starts it 14pt down; karelia's
+                // "Коэффициент комфортности" beside its caption float). Any
+                // float: one 30pt below its anchor, one anchored to the page
+                // far away and a full-width one drop it too; after an inline
+                // table the 14pt stays.
+                if para.space_before_auto
+                    && matches!(blocks.last(), Some(Block::Table(t)) if t.position.is_some())
+                {
+                    para.space_before = 0.0;
                 }
 
                 // HTML auto spacing drops between items of one list:
@@ -1406,6 +1466,8 @@ fn parse_zip<R: Read + std::io::Seek>(
         .iter()
         .find_map(|id| styles.paragraph_styles.get(*id)?.run.font_name.clone())
         .unwrap_or_else(|| styles.defaults.font_name.clone());
+    let cjk_default_font = (styles.defaults.east_asia_font.as_deref())
+        .is_some_and(|name| is_cjk_face(name, &font_table));
 
     let mut doc = Document {
         sections,
@@ -1428,6 +1490,9 @@ fn parse_zip<R: Read + std::io::Seek>(
                 .any(|n| n.has_tag_name((WML_NS, "cellDel"))),
         font_table,
         even_and_odd_headers: settings.even_and_odd_headers,
+        has_cover_page: root
+            .descendants()
+            .any(|n| wml_attr(n, "docPartGallery") == Some("Cover Pages")),
         mirror_margins: settings.mirror_margins,
         default_tab_stop: settings.default_tab_stop,
         style_id_to_name: styles.style_id_to_name,
@@ -1457,7 +1522,12 @@ fn parse_zip<R: Read + std::io::Seek>(
         wp_justification: settings.wp_justification,
         additive_paragraph_spacing: settings.no_html_auto_spacing,
         adjust_line_height_in_table: settings.adjust_line_height_in_table,
-        balance_sbdb_width: settings.balance_sbdb_width,
+        // Word balances only where the default East Asian font is one (probes
+        // 2026-12-10: SimSun or MS Mincho as docDefaults' eastAsia, yes; Times
+        // New Roman, no, even with SimSun on the run or its paragraph mark;
+        // 2026-12-15: Normal or run eastAsia Arial over a Mincho default, yes).
+        balance_sbdb_width: settings.balance_sbdb_width && cjk_default_font,
+        cjk_default_font,
         math: settings.math,
     };
     // Captions get their numbers before a STYLEREF quotes them.
@@ -1468,11 +1538,102 @@ fn parse_zip<R: Read + std::io::Seek>(
         double_wide_char_spacing(&mut doc);
     }
     grid_char_pitch(&mut doc, &grid_deltas);
+    whiten_auto_text_on_dark(&mut doc);
     Ok(doc)
+}
+
+/// A CJK face by name or by its fontTable charset.
+fn is_cjk_face(name: &str, font_table: &crate::model::FontTable) -> bool {
+    crate::fonts::is_cjk_family(name)
+        || (font_table.get(name).and_then(|e| e.charset))
+            .is_some_and(|c| matches!(c, 0x80 | 0x81 | 0x82 | 0x86 | 0x88))
+        // ponytail: Word reads the face's own code pages (Arial Unicode MS
+        // counts with no fontTable entry, probe 2026-12-15); we know this
+        // pan-Unicode face by name. Read OS/2 ulCodePageRange if more turn up.
+        || name == "Arial Unicode MS"
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn floating_table_anchor_drops_auto_space_before_only() {
+        use crate::model::Block;
+        let w = super::WML_NS;
+        let float = r#"<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="text"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+        let auto =
+            r#"<w:p><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1"/></w:pPr></w:p>"#;
+        let written = r#"<w:p><w:pPr><w:spacing w:before="280"/></w:pPr></w:p>"#;
+        for (body, before) in [
+            (format!("<w:p/>{float}{auto}"), 0.0),
+            (format!("<w:p/>{float}{written}"), 14.0),
+        ] {
+            let xml = format!(
+                r#"<w:document xmlns:w="{w}"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+            );
+            let doc = super::parse_parts(&[("word/document.xml", xml.as_str())]);
+            let Some(Block::Paragraph(anchor)) = doc.sections[0].blocks.get(2) else {
+                panic!("anchor paragraph")
+            };
+            assert_eq!(anchor.space_before, before, "{body}");
+        }
+    }
+
+    #[test]
+    fn balancing_needs_a_cjk_default_east_asian_font() {
+        let w = super::WML_NS;
+        let settings = format!(
+            r#"<w:settings xmlns:w="{w}"><w:compat><w:balanceSingleByteDoubleByteWidth/></w:compat></w:settings>"#
+        );
+        let document =
+            format!(r#"<w:document xmlns:w="{w}"><w:body><w:sectPr/></w:body></w:document>"#);
+        for (east_asia, balanced) in [
+            ("SimSun", true),
+            ("ＭＳ 明朝", true),
+            ("Arial Unicode MS", true),
+            ("Times New Roman", false),
+        ] {
+            let styles = format!(
+                r#"<w:styles xmlns:w="{w}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:eastAsia="{east_asia}"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+            );
+            let doc = super::parse_parts(&[
+                ("word/document.xml", document.as_str()),
+                ("word/styles.xml", styles.as_str()),
+                ("word/settings.xml", settings.as_str()),
+            ]);
+            assert_eq!(doc.balance_sbdb_width, balanced, "{east_asia}");
+        }
+    }
+
+    #[test]
+    fn automatic_text_turns_white_on_dark_shading_only() {
+        let w = super::WML_NS;
+        let shd = |fill: &str| format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
+        let body = format!(
+            r#"<w:document xmlns:w="{w}"><w:body><w:tbl><w:tr><w:tc><w:tcPr>{}</w:tcPr><w:p><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>b</w:t></w:r></w:p></w:tc><w:tc><w:tcPr>{}</w:tcPr><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:pPr>{}</w:pPr><w:r><w:t>d</w:t></w:r><w:r><w:rPr>{}</w:rPr><w:t>e</w:t></w:r></w:p></w:body></w:document>"#,
+            shd("17365D"),
+            shd("3C3C3C"),
+            shd("3B3B3B"),
+            shd("FFFFFF"),
+        );
+        let doc = super::parse_parts(&[("word/document.xml", body.as_str())]);
+        let mut colors = Vec::new();
+        for block in &doc.sections[0].blocks {
+            match block {
+                crate::model::Block::Table(t) => {
+                    for c in &t.rows[0].cells {
+                        let crate::model::Block::Paragraph(p) = &c.content[0] else {
+                            panic!()
+                        };
+                        colors.extend(p.runs.iter().map(|r| r.color));
+                    }
+                }
+                crate::model::Block::Paragraph(p) => colors.extend(p.runs.iter().map(|r| r.color)),
+            }
+        }
+        let white = Some([255, 255, 255]);
+        assert_eq!(colors, [white, Some([255, 0, 0]), None, white, None]);
+    }
+
     #[test]
     fn unlisted_note_separators_are_words_standard_one() {
         let w = super::WML_NS;
@@ -1574,7 +1735,7 @@ mod tests {
         let parse = |fp: &str| {
             let xml = format!(r#"<w:pPr xmlns:w="{WML_NS}">{fp}</w:pPr>"#);
             let doc = roxmltree::Document::parse(&xml).unwrap();
-            parse_frame_props(Some(doc.root_element()), None)
+            parse_frame_props(Some(doc.root_element()), None, false)
         };
         let bottom =
             parse(r#"<w:framePr w:w="2659" w:hAnchor="page" w:x="8971" w:yAlign="bottom"/>"#)
@@ -1584,6 +1745,27 @@ mod tests {
         let y = parse(r#"<w:framePr w:vAnchor="page" w:y="3222"/>"#).unwrap();
         assert_eq!(y.v_position, VerticalPosition::Offset(161.1));
         assert!(parse(r#"<w:framePr w:yAlign="inline"/>"#).is_none());
+    }
+
+    #[test]
+    fn compat14_unpositioned_wrapping_frame_without_v_anchor_sits_at_its_paragraph() {
+        let parse = |fp: &str, compat14: bool| {
+            let xml = format!(r#"<w:pPr xmlns:w="{WML_NS}">{fp}</w:pPr>"#);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            parse_frame_props(Some(doc.root_element()), None, compat14)
+                .unwrap()
+                .v_relative_from
+        };
+        let empty = r#"<w:framePr w:w="4659" w:wrap="auto" w:hAnchor="text" w:x="1701"/>"#;
+        assert_eq!(parse(empty, true), VRelativeFrom::Paragraph);
+        assert_eq!(parse(empty, false), VRelativeFrom::Margin);
+        for kept in [
+            r#"<w:framePr w:w="4659" w:wrap="notBeside" w:x="1701"/>"#,
+            r#"<w:framePr w:w="4659" w:wrap="auto" w:y="400"/>"#,
+            r#"<w:framePr w:w="2659" w:hAnchor="page" w:x="8971" w:yAlign="bottom"/>"#,
+        ] {
+            assert_eq!(parse(kept, true), VRelativeFrom::Margin, "{kept}");
+        }
     }
 
     // --- Pure math / conversion ---
@@ -1638,8 +1820,8 @@ mod tests {
 
     #[test]
     fn test_parse_text_color() {
-        assert_eq!(parse_text_color("auto"), Some([0, 0, 0])); // auto → black
-        assert_eq!(parse_text_color("FF0000"), Some([255, 0, 0]));
+        assert_eq!(parse_text_color("auto"), Some(None));
+        assert_eq!(parse_text_color("FF0000"), Some(Some([255, 0, 0])));
         assert_eq!(parse_text_color("invalid"), None);
     }
 

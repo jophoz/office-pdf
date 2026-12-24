@@ -38,7 +38,8 @@ Fitted on one or two documents, or never probed, ranked by expected gain:
 3. **Float-wrap thresholds**, each from one or two documents or unsourced:
    18pt minimum strip for empty paragraphs (`pdf/mod.rs` `MIN_EMPTY_STRIP`),
    48pt "text can sit beside" (`pdf/mod.rs`, the paragraph look-ahead), 72pt
-   minimum wrap width (`min_wrap_w`), 20% line-overlap rule (annotation #120).
+   minimum wrap width (`min_wrap_w`), 20% line-overlap rule (floating tables
+   only; pictures and shapes are probed, `FloatZone::reached_by`).
 4. **Run-level constants never probed:** superscript +0.35 em and subscript
    −0.14 em (`pdf/layout.rs vert_y_offset`), highlight box −0.2 to +1.15 em,
    0.65 super/sub size fallback. OS/2 carries superscript offsets.
@@ -61,7 +62,7 @@ Structural, no probe needed:
 
 ## 2. Probe 1: how Word places glyphs inside a run
 
-### What is already known (`current_focus/online-references.md` §4a)
+### What is already known (`git show 009cde6cc:current_focus/online-references.md` §4a)
 
 - Layout widths (line breaking, run starts) are the exact font widths.
 - Inside a run the PDF draws each glyph step on a 0.25pt grid (288 dpi): a
@@ -150,7 +151,7 @@ widths) was wrong too: the shrink is the PDF writer's (item 5).
    advance is written as W − adj with adj = ceil(W − D) + [D > W] (D the
    device advance in 1/1000 em), so the drawn advance is one unit
    (size/1000 pt) short whenever D > W. Over a line this is the
-   "~0.07 % in-run shrink" of online-references.md §4a: a rendering
+   "~0.07 % in-run shrink" of `git show 009cde6cc:current_focus/online-references.md` §4a: a rendering
    artifact of the writer, face-dependent only through how often a glyph's
    nearest pixel lies above its rounded width. Not a layout effect.
 

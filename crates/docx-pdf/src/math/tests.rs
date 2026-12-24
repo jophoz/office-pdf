@@ -27,14 +27,25 @@ fn glyphs(b: &MathBox) -> Vec<(char, f32, f32, f32)> {
 }
 
 fn layout_at(root: Vec<MathNode>, display: bool, size: f32) -> MathBox {
+    layout_with(root, display, size, size, &MathSettings::default())
+}
+
+fn layout_with(
+    root: Vec<MathNode>,
+    display: bool,
+    size: f32,
+    structure_size: f32,
+    settings: &MathSettings,
+) -> MathBox {
     let data = cambria_math();
     let font = MathFont::new(&data, 1).expect("Cambria Math face");
     layout(
         &root,
         display,
         size,
+        structure_size,
         &font,
-        &MathSettings::default(),
+        settings,
         &|_, _, _| None,
     )
 }
@@ -235,6 +246,7 @@ fn normal_text_in_its_own_font() {
         &root,
         false,
         12.0,
+        12.0,
         &font,
         &MathSettings::default(),
         &measure,
@@ -272,6 +284,116 @@ fn display_breaks_prefer_relations_past_the_wrap_indent() {
 }
 
 #[test]
+fn scripts_take_the_math_cut_in_kerns() {
+    // Word (probe mp30_norscript, 24pt): 𝑒^𝑥's 𝑥 at 13.75 past 𝑒's origin =
+    // advance + italic correction + 𝑒's top-right kern (65) + 𝑥's
+    // bottom-left kern (65 at script size); 𝑒_𝑥's 𝑥 at advance − 60.
+    let u = |v: f32, size: f32| v * size / 2048.0;
+    let scripts = |sub: bool| MathNode::Scripts {
+        base: vec![run("e")],
+        sub: sub.then(|| vec![run("x")]),
+        sup: (!sub).then(|| vec![run("x")]),
+        pre: false,
+    };
+    let b = layout_at(vec![scripts(false)], false, 24.0);
+    let x = glyphs(&b)[1].1;
+    let want = u(1016.0 + 45.0 + 65.0, 24.0) + u(65.0, 17.5);
+    assert!((x - want).abs() < 0.01, "sup at {x}, want {want}");
+    let b = layout_at(vec![scripts(true)], false, 24.0);
+    let x = glyphs(&b)[1].1;
+    assert!((x - u(1016.0 - 60.0, 24.0)).abs() < 0.01, "sub at {x}");
+}
+
+#[test]
+fn sub_sup_gap_opens_both_ways() {
+    // Word (probe mp32_subsup_shift, 24pt): x_i^2's 2 rises to 9.50 and its
+    // i drops to 6.00 (alone 8.75 and 5.00); x_i^y lifts the y until its
+    // bottom reaches SuperscriptBottomMaxWithSubscript (12.25).
+    let shifts = |sup: &str| {
+        let b = layout_at(
+            vec![MathNode::Scripts {
+                base: vec![run("x")],
+                sub: Some(vec![run("i")]),
+                sup: Some(vec![run(sup)]),
+                pre: false,
+            }],
+            false,
+            24.0,
+        );
+        let g = glyphs(&b);
+        (g[2].2, -g[1].2)
+    };
+    let (up, down) = shifts("2");
+    assert!(
+        (up - 9.5).abs() < 0.3 && (down - 6.0).abs() < 0.3,
+        "x_i^2: {up} {down}"
+    );
+    let (up, down) = shifts("y");
+    assert!(
+        (up - 12.25).abs() < 0.3 && (down - 7.5).abs() < 0.3,
+        "x_i^y: {up} {down}"
+    );
+}
+
+#[test]
+fn runs_sized_unlike_their_structures() {
+    // Word (probe mp33_runsize): 9pt runs under 12pt structures raise x^y's
+    // y by 12pt's SuperscriptShiftUp (4.50 in the PDF), at x's bare advance,
+    // in the base glyph rather than its ssty form.
+    let data = cambria_math();
+    let font = MathFont::new(&data, 1).expect("Cambria Math face");
+    let root = vec![MathNode::Scripts {
+        base: vec![run("x")],
+        sub: None,
+        sup: Some(vec![run("y")]),
+        pre: false,
+    }];
+    let b = layout_with(root, false, 9.0, 12.0, &MathSettings::default());
+    let g = glyphs(&b);
+    let (adv, _, _) = font.metrics(font.glyph('\u{1D465}', 0), 9.0);
+    assert!(
+        (g[1].1 - adv).abs() < 0.01,
+        "sup at {}, advance {adv}",
+        g[1].1
+    );
+    assert!(
+        (g[1].2 - 750.0 * 12.0 / 2048.0).abs() < 0.01,
+        "shift {}",
+        g[1].2
+    );
+    let gid = b.items.iter().find_map(|it| match it {
+        MathItem::Glyph {
+            gid,
+            ch: '\u{1D466}',
+            ..
+        } => Some(*gid),
+        _ => None,
+    });
+    assert_eq!(gid, Some(font.glyph('\u{1D466}', 0)));
+}
+
+#[test]
+fn wrap_right_breaks_at_the_first_relation() {
+    // Word (probe mp18_wright): with m:wrapRight, y=a1x1+… puts 𝑦 alone on
+    // the first line, however much more would fit.
+    let terms: String = (1..12).map(|i| format!("+a{i}x{i}")).collect();
+    let settings = MathSettings {
+        wrap_right: true,
+        ..MathSettings::default()
+    };
+    let b = layout_with(
+        vec![run(&format!("y=a0x0{terms}"))],
+        true,
+        12.0,
+        12.0,
+        &settings,
+    );
+    let (head, tail) = b.fit(200.0).unwrap();
+    assert_eq!(glyphs(&head).len(), 1);
+    assert_eq!(glyphs(&tail)[0].0, '=');
+}
+
+#[test]
 fn accent_fits_within_its_base() {
     // Word (probe mp22_acc): the widest hat that fits on both sides of the
     // attachment point; 𝐴's apex leaves less room than 𝐻 gives, and a hat
@@ -286,6 +408,7 @@ fn accent_fits_within_its_base() {
         let b = layout(
             &root,
             false,
+            12.0,
             12.0,
             &font,
             &MathSettings::default(),

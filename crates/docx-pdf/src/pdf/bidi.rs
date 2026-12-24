@@ -290,7 +290,12 @@ fn line_units(line: &TextLine, base: u8) -> Vec<Unit> {
         gap,
     };
     let mut units = Vec::new();
-    let mut prev_end: Option<f32> = None;
+    // From 0, not from the first chunk: spaces a line starts with are part of
+    // it. In a right-to-left paragraph Word keeps them at the right end, so a
+    // title typed after a run of spaces sits left of the margin
+    // (arabic_morocco_consumer_price_index: ~30 spaces before its centred-looking
+    // title, 149pt).
+    let mut prev_end: Option<f32> = Some(0.0);
     for (ci, c) in line.chunks.iter().enumerate() {
         let e = emb(c.rtl);
         if let Some(end) = prev_end
@@ -400,6 +405,84 @@ pub(super) fn reorder_lines(
         rr.first_chunk_idx = n;
         rr.content_width = second.total_width;
         line.chunks = first.chunks.into_iter().chain(second.chunks).collect();
+    }
+}
+
+/// Reorder the lines of a paragraph with tabs (`build_tabbed_line`) for
+/// display. A tab is a segment separator (UAX #9 L1), so each stretch of a
+/// line between tabs (`TextLine::tab_segments`) is ordered on its own from
+/// where its tab stop put it, and the stretches keep their places: Arabic
+/// after "١-<tab>" reads right to left from the stop, as it does without a
+/// tab. Tab stops themselves are still laid out left to right, in w:bidi
+/// paragraphs too.
+pub(super) fn reorder_tabbed_lines(
+    lines: &mut [TextLine],
+    bidi: bool,
+    fonts: &HashMap<String, FontEntry>,
+) {
+    for line in lines.iter_mut() {
+        let mirror = bidi && !line.tab_segments.is_empty();
+        if !mirror && !has_rtl(std::slice::from_ref(line)) {
+            continue;
+        }
+        let n = line.chunks.len();
+        let bounds = std::mem::take(&mut line.tab_segments);
+        let mut rest = std::mem::take(&mut line.chunks).into_iter();
+        let mut chunks: Vec<WordChunk> = Vec::with_capacity(n);
+        let mut draw: Vec<usize> = Vec::with_capacity(n);
+        let mut reordered = false;
+        let mut prev = 0;
+        for (k, end) in bounds.into_iter().chain(std::iter::once(n)).enumerate() {
+            // Splitting a chunk where its level changes adds chunks, so an
+            // index into the line moves with the stretches before it.
+            if k > 0 {
+                line.justify_from = chunks.len();
+            }
+            let end = end.clamp(prev, n);
+            let seg: Vec<WordChunk> = rest.by_ref().take(end - prev).collect();
+            prev = end;
+            let x0 = seg.first().map_or(0.0, |c| c.x_offset);
+            let mut strip = TextLine {
+                chunks: seg,
+                // No lookahead: the next stretch is past a tab.
+                ends_with_break: true,
+                rtl_paragraph: line.rtl_paragraph,
+                ..TextLine::default()
+            };
+            // A stretch starts at its stop, not with spaces: order it from 0.
+            for c in &mut strip.chunks {
+                c.x_offset -= x0;
+            }
+            if has_rtl(std::slice::from_ref(&strip)) {
+                reorder_strips(std::slice::from_mut(&mut strip), bidi, fonts);
+            }
+            for c in &mut strip.chunks {
+                c.x_offset += x0;
+            }
+            let offset = chunks.len();
+            if strip.draw_order.is_empty() {
+                draw.extend(offset..offset + strip.chunks.len());
+            } else {
+                reordered = true;
+                draw.extend(strip.draw_order.iter().map(|&i| i + offset));
+            }
+            // A w:bidi paragraph measures its tab stops from the right
+            // (§17.3.1.37): each stretch, laid out from the left, is mirrored
+            // as a block within the line (rtl-tab-stops probe: a 2in left stop
+            // ends the text 2in from the right margin, a right stop starts it
+            // there, and a centred line centres the mirrored block).
+            if mirror && let (Some(a), Some(b)) = (strip.chunks.first(), strip.chunks.last()) {
+                let shift = line.total_width - a.x_offset - (b.x_offset + b.width);
+                for c in &mut strip.chunks {
+                    c.x_offset += shift;
+                }
+            }
+            chunks.extend(strip.chunks);
+        }
+        line.chunks = chunks;
+        if reordered {
+            line.draw_order = draw;
+        }
     }
 }
 
@@ -537,6 +620,7 @@ fn reorder_line(
             Some(src) if !whole => {
                 let mut piece = split_chunk(src, p.chars.clone(), fonts);
                 piece.space_after &= p.chars.end >= char_counts[ci];
+                piece.flat_space_before &= p.chars.start == 0;
                 piece
             }
             _ => old[ci].take().expect("a whole chunk is placed once"),
@@ -594,12 +678,15 @@ fn split_chunk(
         .skip(range.start)
         .take(range.len())
         .collect();
-    let measure = |s: &str| match fonts.get(chunk.pdf_font.as_str()) {
-        Some(e) => {
-            e.scaled_word_width(s, chunk.font_size, chunk.kern, chunk.text_scale)
-                + chunk.char_spacing * s.chars().count() as f32
+    let measure = |s: &str| {
+        let drawn = crate::fonts::drawn_char_count(s) as f32;
+        match fonts.get(chunk.pdf_font.as_str()) {
+            Some(e) => {
+                e.scaled_word_width(s, chunk.font_size, chunk.kern, chunk.text_scale)
+                    + chunk.char_spacing * drawn
+            }
+            None => drawn,
         }
-        None => s.chars().count() as f32,
     };
     let total = measure(&chunk.text);
     WordChunk {

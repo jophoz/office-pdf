@@ -1,11 +1,12 @@
 //! Row splitting across pages: cell cursors, chunks and where a cell breaks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::{Table, VMerge};
 
 use super::table_layout::{
-    CellContentItem, CellLayout, RowLayout, cell_lines_h, para_block_height,
+    CellContentItem, CellLayout, CellParagraphLayout, RowLayout, cell_lines_h, keep_chain_end,
+    para_block_height,
 };
 
 /// Pre-compute how much extra height each vMerge Restart cell spans beyond its own row.
@@ -16,50 +17,38 @@ pub(super) fn compute_merge_spans(
     table: &Table,
     row_layouts: &[RowLayout],
 ) -> HashMap<(usize, usize), f32> {
-    // Build a grid index: vmerge_grid[row][grid_col] = VMerge value
-    let max_cols = table
-        .rows
-        .iter()
-        .map(|r| {
-            r.grid_before
-                + r.cells
-                    .iter()
-                    .map(|c| c.grid_span.max(1) as usize)
-                    .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
-    let mut vmerge_grid: Vec<Vec<VMerge>> = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        let mut row_vmerge = vec![VMerge::None; max_cols];
+    // A wide gridSpan or gridBefore need not allocate empty columns in every
+    // row. Only explicit continuations at the same grid column extend a merge.
+    let mut starts = Vec::new();
+    let mut continuations = HashSet::new();
+    for (ri, row) in table.rows.iter().enumerate() {
         for (col, _, cell) in row.grid_cells() {
-            if col < max_cols {
-                row_vmerge[col] = cell.v_merge;
+            match cell.v_merge {
+                VMerge::Restart => starts.push((ri, col)),
+                VMerge::Continue => {
+                    continuations.insert((ri, col));
+                }
+                VMerge::None => {}
             }
         }
-        vmerge_grid.push(row_vmerge);
     }
 
     let mut spans = HashMap::new();
-    for (ri, row) in table.rows.iter().enumerate() {
-        for (grid_col, _, cell) in row.grid_cells() {
-            if cell.v_merge == VMerge::Restart {
-                let end = (ri + 1..table.rows.len())
-                    .find(|&next_ri| {
-                        grid_col >= max_cols || vmerge_grid[next_ri][grid_col] != VMerge::Continue
-                    })
-                    .unwrap_or(table.rows.len());
-                let mut below = 0.0f32;
-                for next_ri in (ri + 1..end).rev() {
-                    if below > 0.0 {
-                        spans.insert((next_ri, grid_col), below);
-                    }
-                    below += row_layouts[next_ri].height;
-                }
-                if below > 0.0 {
-                    spans.insert((ri, grid_col), below);
-                }
+    for (ri, col) in starts {
+        let mut end = ri + 1;
+        while continuations.contains(&(end, col)) {
+            end += 1;
+        }
+        // Preserve the bottom-up floating-point sum used for pagination.
+        let mut below = 0.0f32;
+        for next in (ri + 1..end).rev() {
+            if below > 0.0 {
+                spans.insert((next, col), below);
             }
+            below += row_layouts[next].height;
+        }
+        if below > 0.0 {
+            spans.insert((ri, col), below);
         }
     }
     spans
@@ -270,44 +259,64 @@ pub(super) fn partial_row_height(
 ) -> f32 {
     let mut max_h: f32 = layout.split_min.map_or(0.0, |m| m.min(room));
     for (ci, cell_layout) in layout.cells.iter().enumerate() {
-        let cm = &cell_layout.cm;
         let start = starts.get(ci).unwrap_or(&CELL_START);
         let done = CellCursor::at(cell_layout.items.len(), 0);
         let end = ends.get(ci).unwrap_or(&done);
-        let mut h = cm.top + cm.bottom;
-        let mut floating_extent: f32 = 0.0;
-        let mut reanchor_shift = 0.0;
-        for c in cursor_chunks(&cell_layout.items, start, end) {
-            let item = &cell_layout.items[c.item];
-            if let CellContentItem::NestedTable {
-                rows,
-                space_before,
-                floating_offset: Some(offset),
-                floating_x_offset,
-                ..
-            } = item
-            {
-                let anchor_gap = floating_anchor_gap(
-                    *space_before,
-                    *offset,
-                    floating_x_offset.is_some(),
-                    continues_whole(&c, start),
-                    &mut reanchor_shift,
-                );
-                floating_extent = floating_extent
-                    .max(h + anchor_gap + rows.iter().map(|r| r.height).sum::<f32>());
-            }
-            let sb = chunk_space_before(item, c.item, start);
-            h += sb + item_chunk_height(item, &c, start, room - h - sb);
-        }
-        // The chunk that finishes the cell keeps its last paragraph's space
-        // after, as an unsplit row does.
-        if end.item >= cell_layout.items.len() {
-            h += cell_layout.trailing_space_after;
-        }
-        max_h = max_h.max(h.max(floating_extent));
+        max_h = max_h.max(partial_cell_height(cell_layout, start, end, room));
     }
     max_h
+}
+
+/// One cell's share of `partial_row_height`, its margins included.
+pub(super) fn partial_cell_height(
+    cell_layout: &CellLayout,
+    start: &CellCursor,
+    end: &CellCursor,
+    room: f32,
+) -> f32 {
+    let cm = &cell_layout.cm;
+    let mut h = cm.top + cm.bottom;
+    let mut floating_extent: f32 = 0.0;
+    let mut reanchor_shift = 0.0;
+    for c in cursor_chunks(&cell_layout.items, start, end) {
+        let item = &cell_layout.items[c.item];
+        if let CellContentItem::NestedTable {
+            rows,
+            space_before,
+            floating_offset: Some(offset),
+            floating_x_offset,
+            ..
+        } = item
+        {
+            let anchor_gap = floating_anchor_gap(
+                *space_before,
+                *offset,
+                floating_x_offset.is_some(),
+                continues_whole(&c, start),
+                &mut reanchor_shift,
+            );
+            floating_extent =
+                floating_extent.max(h + anchor_gap + rows.iter().map(|r| r.height).sum::<f32>());
+        }
+        let sb = chunk_space_before(item, c.item, start);
+        h += sb + item_chunk_height(item, &c, start, room - h - sb);
+    }
+    // The chunk that finishes the cell keeps its last paragraph's space
+    // after, as an unsplit row does.
+    if end.item >= cell_layout.items.len() {
+        h += cell_layout.trailing_space_after;
+    } else if end.line == 0
+        && end.nested.is_empty()
+        && end.item > start.item
+        && let CellContentItem::Paragraph(p) = &cell_layout.items[end.item - 1]
+    {
+        // So does one cut between paragraphs: the fragment's bottom border
+        // sits the fitted paragraph's space after below its last line (probe:
+        // 10pt-after paragraphs, border 13pt below the last baseline; our
+        // later paragraph's space before carries that gap, and it moved on).
+        h += p.space_after;
+    }
+    h.max(floating_extent)
 }
 
 /// The paragraph's space_before as charged inside a chunk starting at
@@ -356,6 +365,42 @@ pub(super) fn skip_finished_row(cell: &CellLayout, mut cursor: CellCursor) -> Ce
     } else {
         CellCursor::at(cursor.item + 1, 0)
     }
+}
+
+/// The height a cell's first chunk needs for a row to start splitting: its
+/// first paragraph (`start_lines` of one long enough to break), or its first
+/// nested rows up to the end of their keep chain, with the opening space
+/// before. A paragraph that goes whole needs its space after as well, as
+/// `find_cell_split` charges it (anchor_meadow_health_centre_letter: Word moves
+/// a row whole whose 3-line first paragraph fits 50.6pt of room only without
+/// its 6pt after, where a row cut after it would end below the footer's top).
+/// Zero for an empty cell.
+pub(super) fn first_chunk_height(
+    c: &CellLayout,
+    start_lines: impl Fn(&CellParagraphLayout) -> usize,
+) -> f32 {
+    let Some(it) = c.items.first() else {
+        return 0.0;
+    };
+    let (end, after) = match it {
+        CellContentItem::Paragraph(p) if p.lines.len() >= 2 * start_lines(p) && !p.keep_lines => {
+            (Some(start_lines(p)), 0.0)
+        }
+        CellContentItem::Paragraph(p) => (None, p.space_after),
+        CellContentItem::NestedTable { rows, .. } => (Some(keep_chain_end(rows, 0)), 0.0),
+    };
+    let chunk = Chunk {
+        item: 0,
+        l0: 0,
+        l1: end,
+        from: &[],
+        to: &[],
+    };
+    c.cm.top
+        + c.cm.bottom
+        + chunk_space_before(it, 0, &CELL_START)
+        + item_chunk_height(it, &chunk, &CELL_START, f32::INFINITY)
+        + after
 }
 
 /// Where the cell content from `start` must break to fit `available_h`.
@@ -438,13 +483,10 @@ pub(super) fn find_cell_split(
                     used <= available_h
                 })
                 .count();
-            // ponytail: the one-line start is only taken where the row itself
-            // starts (the probes' case); later paragraphs keep two lines.
-            let keep = if first && *start == CELL_START && !p.two_line_widow {
-                1
-            } else {
-                2
-            };
+            // The one-line minimum holds for a cell's later paragraphs too:
+            // lithuanian_income_tax_committee_finding (mode 14) ends page 1
+            // with the first line of its cell's second paragraph.
+            let keep = p.min_lines();
             let fit = room.min(remaining.saturating_sub(keep));
             if fit >= keep && !p.keep_lines {
                 return CellCursor::at(pi, l0 + fit);
@@ -546,20 +588,70 @@ mod tests {
         }
     }
 
-    /// stem_partnerships p4 (annotation #237): a 10-line cell paragraph after a
-    /// heading must break between lines, two lines minimum on either side.
     #[test]
-    fn row_split_breaks_inside_a_long_paragraph() {
-        let para = |n: usize| {
+    fn fragment_cut_between_paragraphs_keeps_the_fitted_ones_space_after() {
+        let para = || {
             CellContentItem::Paragraph(CellParagraphLayout {
-                lines: (0..n).map(|_| TextLine::default()).collect(),
+                lines: vec![TextLine::default()],
                 line_h: 10.0,
-                space_before: 5.0,
+                space_after: 4.0,
                 ..Default::default()
             })
         };
         let cell = CellLayout {
-            items: vec![para(1), para(10)],
+            items: vec![para(), para(), para()],
+            cm: CellMargins::default(),
+            total_height: 0.0,
+            trailing_space_after: 4.0,
+            text_direction: TextDirection::default(),
+        };
+        let h = |start, end| partial_cell_height(&cell, &start, &end, f32::INFINITY);
+        assert_eq!(h(CellCursor::at(0, 0), CellCursor::at(2, 0)), 24.0);
+        assert_eq!(h(CellCursor::at(2, 0), CellCursor::at(3, 0)), 14.0);
+    }
+
+    #[test]
+    fn a_whole_first_paragraph_needs_its_space_after_to_start_a_split() {
+        let para = |n: usize| {
+            CellContentItem::Paragraph(CellParagraphLayout {
+                lines: (0..n).map(|_| TextLine::default()).collect(),
+                line_h: 10.0,
+                space_before: 6.0,
+                space_after: 6.0,
+                two_line_widow: true,
+                ..Default::default()
+            })
+        };
+        let cell = |items| CellLayout {
+            items,
+            cm: CellMargins::default(),
+            total_height: 0.0,
+            trailing_space_after: 6.0,
+            text_direction: TextDirection::default(),
+        };
+        let two = |_: &CellParagraphLayout| 2;
+        // three lines can't break two and two: the paragraph goes whole
+        assert_eq!(first_chunk_height(&cell(vec![para(3), para(1)]), two), 42.0);
+        // four can: two lines start the row, with no space after
+        assert_eq!(first_chunk_height(&cell(vec![para(4)]), two), 26.0);
+        assert_eq!(first_chunk_height(&cell(vec![]), two), 0.0);
+    }
+
+    /// stem_partnerships p4 (annotation #237): a 10-line cell paragraph after a
+    /// heading must break between lines, two lines minimum on either side.
+    #[test]
+    fn row_split_breaks_inside_a_long_paragraph() {
+        let para = |n: usize, two_line_widow: bool| {
+            CellContentItem::Paragraph(CellParagraphLayout {
+                lines: (0..n).map(|_| TextLine::default()).collect(),
+                line_h: 10.0,
+                space_before: 5.0,
+                two_line_widow,
+                ..Default::default()
+            })
+        };
+        let cell_of = |items| CellLayout {
+            items,
             cm: CellMargins {
                 top: 0.0,
                 left: 0.0,
@@ -570,22 +662,57 @@ mod tests {
             trailing_space_after: 0.0,
             text_direction: TextDirection::default(),
         };
-        let split = |start, avail| find_cell_split(&cell, &start, avail, false);
+        let cell = cell_of(vec![para(1, true), para(10, true)]);
         let at = CellCursor::at;
+        let split = |cell: &CellLayout, start, avail| find_cell_split(cell, &start, avail, false);
 
         // the heading's own space_before (5, the cell opens with it) + heading
         // (10) + space_before (5) + four of the ten lines
-        assert_eq!(split(at(0, 0), 60.0), at(1, 4));
+        assert_eq!(split(&cell, at(0, 0), 60.0), at(1, 4));
         // the remaining six lines fit, no space_before on a continuation
-        assert_eq!(split(at(1, 4), 60.0), at(2, 0));
+        assert_eq!(split(&cell, at(1, 4), 60.0), at(2, 0));
         // room for one line only: the paragraph moves whole
-        assert_eq!(split(at(0, 0), 26.0), at(1, 0));
+        assert_eq!(split(&cell, at(0, 0), 26.0), at(1, 0));
         // nine lines would fit but two must stay for the next page
-        assert_eq!(split(at(0, 0), 110.0), at(1, 8));
+        assert_eq!(split(&cell, at(0, 0), 110.0), at(1, 8));
+        // Word 2010 layout keeps no two-line minimum in a row, for the cell's
+        // later paragraphs too (lithuanian_income_tax_committee_finding)
+        let lone = cell_of(vec![para(1, false), para(10, false)]);
+        assert_eq!(split(&lone, at(0, 0), 30.0), at(1, 1));
+        assert_eq!(split(&lone, at(0, 0), 110.0), at(1, 9));
         let chunks: Vec<_> = cursor_chunks(&cell.items, &at(0, 0), &at(1, 4))
             .map(|c| (c.item, c.l0, c.l1))
             .collect();
         assert_eq!(chunks, vec![(0, 0, None), (1, 0, Some(4))]);
+    }
+
+    #[test]
+    fn merged_heights_follow_grid_columns_and_stop_at_gaps() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>
+        <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>
+          <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>
+          <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>
+          <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:trPr><w:gridBefore w:val="2"/></w:trPr>
+          <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+        </w:tbl></w:body></w:document>"#;
+        let doc = crate::docx::parse_document_xml(xml);
+        let crate::model::Block::Table(table) = &doc.sections[0].blocks[0] else {
+            panic!("expected table")
+        };
+        let rows = [5., 8., 13., 21., 34.].map(|height| RowLayout {
+            height,
+            cells: vec![],
+            split_min: None,
+            keeps_next: false,
+        });
+        assert_eq!(
+            compute_merge_spans(table, &rows),
+            HashMap::from([((0, 2), 21.), ((1, 2), 13.)])
+        );
     }
 }
 

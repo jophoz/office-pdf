@@ -13,6 +13,15 @@ reference, and the external corpus's one-construct-per-document math test
 documents (local print exports: 0.24pt position grid, otherwise the same
 geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
 
+## Fixtures
+
+`cases/case221`, `scraped/pendulum_mechanics_oscillation_lab`, and the probe
+fixtures `cases/math-*` (each with its `generate.py`): `math-wrap-right`,
+`math-script-kerns-12pt`/`-24pt`, `math-subsup-12pt`/`-24pt`, `math-subsup-shifts-12pt`/`-24pt`,
+`math-run-size`, `math-ctrlpr-size`, `math-empty-arguments`,
+`math-empty-function-matrix`, `math-spacing-12pt`/`-24pt`,
+`math-digit-scripts-36pt`, `math-inline-break-scripts`, `math-eqarr-scripts`.
+
 ## Pipeline
 
 - `docx/math.rs`: OMML → `model::MathZone` tree (one zone per `m:oMath`;
@@ -53,6 +62,16 @@ geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
   box, sizes it: the math lines keep their height (probe `mp14_nor`, Calibri
   and Times New Roman documents: positions within 0.1pt).
 
+- A structure takes its size from its `m:ctrlPr` (Word writes it like the
+  runs'), else the paragraph style's. When its runs are sized otherwise
+  (`w:sz` with no ctrlPr: python-docx documents), Word draws script levels
+  in the base glyphs (no `ssty`), sets scripts at the base's bare advance
+  as if it were a box (no italic correction, kerns or overhang; shifts hang
+  from its ink), and takes the shifts and SpaceAfterScript at the
+  structure's size: 9pt runs in 12pt text raise a superscript 4.50 (12pt's
+  SuperscriptShiftUp). Probes `mp33_runsize` (label and paragraph-mark sizes
+  don't matter), `mp34_ctrlpr`, `mp_sizes`: within 0.25pt.
+
 ### Spacing
 - TeX's table with thin 3/18, medium 4/18, thick 5/18 em: `a+b` 2.67pt each
   side of + at 12pt, `=` 3.33pt. A binary sign at the start, after an
@@ -79,7 +98,28 @@ geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
   7.95 at 12pt (Word 9.05 / 7.95); inline parts at script size, 7.0 / 6.0.
   No padding: the bar is exactly as wide as the wider part.
 - Scripts: superscript at advance + italic correction, subscript at the
-  advance; MATH shift rules.
+  advance, each moved by the MATH cut-in kerns of a lone-glyph base: a
+  superscript by the base's top-right kern plus the bottom-left kern of the
+  script's first glyph (𝑒^𝑥: 65 + 65 units; x^10 by its 1), a subscript by the base's
+  bottom-right kern plus its first glyph's top-left (𝑒_max: −60; 𝑎₁'s 1:
+  −65, within 0.09pt at 12/18/24/36pt; 𝑥₁ within 0.27pt but 0.25 too far
+  left at 12pt, where without the kern it was right). The script's corner
+  is read the shift below each height, the subscript's too: 𝑥₄'s 4 (−120
+  only above 0) takes none (`mp36_variants`). Each kern is read at the
+  script's near edge and at the base's ink edge and the larger taken
+  (OpenType's rule; no probe has the two differ). The superscript overhangs
+  its box by the italic correction: what follows starts at advance + kern +
+  script width + SpaceAfterScript. Probes `mp30_norscript`, `mp31_subsup`
+  (12, 24pt; m:nor and math scripts, sSub, sSup, sSubSup): one-glyph scripts
+  start within 0.1pt of Word at 24pt (𝑦² 0.15); `mp6_break`'s a_i x^i
+  terms drift 0.22pt instead of 0.42. MATH shift rules for the heights.
+- sSubSup: when the scripts' ink comes nearer than SubSuperscriptGapMin,
+  Word opens the gap half down, half up (x_i^2: i 2.45 → 2.75, 2 4.40 →
+  4.75 at 12pt), then lifts the superscript alone until its bottom reaches
+  SuperscriptBottomMaxWithSubscript (x_i^y's y to 12.25 at 24pt, whichever
+  subscript). OpenType lifts first and lowers the subscript for the rest,
+  which put x_i^2's i 0.6pt too low. Probe `mp32_subsup_shift` (12 rows ×
+  12, 24pt): every shift within 0.25pt.
 - Radicals: the surd is the first variant at least body + gap + rule tall.
   Inline, a taller surd shares its surplus above and below the body (the
   gap grows by half); in display the bar keeps the display gap and the
@@ -101,10 +141,27 @@ geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
   2·max(asc − axis, desc + axis), and always one size past a delimiter inside
   them: all 36 probes (`mp5_delim`: x, y, b², x+y, inline and display
   fractions, nested fractions, delimiters and radicals) agree for a
-  shortfall in [4.47, 4.58) pt at 12pt. A
+  shortfall in [4.47, 4.58) pt at 12pt, and at least 0.8 of 2δ (TeX's
+  delimiterfactor; any share in [0.77, 0.85) fits 119 of 121 delimiters,
+  `mp36_variants`' (½) and (𝑎/2) at 12–36pt among them). A
   `m:sepChr` without a value draws no separator.
+- A delimiter whose glyphs stretch past their base form is an inner atom:
+  a thin space from ordinary neighbours (𝑎(½)𝑐, a matrix in parentheses;
+  not 𝑎(𝑥)𝑐 or 𝑎(𝑥²)𝑐). Probe `mp35_spacing`, `mp25_empty`.
+- A scripted letter starts upright and ends without its base's italic
+  correction: 𝑎𝑥² keeps 𝑎's correction before the 𝑥; the atom ends at its
+  scripts (plus the correction when a superscript clears it) and
+  SpaceAfterScript, so + after 𝑥₁ sits no correction further. Probe
+  `mp35_spacing`: every glyph within 0.15pt at 24pt but a subscript 1.
+- A paragraph holding an `m:oMathPara` and text of its own is aligned like
+  its text, from the margin (`mp33_runsize` row H, one row). Only the
+  alignment follows: the zone still lays out, wraps and keeps lines as
+  display math.
 - A typed space in a math run is the spacing: nothing is added beside it
   (the zone ", " is comma + 0.22em space).
+- An empty function argument is spaced like an inner atom (sin⬚ then 𝑐 a
+  thin space further, `mp25_empty`); an empty script base acts as a lone
+  glyph, so □²'s 2 rises by SuperscriptShiftUp (`mp24_empty`).
 - An empty argument keeps its room: an invisible ⬚ (U+2B1A) at the
   argument's size, ink height included, in place of an empty or absent
   numerator, denominator, script, script base, n-ary limit, radicand,
@@ -197,8 +254,11 @@ geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
   (1440 twips by default) further in, and the lines are aligned as a group:
   centred, the widest line (indent included) decides where they all start.
   The equation never splits over pages. Probes `mp17_wrap`–`mp21_relmin`:
-  every line's start and end within 0.6pt. `m:wrapRight` (continuation
-  lines flush right) is not done.
+  every line's start and end within 0.6pt.
+- `m:wrapRight`: the first line flush left, continuation lines flush right
+  across the measure, no wrap indent, so a relation anywhere past the line
+  start ends the line (y=a1x1+… puts 𝑦 alone on line 1). Probe
+  `mp18_wright`, one equation: all four lines within 0.4pt.
 - Each part of a broken zone is as tall as its own atoms: a fraction at the
   zone's start raises only the first line (probe `mp16_brk`: baselines within
   0.18pt).
@@ -211,8 +271,17 @@ geometry). Online positions snap to 0.25pt, so single readings carry ±0.125pt.
   0.3–0.6pt lower than the half-surplus rule at every size from 10 to 72pt
   (an absolute offset, not a fraction of the em; the drop limit shows the
   same). Not found in the MATH constants; snapping is ±0.25pt.
-- `m:wrapRight` (continuation lines flush right) is not done.
-- An `m:nor` superscript sits 0.6pt closer to its base than Word's (e^max).
-- An inline n-ary operator with placeholder limits stands 2.6pt too low; a
-  function with an empty argument is 2pt short; a sup over an empty sub
-  sits 0.5pt low.
+- 𝑥₁ at 12pt: with its 1's top-left kern 0.25pt left of Word's (7 in
+  `mp_lines`/`mp13_eqarr`, `mp36_variants_12`), right without it; 𝑎₁ and
+  𝑥₁ at 18–36pt want the kern. `math-subsup-shifts-12pt` drops 0.1 J from
+  it.
+- The sized-run path is probed for scripts only, yet it switches `ssty`
+  off for every glyph of the zone (fraction parts, limits, radical
+  degrees), and one zone-wide flag (first run's size vs the first
+  `m:ctrlPr`) decides it; Word decides per structure.
+- Placeholders, from the old list: sin⬚ exact; □²'s 2 0.14pt high (was 0.5
+  low); an inline ∫ with absent limits within 0.1pt, its operand 0.33pt
+  late (`mp23_nary` row F).
+- A display ∫ with empty limits makes a line 2pt deeper in Word
+  (`mp23_nary` row 9); an empty radicand's line sits 0.25pt low
+  (`mp24_empty` row E).

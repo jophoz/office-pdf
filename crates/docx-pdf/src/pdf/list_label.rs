@@ -8,6 +8,7 @@ use crate::fonts::{FontEntry, font_key, font_key_for};
 use crate::model::{Alignment, LabelSuffix, Paragraph, Run};
 
 use super::color::fill_rgb;
+use super::line_sizing::drawn_text_x;
 
 pub(super) fn label_font_key(para: &Paragraph) -> Option<String> {
     // Parsed labels carry the paragraph mark's font; paragraphs built by hand
@@ -172,7 +173,10 @@ pub(super) fn label_face<'a, 't>(
         .chain([Cow::Borrowed(label)])
         .find_map(|text| {
             let has = |e: &FontEntry, c| e.char_to_gid.as_ref().is_some_and(|m| m.contains_key(&c));
-            let face = fallbacks.iter().find(|e| text.chars().all(|c| has(e, c)))?;
+            let face = fallbacks.iter().find(|e| {
+                text.chars()
+                    .all(|c| crate::fonts::is_non_drawing_format_char(c) || has(e, c))
+            })?;
             Some((*face, text))
         })
 }
@@ -261,13 +265,16 @@ pub(super) fn render_list_label(
     label_x: f32,
     baseline_y: f32,
     fallback_font_size: f32,
+    // As `RenderOpts::page_width`.
+    page_width: f32,
 ) {
     if para.list_label.is_empty() {
         return;
     }
     let baseline_y =
         baseline_y + para.list_label_rise - centred_label_drop(para, fonts, fallback_font_size);
-    let x = label_x + label_shift(para, fonts);
+    let shift = label_shift(para, fonts);
+    let x = drawn_text_x(label_x + shift, page_width);
     if let Some(color) = para.list_label_highlight
         && !para.bidi
     {
@@ -276,7 +283,7 @@ pub(super) fn render_list_label(
             para,
             fonts,
             color,
-            label_x,
+            x - shift,
             baseline_y,
             fallback_font_size,
         );
@@ -309,9 +316,23 @@ pub(super) fn render_list_label(
         fill_rgb(content, c);
     }
     let label_fs = para.list_label_font_size.unwrap_or(fallback_font_size);
+    // A bold label in a face without a bold style is stroked like run text
+    // (tokyo_startup's "1." headings: YuMincho-Regular, bold from the
+    // paragraph mark, stroked in Word's PDF as its "目的" is).
+    // Bullets stay unstroked: Word's dreher_student_achievement_awards and
+    // student_seizure_information_sheet draw their bold-marked bullets plain.
+    let synthetic_bold =
+        para.list_label_bold && entry.synthetic_bold && label.chars().any(char::is_alphanumeric);
+    if synthetic_bold {
+        content.set_line_width(label_fs * 0.02);
+        super::color::stroke_color_or_black(content, label_color);
+    }
     content
         .begin_text()
         .set_font(Name(entry.pdf_name.as_bytes()), label_fs);
+    if synthetic_bold {
+        content.set_text_rendering_mode(pdf_writer::types::TextRenderingMode::FillStroke);
+    }
     if para.bidi {
         // Laid out right to left ("3." draws ".3"), read in logical order.
         content.next_line(label_x, baseline_y);
@@ -319,6 +340,9 @@ pub(super) fn render_list_label(
     } else {
         let label_bytes = encode_label(entry, &label).unwrap_or_default();
         content.next_line(x, baseline_y).show(Str(&label_bytes));
+    }
+    if synthetic_bold {
+        content.set_text_rendering_mode(pdf_writer::types::TextRenderingMode::Fill);
     }
     content.end_text();
     let strike = |entry: &FontEntry| super::layout::strike_line(entry, label_fs, baseline_y);
@@ -497,10 +521,20 @@ pub(super) fn text_hanging(
         .chain(fits_hanging.then_some(start))
         .min_by(f32::total_cmp)
         .unwrap_or_else(|| {
-            if default_tab_stop > 0.0 {
+            let default_next = if default_tab_stop > 0.0 {
                 ((end / default_tab_stop).floor() + 1.0) * default_tab_stop
             } else {
                 end
+            };
+            // doNotUseIndentAsNumberingTabStop takes the indent's priority
+            // over the default stops, not the stop itself: geneva_waste's
+            // "-" tabs to the 709-twip default stop 14pt before its indent,
+            // emilia_romagna_healthy_schools_form's "☐" to its 360-twip
+            // indent before the 720-twip default stop.
+            if para.no_indent_num_tab && para.indent_hanging > 0.0 && start > end + 0.01 {
+                default_next.min(start)
+            } else {
+                default_next
             }
         });
     start - next
@@ -541,7 +575,15 @@ mod tests {
             ..Default::default()
         };
         let mut content = Content::new();
-        render_list_label(&mut content, &para, &HashMap::new(), 72.0, 700.0, 11.0);
+        render_list_label(
+            &mut content,
+            &para,
+            &HashMap::new(),
+            72.0,
+            700.0,
+            11.0,
+            612.0,
+        );
         assert!(content.finish().is_empty());
     }
 
@@ -566,7 +608,7 @@ mod tests {
             (format!("{}0", super::super::fonts::GLYPH_FALLBACK), rescue),
         ]);
         let mut content = Content::new();
-        render_list_label(&mut content, &para, &fonts, 72.0, 700.0, 11.0);
+        render_list_label(&mut content, &para, &fonts, 72.0, 700.0, 11.0, 612.0);
         let stream = String::from_utf8_lossy(&content.finish()).into_owned();
         assert!(stream.contains("/F2 11 Tf"), "{stream}");
     }
@@ -609,13 +651,13 @@ mod tests {
         };
         let draw = |p: &Paragraph| {
             let mut content = Content::new();
-            render_list_label(&mut content, p, &fonts, 60.0, 700.0, 11.0);
+            render_list_label(&mut content, p, &fonts, 60.0, 700.0, 11.0, 612.0);
             String::from_utf8_lossy(&content.finish()).into_owned()
         };
         let lit = draw(&para(Some([0, 255, 255])));
         let fill = lit.find(" re").expect("label highlight");
         assert!(
-            lit[..fill].contains("60 ") && lit[..fill].contains(" 18 "),
+            lit[..fill].contains("60.025 ") && lit[..fill].contains(" 18 "),
             "{lit}"
         );
         assert!(

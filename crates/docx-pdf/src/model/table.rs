@@ -74,7 +74,7 @@ impl BorderStyle {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellBorder {
     pub present: bool,
     pub color: Option<[u8; 3]>,
@@ -106,14 +106,25 @@ impl CellBorder {
         }
     }
 
-    /// Thickness of the band the border paints: two lines and the gap between
-    /// them for a double border (see `draw_border`), one line otherwise.
+    /// Thickness of the band the border paints: all its lines and the gaps
+    /// between them (Word online probes dbl6/dbl12/tt12: double 3×, thickThin
+    /// 2× the width, as `BorderStyle::layers`).
     pub fn band(&self) -> f32 {
-        match (self.present, self.style) {
-            (false, _) => 0.0,
-            (true, BorderStyle::Double) => 3.0 * self.width.max(0.25),
-            (true, _) => self.width,
+        if !self.present {
+            return 0.0;
         }
+        let (lo, hi) = self
+            .style
+            .layers()
+            .iter()
+            .fold((0.0f32, 0.0f32), |(lo, hi), &(off, w)| {
+                (lo.min(off - w / 2.0), hi.max(off + w / 2.0))
+            });
+        let w = match self.style {
+            BorderStyle::Double => self.width.max(0.25),
+            _ => self.width,
+        };
+        (hi - lo) * w
     }
 }
 
@@ -131,6 +142,13 @@ pub struct CellBorders {
     /// cell's own bottom here while `bottom` takes the table's to draw (None
     /// otherwise): the row it starts in is sized by its own.
     pub own_bottom: Option<CellBorder>,
+    /// What the cell draws where its table breaks across pages: the table's
+    /// top border (or the cell's own top) on a row that starts a page, its
+    /// bottom border on a row that ends one, each band wholly inside the row
+    /// (Word online probe: 1.5pt outer and 0.5pt inside borders close page 1
+    /// and open page 2 with 1.5pt rules; no outer borders, no rules there).
+    pub page_top: CellBorder,
+    pub page_bottom: CellBorder,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -162,6 +180,9 @@ pub struct TablePosition {
     pub bottom_from_text: f32,  // min distance below table (pts)
     pub left_from_text: f32,    // min distance left of table (pts)
     pub right_from_text: f32,   // min distance right of table (pts)
+    /// A `vertAnchor="text"` table's relative `tblpYSpec` (other than
+    /// inline): how far Word lifts it, in points (`docx::tables`).
+    pub text_relative_lift: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -222,6 +243,18 @@ impl Table {
             .flat_map(|c| c.all_paragraphs())
     }
 
+    /// How far a nested AutoFit table may reach past its host cell's text
+    /// area: its outer border bands stay inside it in every compat mode
+    /// (Word probes 2026-12-21, autofit-nested-unsized-columns and its
+    /// compat-14 sibling: 0.5pt and 3pt borders, styled or not).
+    pub fn nested_autofit_overhang(&self) -> f32 {
+        let left = self.first_cell().map_or(0.0, |c| c.borders.left.band());
+        let right = self
+            .last_cell_of_first_row()
+            .map_or(0.0, |c| c.borders.right.band());
+        -(left + right) / 2.0
+    }
+
     /// How far an AutoFit table may reach past the text area before Word
     /// squeezes it: before compat 15 by its outdent on the left and its last
     /// cell's right margin on the right (parish_housing's 9854 tw tables on a
@@ -231,11 +264,7 @@ impl Table {
     /// (cote_dazur: 0.5pt borders, 9062 tw of table on a 9072 tw page).
     pub fn autofit_overhang(&self, compat_mode: u32) -> f32 {
         if compat_mode >= 15 {
-            let left = self.first_cell().map_or(0.0, |c| c.borders.left.band());
-            let right = self
-                .last_cell_of_first_row()
-                .map_or(0.0, |c| c.borders.right.band());
-            return -(left + right) / 2.0;
+            return self.nested_autofit_overhang();
         }
         let outdent = if self.has_table_style || self.table_indent_explicit {
             self.first_cell_left_margin()
@@ -259,12 +288,44 @@ impl Table {
     }
 
     /// How far a floating table laid out at `widths` reaches right of its
-    /// left edge before text may start beside it: grid, box margin and its
-    /// `rightFromText`.
+    /// left edge, wrap distance included: grid, box margin and its
+    /// `rightFromText`. Whether another float or a line fits beside it
+    /// counts from here (case142's second nested table).
     pub fn float_reach(&self, widths: &[f32], compat_mode: u32) -> f32 {
         widths.iter().sum::<f32>()
             + self.float_box_right_margin(compat_mode)
             + self.position.as_ref().map_or(0.0, |p| p.right_from_text)
+    }
+
+    /// Where text beside a floating table nested in a cell, laid out at
+    /// `widths`, starts from its left edge: grid and `float_wrap_gap`. No
+    /// box margin in any compat mode (Word probes 2026-12-10, compat 14 and
+    /// 15 alike; advocacy's picture stories land within 0.2pt).
+    pub fn float_text_indent(&self, widths: &[f32]) -> f32 {
+        widths.iter().sum::<f32>() + self.float_wrap_gap(false)
+    }
+
+    /// How far past its right border's centre line Word's online export
+    /// starts text beside this floating table: its `rightFromText` (at least
+    /// 0.5pt for a table in the body, as given in a cell), plus 0.75pt past a
+    /// borderless edge or half the band past a right border. Word
+    /// probes 2026-12-10, compat 14 and 15: 62 body tables (cell margins
+    /// 0-10pt, tblW in 1tw steps, rightFromText 0-36pt, borders
+    /// none/left/right/all at 4-24 eighths) and 14 nested ones (the nested
+    /// minimum rests on one rightFromText=0 table); body-level floats then
+    /// snap the line to the 0.25pt grid (`table_text_gap`).
+    pub fn float_wrap_gap(&self, in_body: bool) -> f32 {
+        let right_from_text = self.position.as_ref().map_or(0.0, |p| p.right_from_text);
+        let right_from_text = if in_body {
+            right_from_text.max(0.5)
+        } else {
+            right_from_text
+        };
+        let band = self
+            .last_cell_of_first_row()
+            .map_or(0.0, |c| c.borders.right.band());
+        let past_edge = if band > 0.0 { band / 2.0 } else { 0.75 };
+        right_from_text + past_edge
     }
 
     /// The left margin of the first row's first cell, its own or the table's:
@@ -287,6 +348,10 @@ impl Table {
 
 pub struct TableRow {
     pub cells: Vec<TableCell>,
+    /// The row's end mark, an empty paragraph in the default paragraph style,
+    /// where every cell is vertically merged and hides its mark: Word sizes
+    /// such a row by it (`docx::tables::row_end_mark`).
+    pub end_mark: Option<Box<crate::model::Paragraph>>,
     /// Grid columns left empty before the first cell (`w:gridBefore`).
     pub grid_before: usize,
     pub height: Option<f32>,
@@ -360,5 +425,19 @@ impl TableCell {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn border_band_spans_every_line_and_gap() {
+        let band = |style, width| CellBorder::visible(None, width, style).band();
+        assert_eq!(band(BorderStyle::Single, 1.0), 1.0);
+        assert_eq!(band(BorderStyle::Double, 0.75), 2.25);
+        assert_eq!(band(BorderStyle::ThickThin, 1.5), 3.0);
+        assert_eq!(CellBorder::default().band(), 0.0);
     }
 }

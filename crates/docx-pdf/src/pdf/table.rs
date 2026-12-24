@@ -12,30 +12,30 @@ use crate::model::{
 use super::cell_draw::{
     beside_float_geometry, cell_label_alignment_offset, clip_fixed_cell_pictures, draw_border,
     draw_cell_borders, draw_cell_float, draw_cell_label, draw_cell_paragraph_bottom,
-    draw_cell_paragraph_shading, draw_cell_shading, render_cell_inline_image,
-    render_simple_textbox, valign_offset,
+    draw_cell_paragraph_shading, draw_cell_shading, left_is_neighbours_right,
+    render_cell_inline_image, render_simple_textbox, valign_offset,
 };
 use super::color::fill_rgb;
 use super::header_footer::effective_slot_top;
 
-use super::RenderContext;
 use super::layout::{
     LinkAnnotation, LinkTagger, RenderOpts, encode_text_for_pdf, render_paragraph_lines,
 };
 use super::table_columns::{
     apply_pct_width, auto_fit_columns, autofit_min_widths, cell_span_width, cell_x_offset,
-    fixed_columns, min_content_widths, squeeze_to_width,
+    fixed_columns, min_content_widths, squeeze_floor_widths, squeeze_to_width,
 };
 use super::table_layout::{
     CellContentItem, CellFloatingImageLayout, CellLayout, CellParagraphLayout, HfSubstitution,
-    RowLayout, compute_row_layouts, keep_chain_end, para_block_height,
+    RowLayout, compute_row_layouts, para_block_height,
 };
 use super::table_split::{
     CELL_START, CellCursor, Chunk, RowPiece, chunk_space_before, compute_merge_spans,
-    continues_whole, cursor_chunks, find_cell_split, item_chunk_height, partial_row_height,
-    row_pieces, skip_finished_row,
+    continues_whole, cursor_chunks, find_cell_split, first_chunk_height, item_chunk_height,
+    partial_cell_height, partial_row_height, row_pieces, skip_finished_row,
 };
 use super::tagging::{CellTagger, TableTags, Tags};
+use super::{CellGuard, RenderContext};
 
 /// The page's behind-text layer when a table draws into the body: its cells'
 /// behind-text drawings go there instead of in place.
@@ -78,8 +78,11 @@ fn cell_content_h_for_valign(items: &[CellContentItem]) -> f32 {
         // when the font is a metric-changing fallback (e.g. a CJK substitute
         // with a large lineGap): there the dangling leading is our artifact,
         // whereas with the document's real font the full line box matches
-        // Word's own centering.
+        // Word's own centering. A grid-snapped line's box is the grid's, not
+        // the font's (taiwanese_university's substituted 標楷體 labels centre
+        // in two 18pt cells).
         if last_para.font_substituted
+            && !last_para.line_grid.is_some_and(|g| g.snapped)
             && (!last_para.lines.is_empty()
                 || (last_para.content_height <= 0.0 && !last_para.paragraph_mark_vanish))
         {
@@ -127,14 +130,15 @@ fn draw_tagged_cell_label(
     label_x: f32,
     baseline_y: f32,
     fonts: &HashMap<String, FontEntry>,
+    page_width: f32,
 ) {
     match (tagger.as_mut(), nodes) {
         (Some(t), Some((Some(label), body))) => {
             t.switch(content, label);
-            draw_cell_label(content, para, label_x, baseline_y, fonts);
+            draw_cell_label(content, para, label_x, baseline_y, fonts, page_width);
             t.switch(content, body);
         }
-        _ => draw_cell_label(content, para, label_x, baseline_y, fonts),
+        _ => draw_cell_label(content, para, label_x, baseline_y, fonts, page_width),
     }
 }
 
@@ -174,15 +178,20 @@ fn render_cell_content(
     cm: &CellMargins,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     mut tagger: Option<CellTagger<'_>>,
     hf_sub: Option<&HfSubstitution>,
     mut behind: BehindLayer<'_>,
     floor: f32,
     whole: bool,
+    // The cell's box (x, y, w, h): Word clips its inline pictures' effects to
+    // the cell rather than to their paragraph (`line_render::effects_band`).
+    cell_box: Option<(f32, f32, f32, f32)>,
 ) {
     let mut cursor_y = cursor_y_start;
     let mut reanchor_shift = 0.0;
+    let sheet = cell_sheet(&tagger, hf_sub, ctx);
     // Word clips cell text at the cell's horizontal edges, even when a
     // negative paragraph indent puts a glyph outside it. Keep this around
     // inline text/labels only: anchored shapes and nested floating tables
@@ -218,7 +227,21 @@ fn render_cell_content(
                         let l1 = l1.unwrap_or(para.lines.len());
                         super::table_layout::cell_lines_h(para, l0..l1)
                     };
-                    draw_cell_paragraph_shading(content, src, cell_x, col_w, cm, cursor_y - sb, h);
+                    // The gap after an equally shaded paragraph of the same
+                    // group is shaded too, as in the body (Word online probe
+                    // 2026-12-05: 6pt and 12pt gaps between yellow cell
+                    // paragraphs leave no white band).
+                    let joins_above = l0 == 0
+                        && pi > 0
+                        && matches!(blocks.get(pi - 1), Some(Block::Paragraph(pp))
+                            if pp.shading == src.shading
+                                && super::helpers::joins_border_group(pp, src));
+                    let (top, h) = if joins_above {
+                        (cursor_y, h + sb)
+                    } else {
+                        (cursor_y - sb, h)
+                    };
+                    draw_cell_paragraph_shading(content, src, cell_x, col_w, cm, top, h);
                 }
                 if !para_has_visible_content(para) {
                     cursor_y -= sb + para_block_height(para);
@@ -286,6 +309,7 @@ fn render_cell_content(
                             fi,
                             cell_x,
                             float_y,
+                            sheet,
                         );
                     }
                 }
@@ -293,16 +317,16 @@ fn render_cell_content(
                 if let Some(ref img_name) = para.image_name {
                     for fi in para.floating_images.iter().filter(above_shapes) {
                         cell_figure(content, &mut tagger, cell_para, fi.tagging(), |c| {
-                            draw_cell_float(c, fi, cell_x, float_y)
+                            draw_cell_float(c, fi, cell_x, float_y, sheet)
                         });
                     }
-                    // distT/distB in layout_extra_height contribute to row
-                    // height but don't add spacing between image and text.
                     // The paragraph's P stays empty and the picture follows
                     // it as a Figure, as in the body.
                     let picture = (para.image_alt.as_deref(), para.image_decorative);
                     cursor_y -= cell_figure(content, &mut tagger, None, picture, |c| {
-                        render_cell_inline_image(c, para, img_name, cell_x, col_w, cursor_y, cm)
+                        render_cell_inline_image(
+                            c, para, img_name, cell_x, col_w, cursor_y, cm, cell_box,
+                        )
                     });
                     cursor_y -= para.bottom_band.1;
                     draw_cell_paragraph_bottom(content, para, cell_x, col_w, cm, cursor_y);
@@ -340,6 +364,7 @@ fn render_cell_content(
                         label_x,
                         baseline_y,
                         ctx.fonts,
+                        ctx.page_width.get(),
                     );
                 }
 
@@ -362,6 +387,7 @@ fn render_cell_content(
                     para.text_hanging,
                     ctx.fonts,
                     gradient_specs,
+                    change_bars,
                     RenderOpts {
                         first_line_index: l0,
                         line_geometry: beside_float_geometry(para, text_x, text_w).as_deref(),
@@ -371,6 +397,9 @@ fn render_cell_content(
                             page_height: ctx.page_height.get(),
                             ..g
                         }),
+                        exact_line: para.exact_line,
+                        page_width: ctx.page_width.get(),
+                        effects_band: cell_box,
                         ..Default::default()
                     },
                 );
@@ -402,6 +431,7 @@ fn render_cell_content(
                         para_top + valign_off,
                         ctx,
                         gradient_specs,
+                        change_bars,
                         links,
                         &mut tagger,
                         hf_sub,
@@ -410,7 +440,7 @@ fn render_cell_content(
                 }
                 for fi in para.floating_images.iter().filter(above_shapes) {
                     cell_figure(content, &mut tagger, None, fi.tagging(), |c| {
-                        draw_cell_float(c, fi, cell_x, float_y)
+                        draw_cell_float(c, fi, cell_x, float_y, sheet)
                     });
                 }
             }
@@ -456,6 +486,7 @@ fn render_cell_content(
                         &mut cursor_y,
                         ctx,
                         gradient_specs,
+                        change_bars,
                         links,
                         &mut tagger,
                         (col_widths, rows),
@@ -503,8 +534,26 @@ fn cell_figure<R>(
     drawn
 }
 
+/// `RenderContext::sheet` of the page a cell is drawn on. Only tagged cells
+/// know their page: header and footer tables place inside and outside as on
+/// the first page.
+/// Header and footer cells are untagged: their sheet comes with the page's
+/// field values instead.
+fn cell_sheet(
+    tagger: &Option<CellTagger<'_>>,
+    hf_sub: Option<&HfSubstitution>,
+    ctx: &RenderContext,
+) -> usize {
+    match (tagger, hf_sub) {
+        (Some(t), _) => ctx.sheet(t.page),
+        (None, Some(sub)) => sub.sheet,
+        (None, None) => ctx.sheet(0),
+    }
+}
+
 /// A picture floating in a cell: a behind-text one drawn on its own for the
 /// page's behind-text layer, any other in place.
+#[allow(clippy::too_many_arguments)]
 fn place_cell_float(
     content: &mut Content,
     behind: &mut BehindLayer<'_>,
@@ -513,8 +562,9 @@ fn place_cell_float(
     fi: &CellFloatingImageLayout,
     cell_x: f32,
     para_y: f32,
+    sheet: usize,
 ) {
-    let draw = |c: &mut Content| draw_cell_float(c, fi, cell_x, para_y);
+    let draw = |c: &mut Content| draw_cell_float(c, fi, cell_x, para_y, sheet);
     match behind.as_deref_mut().filter(|_| fi.behind_doc) {
         Some(layer) => {
             let mut shape = super::tagging::artifact_content();
@@ -535,6 +585,7 @@ fn render_cell_floating_shapes(
     para_top: f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     tagger: &mut Option<CellTagger<'_>>,
     hf_sub: Option<&HfSubstitution>,
@@ -542,14 +593,22 @@ fn render_cell_floating_shapes(
 ) {
     use super::positioning::render_connector;
 
+    let sheet = cell_sheet(tagger, hf_sub, ctx);
     // Positioned relative to the cell column origin and paragraph top.
     for conn in &para.connectors {
-        let x = conn.h_position.place(cell_x, col_w, conn.width.into());
+        let x = conn
+            .h_position
+            .on_page(sheet)
+            .place(cell_x, col_w, conn.width.into());
         render_connector(
             conn,
             content,
             x,
-            para_top - conn.v_position.offset_or_zero(),
+            para_top
+                - match conn.v_position {
+                    crate::model::VerticalPosition::InGroup { y, .. } => y,
+                    v => v.offset_or_zero(),
+                },
         );
     }
 
@@ -559,7 +618,7 @@ fn render_cell_floating_shapes(
         // the text for every margin and border width).
         let h_off = match tb.h_position {
             crate::model::HorizontalPosition::Offset(o) => text_inset + o,
-            p => p.place(0.0, col_w, tb.h_span()),
+            p => p.on_page(sheet).place(0.0, col_w, tb.h_span()),
         };
         let tb_x = cell_x + h_off;
         let tb_y_top = para_top - tb.v_offset_pt;
@@ -572,6 +631,7 @@ fn render_cell_floating_shapes(
             tb_y_top,
             ctx,
             gradient_specs,
+            change_bars,
             links,
             tagger.as_mut(),
             hf_sub,
@@ -606,6 +666,31 @@ fn cell_tagger<'a>(
     })
 }
 
+/// vAlign shift of a cell in a split row's first fragment. Word aligns what
+/// the cell draws there within that fragment (a cut cell by its fitted lines,
+/// a finished one as in an unsplit row) and starts every continuation at the
+/// top (probes: bottom and centre cells cut after 11 one-line paragraphs
+/// shift by their slack on page 1 and resume at page 2's top beside a longer
+/// top-aligned cell).
+fn first_fragment_valign_offset(
+    v_align: CellVAlign,
+    cell_layout: &CellLayout,
+    end: &CellCursor,
+    row_h: f32,
+    room: f32,
+) -> f32 {
+    if v_align == CellVAlign::Top {
+        return 0.0;
+    }
+    let cm = &cell_layout.cm;
+    let content_h = if end.item >= cell_layout.items.len() {
+        cell_content_h_for_valign(&cell_layout.items)
+    } else {
+        partial_cell_height(cell_layout, &CELL_START, end, room) - cm.top - cm.bottom
+    };
+    valign_offset(v_align, row_h - cm.top - cm.bottom, content_h)
+}
+
 /// A cell's content from its top margin down, shifted for vAlign; an empty
 /// cell still gets its tagged empty paragraph.
 fn render_cell_box(
@@ -618,12 +703,32 @@ fn render_cell_box(
     col_w: f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     tagger: Option<CellTagger<'_>>,
     hf_sub: Option<&HfSubstitution>,
     behind: BehindLayer<'_>,
 ) {
-    if cell_has_visible_content(&cell_layout.items) {
+    if !cell_has_visible_content(&cell_layout.items) {
+        if let Some(t) = tagger {
+            t.empty_para(content);
+        }
+    } else if cell_layout.text_direction == TextDirection::BtLr {
+        render_bottom_to_top_cell(
+            content,
+            cell,
+            cell_layout,
+            cell_x,
+            row_top,
+            effective_h,
+            col_w,
+            ctx,
+            gradient_specs,
+            change_bars,
+            tagger,
+            hf_sub,
+        );
+    } else {
         let ecm = &cell_layout.cm;
         let content_h = cell_content_h_for_valign(&cell_layout.items);
         let avail = effective_h - ecm.top - ecm.bottom;
@@ -642,16 +747,95 @@ fn render_cell_box(
             ecm,
             ctx,
             gradient_specs,
+            change_bars,
             links,
             tagger,
             hf_sub,
             behind,
             f32::NEG_INFINITY,
             true,
+            Some((cell_x, row_top - effective_h, col_w, effective_h)),
         );
-    } else if let Some(t) = tagger {
-        t.empty_para(content);
     }
+}
+
+/// The frame of a btLr cell: a matrix rotating 90° counter-clockwise that maps
+/// a virtual upright cell (x from 0 along the row's height, y from 0 up to
+/// the column's width) onto the physical cell, and the margins in that frame.
+/// Lines then run bottom to top with their tops facing left, so the paragraph's
+/// jc acts along the row's height and the cell's vAlign across the column, as
+/// in Word (slovak_phd's header: "Semester" centred in its two merged rows).
+fn bottom_to_top_frame(
+    cell_x: f32,
+    row_bottom: f32,
+    col_w: f32,
+    cm: &CellMargins,
+) -> ([f32; 6], CellMargins) {
+    let matrix = [0.0, 1.0, -1.0, 0.0, cell_x + col_w, row_bottom];
+    let margins = CellMargins {
+        top: cm.left,
+        bottom: cm.right,
+        left: cm.bottom,
+        right: cm.top,
+    };
+    (matrix, margins)
+}
+
+fn render_bottom_to_top_cell(
+    content: &mut Content,
+    cell: &crate::model::TableCell,
+    cell_layout: &CellLayout,
+    cell_x: f32,
+    row_top: f32,
+    effective_h: f32,
+    col_w: f32,
+    ctx: &RenderContext,
+    gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
+    tagger: Option<CellTagger<'_>>,
+    hf_sub: Option<&HfSubstitution>,
+) {
+    let (matrix, ecm) = bottom_to_top_frame(cell_x, row_top - effective_h, col_w, &cell_layout.cm);
+    let content_h = cell_content_h_for_valign(&cell_layout.items);
+    let v_offset = valign_offset(cell.v_align, col_w - ecm.top - ecm.bottom, content_h);
+    content.save_state();
+    // Word keeps a rotated cell's text inside the cell: a wrapped line past
+    // the column's width is lost (slovak_phd's "(h/semester)").
+    content
+        .rect(cell_x, row_top - effective_h, col_w, effective_h)
+        .clip_nonzero()
+        .end_path();
+    content.transform(matrix);
+    // Link rectangles, bookmark positions and comment anchors would come out
+    // in the rotated frame; dropped rather than placed wrongly.
+    // ponytail: rotate them back if a document links from a btLr cell.
+    let mut no_links = Vec::new();
+    let anchors = ctx.cell_comment_anchors.borrow().len();
+    let _frame = ctx.turned_frame();
+    render_cell_content(
+        content,
+        &cell_layout.items,
+        &cell.content,
+        &CELL_START,
+        &CellCursor::at(cell_layout.items.len(), 0),
+        0.0,
+        effective_h,
+        col_w - ecm.top - v_offset,
+        v_offset,
+        &ecm,
+        ctx,
+        gradient_specs,
+        change_bars,
+        &mut no_links,
+        tagger,
+        hf_sub,
+        None,
+        f32::NEG_INFINITY,
+        true,
+        None,
+    );
+    ctx.cell_comment_anchors.borrow_mut().truncate(anchors);
+    content.restore_state();
 }
 
 fn render_table_rows(
@@ -664,6 +848,7 @@ fn render_table_rows(
     cursor_y: &mut f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     // (tags, this table's structure, page) for a nested table in a tagged
     // cell; header/footer tables stay artifacts.
@@ -671,6 +856,10 @@ fn render_table_rows(
     rows: std::ops::Range<usize>,
     hf_sub: Option<&HfSubstitution>,
     mut behind: BehindLayer<'_>,
+    // The first row opens the page: a nested table continued in a split
+    // cell (Word online probes 2026-12-05: its own top border, nil or 0.5pt,
+    // with the whole band inside, as a body row at a page top).
+    opens_page: bool,
 ) {
     for (ri, (row, layout)) in table
         .rows
@@ -680,10 +869,19 @@ fn render_table_rows(
         .skip(rows.start)
         .take(rows.len())
     {
+        let page_top = (opens_page && ri == rows.start).then_some(*cursor_y);
+        if let Some(top) = page_top {
+            let band = row
+                .cells
+                .iter()
+                .map(|c| c.borders.page_top.band())
+                .fold(0.0, f32::max);
+            *cursor_y = top - (band - super::table_layout::row_half_bands(row).0);
+        }
         let row_h = layout.height;
         let row_top = *cursor_y;
         let row_bottom = row_top - row_h;
-        let bars_before = super::layout::change_bars_len();
+        let bars_before = change_bars.mark();
 
         for (ci, ((grid_col, span, cell), cell_layout)) in
             row.grid_cells().zip(layout.cells.iter()).enumerate()
@@ -722,6 +920,7 @@ fn render_table_rows(
                 col_w,
                 ctx,
                 gradient_specs,
+                change_bars,
                 links,
                 tagger,
                 hf_sub,
@@ -729,31 +928,44 @@ fn render_table_rows(
             );
         }
 
+        let mut prev_right = None;
         for (grid_col, span, cell) in row.grid_cells() {
             let col_w = cell_span_width(col_widths, grid_col, span);
             let bx = cell_x_offset(col_widths, table_left, grid_col);
 
             if cell.v_merge == VMerge::Continue {
+                prev_right = None;
                 continue;
             }
 
             let merge_extra = merge_spans.get(&(ri, grid_col)).copied().unwrap_or(0.0);
             let effective_bottom = row_bottom - merge_extra;
+            let top = match page_top {
+                Some(top) => {
+                    let edge = &cell.borders.page_top;
+                    let y = top - edge.band() / 2.0;
+                    draw_border(content, edge, rule_grid(ctx), bx, y, bx + col_w, y);
+                    top
+                }
+                None => row_top,
+            };
 
             draw_cell_borders(
                 content,
                 &cell.borders,
-                ctx.page_height.get(),
+                rule_grid(ctx),
                 bx,
-                row_top,
+                top,
                 effective_bottom,
                 col_w,
-                ri == 0,
+                ri == 0 && page_top.is_none(),
                 true,
+                !left_is_neighbours_right(prev_right, bx, &cell.borders.left),
             );
+            prev_right = Some((bx + col_w, cell.borders.right));
         }
 
-        super::layout::collapse_change_bars_from(bars_before, row_bottom, row_top);
+        change_bars.collapse_from(bars_before, row_bottom, row_top);
 
         *cursor_y = row_bottom;
     }
@@ -764,6 +976,31 @@ fn reborrow<'a>(
     tag: &'a mut Option<(&mut Tags, &mut TableTags, usize)>,
 ) -> Option<(&'a mut Tags, &'a mut TableTags, usize)> {
     tag.as_mut().map(|(t, n, p)| (&mut **t, &mut **n, *p))
+}
+
+/// Makes `x` the table origin until dropped: a nested, header or text box
+/// table draws in the middle of an outer table, whose rules follow after.
+fn table_origin<'a>(ctx: &'a RenderContext, x: f32) -> CellGuard<'a> {
+    CellGuard::set(&ctx.table_origin_x, x)
+}
+
+/// What `draw_border` puts rules on the grid with: the page and the table origin.
+fn rule_grid(ctx: &RenderContext) -> (f32, f32, f32) {
+    (
+        ctx.page_width.get(),
+        ctx.page_height.get(),
+        ctx.table_origin_x.get(),
+    )
+}
+
+/// The origin of a table in `area_left`'s column: the page edge for one
+/// floating against the page, which fits floating-table-stack's tblpX 1305
+/// (the suite's only page-anchored float with column rules; unprobed).
+fn area_origin(table: &Table, area_left: f32) -> f32 {
+    match &table.position {
+        Some(p) if p.h_anchor == "page" => 0.0,
+        _ => area_left,
+    }
 }
 
 /// Draw `chunk` of a nested table (all of it, or one page's piece of a row
@@ -778,6 +1015,7 @@ fn render_nested_table(
     cursor_y: &mut f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     // The parent cell's tagger: the nested table is tagged inside that cell.
     tagger: &mut Option<CellTagger<'_>>,
@@ -820,6 +1058,7 @@ fn render_nested_table(
         TableAlignment::Right => available_x + available_w - table_total_w,
         TableAlignment::Left => available_x + table.table_indent + x_offset - edge_shift,
     };
+    let _origin = table_origin(ctx, available_x);
 
     let merge_spans = compute_merge_spans(table, row_layouts);
 
@@ -837,29 +1076,42 @@ fn render_nested_table(
                 cursor_y,
                 ctx,
                 gradient_specs,
+                change_bars,
                 links,
                 reborrow(&mut tag),
-                range,
+                range.clone(),
                 None,
                 behind.as_deref_mut(),
+                chunk.from.is_empty() && chunk.l0 > 0 && range.start == chunk.l0,
             ),
-            RowPiece::Partial { row, starts, ends } => render_partial_row(
-                &table.rows[row],
-                &row_layouts[row],
-                col_widths,
-                table_left,
-                content,
-                cursor_y,
-                ctx,
-                gradient_specs,
-                links,
-                reborrow(&mut tag),
-                starts,
-                ends,
-                row,
-                behind.as_deref_mut(),
-                floor,
-            ),
+            RowPiece::Partial { row, starts, ends } => {
+                render_partial_row(
+                    &table.rows[row],
+                    &row_layouts[row],
+                    col_widths,
+                    table_left,
+                    content,
+                    cursor_y,
+                    ctx,
+                    gradient_specs,
+                    change_bars,
+                    links,
+                    reborrow(&mut tag),
+                    starts,
+                    ends,
+                    row,
+                    behind.as_deref_mut(),
+                    floor,
+                    // A nested row continued from the page before opens the
+                    // cell on this one with its own table's top border, the
+                    // whole band inside (Word online probes 2026-12-05: a
+                    // bordered nested table in a split cell, top nil and 0.5pt).
+                    PageEdges {
+                        page_top: starts.iter().any(|s| *s != CELL_START).then_some(*cursor_y),
+                        ..PageEdges::default()
+                    },
+                );
+            }
         }
     }
     if let Some((tags, nested, _)) = tag {
@@ -880,6 +1132,44 @@ fn note_cell_bookmarks(row: &TableRow, pb: &mut super::PageBuilder) {
     }
 }
 
+/// A cell's bottom edge, held back until it is known whether the next row
+/// shares the page.
+pub(super) struct RowBottom {
+    left: f32,
+    right: f32,
+    /// The row's bottom, where the edge is centred when the next row follows.
+    y: f32,
+    border: crate::model::CellBorder,
+    /// The table's bottom border, drawn below the row's content edge
+    /// (`y` plus the row's bottom half band) when the row ends the page.
+    page_border: crate::model::CellBorder,
+    content_edge: f32,
+}
+
+/// Draw the held-back bottom edges of the last table row: as they are when
+/// the row drawn next shares its page, else as the table's bottom border on
+/// the page the row ended.
+fn settle_row_bottoms(pb: &mut super::PageBuilder, ctx: &RenderContext) {
+    let Some((page, edges)) = pb.table_row_bottoms.take() else {
+        return;
+    };
+    let grid = rule_grid(ctx);
+    let same_page = page == pb.all_contents.len();
+    let content = if same_page {
+        &mut pb.content
+    } else {
+        &mut pb.all_contents[page]
+    };
+    for e in edges {
+        if same_page {
+            draw_border(content, &e.border, grid, e.left, e.y, e.right, e.y);
+        } else {
+            let y = e.content_edge - e.page_border.band() / 2.0;
+            draw_border(content, &e.page_border, grid, e.left, y, e.right, y);
+        }
+    }
+}
+
 fn render_table_row(
     row: &TableRow,
     layout: &RowLayout,
@@ -890,11 +1180,32 @@ fn render_table_row(
     row_idx: usize,
     merge_spans: &HashMap<(usize, usize), f32>,
 ) {
+    settle_row_bottoms(pb, ctx);
     note_cell_bookmarks(row, pb);
+    // A row that starts a page its table breaks across opens it with the
+    // table's top border, the whole band inside the row.
+    let page = pb.all_contents.len();
+    // A header row repeated on a new page opens it the same way (Word online
+    // probe 2026-12-05: a tblHeader row tops page 2 with the 1.5pt outer rule
+    // band inside, its text 0.75pt below a row-0 half band).
+    let page_top = ((row_idx > 0 || pb.repeating_header)
+        && !pb.table_row_above.is_some_and(|(p, _, _)| p == page))
+    .then_some(pb.slot_top);
+    if let Some(top) = page_top {
+        let band = row
+            .cells
+            .iter()
+            .map(|c| c.borders.page_top.band())
+            .fold(0.0, f32::max);
+        pb.slot_top = top - (band - super::table_layout::row_half_bands(row).0);
+    }
+    let header_gap = repeated_header_gap(pb, row, ctx, false);
+    pb.slot_top -= header_gap;
     let row_h = layout.height;
     let row_top = pb.slot_top;
     let row_bottom = row_top - row_h;
-    let bars_before = super::layout::change_bars_len();
+    let bottom_half_band = super::table_layout::row_half_bands(row).1;
+    let bars_before = pb.change_bars.mark();
 
     for (ci, ((grid_col, span, cell), cell_layout)) in
         row.grid_cells().zip(layout.cells.iter()).enumerate()
@@ -971,6 +1282,7 @@ fn render_table_row(
                 col_w,
                 ctx,
                 &mut pb.gradient_specs,
+                &mut pb.change_bars,
                 links,
                 tagger,
                 None,
@@ -982,6 +1294,17 @@ fn render_table_row(
         }
     }
 
+    // The edge this row shares with the row drawn just above it was resolved
+    // into one border (`own_top` set) and stroked as that row's bottom. A
+    // shaded cell strokes it again: its fill, painted after that row, covers
+    // the line's antialiased edge (scottish_fundraising_awards_campaign).
+    let page = pb.all_contents.len();
+    let follows_row_above = row_idx > 0
+        && pb
+            .table_row_above
+            .is_some_and(|(p, ri, y)| p == page && ri + 1 == row_idx && (y - row_top).abs() < 0.01);
+    let mut prev_right = None;
+    let mut bottoms = Vec::new();
     for (grid_col, span, cell) in row.grid_cells() {
         let col_w = cell_span_width(col_widths, grid_col, span);
         let bx = cell_x_offset(col_widths, table_left, grid_col);
@@ -993,20 +1316,51 @@ fn render_table_row(
             .get(&(row_idx, grid_col))
             .copied()
             .unwrap_or(0.0);
+        // A merge that crosses the page break is closed at the new page's top.
+        let draws_top = (cell.v_merge != VMerge::Continue || page_top.is_some())
+            && header_gap == 0.0
+            && !(follows_row_above
+                && cell.borders.own_top.is_some()
+                && cell.shading.is_none()
+                && cell.hatch.is_none());
+        let top = match page_top {
+            Some(top) if draws_top => {
+                let edge = &cell.borders.page_top;
+                let y = top - edge.band() / 2.0;
+                draw_border(&mut pb.content, edge, rule_grid(ctx), bx, y, bx + col_w, y);
+                top
+            }
+            _ => row_top + header_gap,
+        };
         draw_cell_borders(
             &mut pb.content,
             &cell.borders,
-            ctx.page_height.get(),
+            rule_grid(ctx),
             bx,
-            row_top,
+            top,
             row_bottom,
             col_w,
-            cell.v_merge != VMerge::Continue,
-            span_below == 0.0,
+            draws_top && page_top.is_none(),
+            false,
+            !left_is_neighbours_right(prev_right, bx, &cell.borders.left),
         );
+        if span_below == 0.0 {
+            bottoms.push(RowBottom {
+                left: bx,
+                right: bx + col_w,
+                y: row_bottom,
+                border: cell.borders.bottom,
+                page_border: cell.borders.page_bottom,
+                content_edge: row_bottom + bottom_half_band,
+            });
+        }
+        prev_right = Some((bx + col_w, cell.borders.right));
     }
+    pb.table_row_bottoms = Some((page, bottoms));
+    pb.table_row_above = Some((page, row_idx, row_bottom));
 
-    super::layout::collapse_change_bars_from(bars_before, row_bottom, row_top);
+    pb.change_bars
+        .collapse_from(bars_before, row_bottom, row_top);
 
     pb.slot_top = row_bottom;
 }
@@ -1086,7 +1440,14 @@ fn render_vertical_cjk_cell(
                 // ponytail: no link annotations in vertical text, so no Link
                 // elements either; add both if a document has one
                 if let Some(lt) = link_tags.as_mut() {
-                    lt.chunk(content, chunk, None, boundary_space, &mut |_| {});
+                    lt.chunk(
+                        content,
+                        chunk,
+                        entry.copied(),
+                        None,
+                        boundary_space,
+                        &mut |_| {},
+                    );
                 }
                 content.set_font(Name(chunk.pdf_font.as_bytes()), fs);
 
@@ -1143,6 +1504,7 @@ fn render_partial_row(
     cursor_y: &mut f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     // (tags, this table's structure, page), as in render_table_rows.
     mut tag: Option<(&mut Tags, &mut TableTags, usize)>,
@@ -1151,11 +1513,24 @@ fn render_partial_row(
     row_idx: usize,
     mut behind: BehindLayer<'_>,
     floor: f32,
-) {
+    edges: PageEdges,
+) -> Vec<RowBottom> {
+    // A chunk that starts a page opens it with the table's top border, the
+    // whole band inside the row, as a whole row does.
+    if let Some(top) = edges.page_top {
+        let band = row
+            .cells
+            .iter()
+            .map(|c| c.borders.page_top.band())
+            .fold(0.0, f32::max);
+        *cursor_y = top - (band - super::table_layout::row_half_bands(row).0);
+    }
+    let bottom_half_band = super::table_layout::row_half_bands(row).1;
     let row_top = *cursor_y;
     let row_h = partial_row_height(layout, starts, ends, row_top - floor);
     let row_bottom = row_top - row_h;
-    let bars_before = super::layout::change_bars_len();
+    let bars_before = change_bars.mark();
+    let continued = starts.iter().any(|s| *s != CELL_START);
 
     for (ci, ((grid_col, span, cell), cell_layout)) in
         row.grid_cells().zip(layout.cells.iter()).enumerate()
@@ -1199,6 +1574,11 @@ fn render_partial_row(
         );
 
         if has_content {
+            let v_offset = if continued {
+                0.0
+            } else {
+                first_fragment_valign_offset(cell.v_align, cell_layout, end, row_h, row_top - floor)
+            };
             render_cell_content(
                 content,
                 &cell_layout.items,
@@ -1207,17 +1587,20 @@ fn render_partial_row(
                 end,
                 cell_x,
                 col_w,
-                row_top - cell_layout.cm.top,
-                0.0,
+                row_top - cell_layout.cm.top - v_offset,
+                v_offset,
                 &cell_layout.cm,
                 ctx,
                 gradient_specs,
+                change_bars,
                 links,
                 tagger,
                 None,
                 behind.as_deref_mut(),
-                floor + cell_layout.cm.bottom,
+                // Shifted with the content so nested rows keep their room.
+                floor + cell_layout.cm.bottom - v_offset,
                 false,
+                Some((cell_x, row_top - row_h, col_w, row_h)),
             );
         } else if let Some(t) = tagger.filter(|_| *start == CELL_START) {
             t.empty_para(content);
@@ -1227,7 +1610,9 @@ fn render_partial_row(
     // A continued row tops its page with each cell's own top border, not the
     // edge it shares with the row above (radiographer's nested row, `nil` on
     // top, starts page 2 with no line).
-    let continued = starts.iter().any(|s| *s != CELL_START);
+    let grid = rule_grid(ctx);
+    let mut prev_right = None;
+    let mut bottoms = Vec::new();
     for (grid_col, span, cell) in row.grid_cells() {
         let col_w = cell_span_width(col_widths, grid_col, span);
         let bx = cell_x_offset(col_widths, table_left, grid_col);
@@ -1235,25 +1620,107 @@ fn render_partial_row(
         if continued && let Some(own) = borders.own_top {
             borders.top = own;
         }
+        let draws_top = cell.v_merge != VMerge::Continue && edges.header_gap == 0.0;
+        let top = match edges.page_top {
+            Some(top) if draws_top => {
+                let edge = &borders.page_top;
+                let y = top - edge.band() / 2.0;
+                draw_border(content, edge, grid, bx, y, bx + col_w, y);
+                top
+            }
+            _ => row_top + edges.header_gap,
+        };
+        // A chunk that ends a page closes it with the table's bottom border
+        // below its content edge (Word online probe 2026-12-05: an 80-line row
+        // split over two pages with 1.5pt outer and 0.5pt inside borders ends
+        // page 1 with the 1.5pt rule; without outer borders, with none).
+        let content_edge = row_bottom + bottom_half_band;
+        if edges.page_end {
+            let edge = &borders.page_bottom;
+            let y = content_edge - edge.band() / 2.0;
+            draw_border(content, edge, grid, bx, y, bx + col_w, y);
+        } else if edges.defer_bottom {
+            bottoms.push(RowBottom {
+                left: bx,
+                right: bx + col_w,
+                y: row_bottom,
+                border: borders.bottom,
+                page_border: borders.page_bottom,
+                content_edge,
+            });
+        }
 
         // A merged cell's slice, as in render_table_row; every chunk of a
         // split row closes at its page bottom.
         draw_cell_borders(
             content,
             &borders,
-            ctx.page_height.get(),
+            grid,
             bx,
-            row_top,
+            top,
             row_bottom,
             col_w,
-            cell.v_merge != VMerge::Continue,
-            true,
+            draws_top && edges.page_top.is_none(),
+            !edges.page_end && !edges.defer_bottom,
+            !left_is_neighbours_right(prev_right, bx, &borders.left),
         );
+        prev_right = Some((bx + col_w, borders.right));
     }
 
-    super::layout::collapse_change_bars_from(bars_before, row_bottom, row_top);
+    change_bars.collapse_from(bars_before, row_bottom, row_top);
 
     *cursor_y = row_bottom;
+    bottoms
+}
+
+/// How far a row under a repeated header moves down from the header's
+/// bottom edge. Compat 14 and older move it by the part of the header's
+/// bottom band its own top band does not cover, so it lies as the first body
+/// row does on the table's first page. Compat 15 starts its content at the
+/// header rule's centre plus its own top band, whole; a row continued from
+/// the page before takes the table's top border band there, reserved but
+/// not drawn (Word online probes hdrprobe, hdr15 and split15 2026-12-05,
+/// each in both modes; strategi, carbon and wa_child are compat 15).
+fn repeated_header_gap(
+    pb: &super::PageBuilder,
+    row: &TableRow,
+    ctx: &RenderContext,
+    continued: bool,
+) -> f32 {
+    let Some(header_half) = pb
+        .repeated_header_end
+        .filter(|&(page, y, _)| page == pb.all_contents.len() && (pb.slot_top - y).abs() < 0.01)
+        .map(|(_, _, half)| half)
+    else {
+        return 0.0;
+    };
+    let own_half = super::table_layout::row_half_bands(row).0;
+    if ctx.compat_mode < 15 {
+        (header_half - own_half).max(0.0)
+    } else if continued {
+        let page_top = row
+            .cells
+            .iter()
+            .map(|c| c.borders.page_top.band())
+            .fold(0.0, f32::max);
+        page_top - header_half - own_half
+    } else {
+        -(header_half - own_half).max(0.0)
+    }
+}
+
+/// Where a split row's chunk meets a page break (`render_partial_row`).
+#[derive(Clone, Copy, Default)]
+struct PageEdges {
+    /// The chunk opens its page, whose top is here.
+    page_top: Option<f32>,
+    /// The chunk ends its page.
+    page_end: bool,
+    /// The chunk ends the row on its page: its bottom edges wait for the next row.
+    defer_bottom: bool,
+    /// `repeated_header_gap` when the chunk lies under a repeated header,
+    /// whose bottom band is then its top edge.
+    header_gap: f32,
 }
 
 fn render_header_rows(
@@ -1268,6 +1735,7 @@ fn render_header_rows(
 ) {
     // Repeated header rows are page furniture: tagged once, where they first appear.
     let table_tags = pb.table_tags.take();
+    pb.repeating_header = true;
     for hi in 0..header_count {
         render_table_row(
             &table.rows[hi],
@@ -1280,6 +1748,14 @@ fn render_header_rows(
             merge_spans,
         );
     }
+    pb.repeating_header = false;
+    pb.repeated_header_end = header_count.checked_sub(1).map(|last| {
+        (
+            pb.all_contents.len(),
+            pb.slot_top,
+            super::table_layout::row_half_bands(&table.rows[last]).1,
+        )
+    });
     pb.table_tags = table_tags;
 }
 
@@ -1389,6 +1865,13 @@ pub(super) fn resolved_col_widths(
     col_widths
 }
 
+/// Where a table set `offset` below its anchor at `anchor_top` starts when the
+/// offset is negative: lifted above the anchor, but no higher than the page's
+/// top edge (PDF y up).
+fn hoisted_top(anchor_top: f32, offset: f32, page_height: f32) -> f32 {
+    (anchor_top - offset.min(0.0)).min(page_height)
+}
+
 /// `override_pos`: positioning info for floating tables.
 pub(super) fn render_table(
     table: &Table,
@@ -1401,6 +1884,8 @@ pub(super) fn render_table(
     footnotes: &std::collections::HashMap<u32, crate::model::Footnote>,
     effective_margin_bottom: &mut f32,
     column_bounds: Option<(f32, f32)>,
+    mut current_col: Option<&mut usize>,
+    columns: Option<&[(f32, f32)]>,
 ) {
     let col_widths = resolved_col_widths(table, sp, ctx, column_bounds);
     let total_w: f32 = col_widths.iter().sum();
@@ -1409,6 +1894,7 @@ pub(super) fn render_table(
     // The table's column (the page's text area in one column): where it
     // aligns and where its footnotes go.
     let area = column_bounds.unwrap_or((sp.margin_left, sp.text_width()));
+    let _origin = table_origin(ctx, area_origin(table, area.0));
 
     let preceding_float_zone = table
         .position
@@ -1499,7 +1985,10 @@ pub(super) fn render_table(
             left: table_left,
             right: table_left + total_w,
             left_from_text: fp.left_from_text,
-            right_from_text: fp.right_from_text,
+            right_from_text: super::positioning::table_text_gap(
+                table_left + total_w,
+                table.float_wrap_gap(true),
+            ),
         });
     }
 
@@ -1563,8 +2052,39 @@ pub(super) fn render_table(
     // below them on a fresh page (examples: a 30pt header over a
     // 250pt at-least row on a 260pt body).
     let header_h: f32 = row_layouts[..header_count].iter().map(|r| r.height).sum();
+    let table_x = std::cell::Cell::new(table_left);
+    let column = std::cell::Cell::new(current_col.as_deref().copied().unwrap_or(0));
     let flush_and_render_headers = |pb: &mut super::PageBuilder, ri: usize, emb: &mut f32| {
-        pb.begin_next_page(sect_idx, sp, emb, ctx);
+        // In a multi-column section the table goes on in the next column
+        // (Word online probe hcol2 2026-12-05: 90 rows fill both columns
+        // of a page, header rows repeated at each column's top).
+        match columns {
+            Some(geometry) if !is_floating => {
+                // A column ends like a page: the rows above close with the
+                // table's bottom border and the next column opens with its top.
+                if let Some((_, edges)) = pb.table_row_bottoms.take() {
+                    for e in edges {
+                        let y = e.content_edge - e.page_border.band() / 2.0;
+                        draw_border(
+                            &mut pb.content,
+                            &e.page_border,
+                            rule_grid(ctx),
+                            e.left,
+                            y,
+                            e.right,
+                            y,
+                        );
+                    }
+                }
+                pb.table_row_above = None;
+                let mut col = column.get();
+                let from = geometry[col].0;
+                pb.advance_column_or_page(&mut col, geometry.len(), sect_idx, sp, emb, ctx);
+                table_x.set(table_x.get() + geometry[col].0 - from);
+                column.set(col);
+            }
+            _ => pb.begin_next_page(sect_idx, sp, emb, ctx),
+        }
         if header_count > 0
             && ri >= header_count
             && row_layouts[ri]
@@ -1575,7 +2095,7 @@ pub(super) fn render_table(
                 table,
                 &row_layouts,
                 &col_widths,
-                table_left,
+                table_x.get(),
                 pb,
                 ctx,
                 &merge_spans,
@@ -1606,12 +2126,17 @@ pub(super) fn render_table(
                                   ri: usize,
                                   did_flush: &mut bool,
                                   emb: &mut f32| {
+        settle_row_bottoms(pb, ctx);
         let ncells = layout.cells.len();
         let mut starts = vec![CellCursor::default(); ncells];
         // A page that follows one nothing fitted on must take something.
         let mut force = false;
         loop {
-            let avail = pb.slot_top - *emb;
+            let continued = starts.iter().any(|s| *s != CELL_START);
+            // A continued row under the header too (hdrprobe f/g), measured
+            // with it so the chunk still ends inside the page.
+            let header_gap = repeated_header_gap(pb, row, ctx, continued);
+            let avail = pb.slot_top - header_gap.max(0.0) - *emb;
             let mut ends = Vec::with_capacity(ncells);
             let mut all_done = true;
 
@@ -1627,16 +2152,31 @@ pub(super) fn render_table(
                 note_cell_bookmarks(row, pb);
             }
 
+            // Header rows repeated on this page wait with their bottom edges too.
+            settle_row_bottoms(pb, ctx);
             let page = pb.all_contents.len();
-            render_partial_row(
+            // A chunk opens its page unless a row of the table (a repeated
+            // header) is already on it (same probe: the continued row under
+            // the header keeps the shared inside edge).
+            let opens_page =
+                (continued || ri > 0) && !pb.table_row_above.is_some_and(|(p, _, _)| p == page);
+            pb.slot_top -= header_gap;
+            let edges = PageEdges {
+                page_top: opens_page.then_some(pb.slot_top),
+                page_end: !all_done,
+                defer_bottom: all_done,
+                header_gap,
+            };
+            let bottoms = render_partial_row(
                 row,
                 layout,
                 &col_widths,
-                table_left,
+                table_x.get(),
                 &mut pb.content,
                 &mut pb.slot_top,
                 ctx,
                 &mut pb.gradient_specs,
+                &mut pb.change_bars,
                 &mut pb.links,
                 pb.table_tags.as_mut().map(|t| (&mut pb.tags, t, page)),
                 &starts,
@@ -1644,10 +2184,13 @@ pub(super) fn render_table(
                 ri,
                 Some(&mut pb.behind_shapes),
                 *emb,
+                edges,
             );
             move_cell_comment_anchors(ctx, &mut pb.comment_anchors);
 
             if all_done {
+                pb.table_row_bottoms = Some((page, bottoms));
+                pb.table_row_above = Some((page, ri, pb.slot_top));
                 break;
             }
 
@@ -1673,17 +2216,27 @@ pub(super) fn render_table(
     // following content flows below the table instead of behind it.
     // (Pendulum #172/#173: the data table was landing on page 1 over list
     // item 10, which also pushed the following illustration off-page.)
+    //
+    // A page- or margin-anchored table that ends on the page is drawn whole
+    // where it is placed, past the bottom margin and over the footer if need
+    // be (mechanical_engineering_programme_spec p7: tblpY 82.55pt, 442pt
+    // tall, its last row over the footer, 1.3pt below the margin).
+    let page_anchored = override_pos.as_ref().is_some_and(|fp| !fp.v_anchor_text);
+    let total_h: f32 = row_layouts.iter().map(|r| r.height).sum();
+    let placed_whole = page_anchored && total_h <= pb.slot_top;
     if keep_with_anchor && !row_layouts.is_empty() {
         let eff_top = effective_slot_top(
             sp,
             pb.is_first_page_of_section,
-            pb.page_num(ctx.sections),
+            pb.hf_page(ctx.sections),
             ctx,
         );
         let at_page_top = (pb.slot_top - eff_top).abs() < 1.0;
         let available = pb.slot_top - *effective_margin_bottom;
-        let total_h: f32 = row_layouts.iter().map(|r| r.height).sum();
-        let page_content_h = eff_top - *effective_margin_bottom;
+        // On the fresh page a hoisted table starts its tblpY above the body
+        // top, at the page's top edge at most (Word: sungurlare's 786pt menu,
+        // tblpY -530pt, moves whole to the next page and starts at its edge).
+        let fresh_top = hoisted_top(eff_top, text_anchor_offset, sp.page_height);
         // A page- or margin-anchored table positioned above the text already on
         // its anchor's page, too tall to fit below that position, starts on the
         // next page at the same position and breaks from there; the anchor's
@@ -1694,16 +2247,19 @@ pub(super) fn render_table(
         // (p24a, p24g) — not modelled; compat 14 keeps a row or two on the
         // anchor's page (p24c, p24d) — not modelled either.
         let flow_top = saved_slot_top.map_or(pb.slot_top, |(flow, _)| flow);
-        let over_placed_text = override_pos.as_ref().is_some_and(|fp| !fp.v_anchor_text)
-            && flow_top < pb.slot_top - 0.5
-            && (flow_top - eff_top).abs() >= 1.0;
+        let over_placed_text =
+            page_anchored && flow_top < pb.slot_top - 0.5 && (flow_top - eff_top).abs() >= 1.0;
         if over_placed_text && total_h > available {
             let table_top = pb.slot_top;
             pb.begin_next_page(sect_idx, sp, effective_margin_bottom, ctx);
             did_flush_while_floating = true;
             flushed_page_top = Some(pb.slot_top);
             pb.slot_top = table_top;
-        } else if !at_page_top && total_h > available && total_h <= page_content_h {
+        } else if !at_page_top
+            && total_h > available
+            && total_h <= fresh_top - *effective_margin_bottom
+            && !placed_whole
+        {
             // Keep the floating table together: when it doesn't fit in the space
             // left here but would fit on a fresh page, move the whole table to the
             // next page (re-anchoring to the top). Using the full height (not just
@@ -1718,7 +2274,7 @@ pub(super) fn render_table(
             // the offset position; the flow cursor is restored to the un-offset
             // bottom afterwards so following content is unaffected.
             flushed_page_top = Some(pb.slot_top);
-            pb.slot_top -= text_anchor_offset;
+            pb.slot_top = hoisted_top(pb.slot_top, text_anchor_offset, sp.page_height);
         }
     }
 
@@ -1750,12 +2306,27 @@ pub(super) fn render_table(
         let eff_top = effective_slot_top(
             sp,
             pb.is_first_page_of_section,
-            pb.page_num(ctx.sections),
+            pb.hf_page(ctx.sections),
             ctx,
         );
-        let eff_bottom = *effective_margin_bottom + row_fn_extra;
+        // A row fits only with room for the band that closes the page below
+        // it, the table's bottom border (Word online probe dbl6: 2.25pt
+        // double outer borders keep a row off a page its 0.5pt inside rule
+        // left room for).
+        let page_bottom_band = row
+            .cells
+            .iter()
+            .map(|c| c.borders.page_bottom.band())
+            .fold(0.0f32, f32::max);
+        let page_end_extra =
+            (page_bottom_band - super::table_layout::row_half_bands(row).1).max(0.0);
+        let eff_bottom = *effective_margin_bottom + row_fn_extra + page_end_extra;
         let at_page_top = (pb.slot_top - eff_top).abs() < 1.0;
-        let available_h = pb.slot_top - eff_bottom;
+        let available_h = if placed_whole {
+            f32::INFINITY
+        } else {
+            pb.slot_top - eff_bottom
+        };
         let page_content_h = eff_top - eff_bottom;
         // A row whose first cell holds a keepNext paragraph stays on the page
         // where the next row starts, and such rows chain: italian_academic's
@@ -1791,11 +2362,12 @@ pub(super) fn render_table(
         // instead).
         // Word 2013+ layout keeps two lines of a paragraph on each side of a
         // row break, Word 2010 layout one (`find_cell_split`).
-        let widow = |p: &CellParagraphLayout| if p.two_line_widow { 2 } else { 1 };
         let any_cell_multi_item = layout.cells.iter().any(|c| {
             c.items.len() > 1
                 || c.items.iter().any(|it| match it {
-                    CellContentItem::Paragraph(p) => p.lines.len() >= 2 * widow(p) && !p.keep_lines,
+                    CellContentItem::Paragraph(p) => {
+                        p.lines.len() >= 2 * p.min_lines() && !p.keep_lines
+                    }
                     CellContentItem::NestedTable { rows, .. } => {
                         rows.len() >= 2 || rows.iter().any(|r| r.split_min.is_some())
                     }
@@ -1805,40 +2377,20 @@ pub(super) fn render_table(
         // two in Word 2013+ layout or for a row taller than the page
         // (croatian_grant's 776pt row waits for the next page rather than put
         // one line in the 21.8pt above a footnote), else one.
-        let start_lines =
-            |p: &CellParagraphLayout| if row_h > page_content_h { 2 } else { widow(p) };
+        let start_lines = |p: &CellParagraphLayout| {
+            if row_h > page_content_h {
+                2
+            } else {
+                p.min_lines()
+            }
+        };
         // Whether every cell's first chunk fits in the room left: its first
         // paragraph (`start_lines` of a longer one) or first nested row, with
         // the opening space before that find_cell_split charges.
-        let first_chunks_fit = layout.cells.iter().all(|c| {
-            c.items.first().is_none_or(|it| {
-                let end = match it {
-                    CellContentItem::Paragraph(p)
-                        if p.lines.len() >= 2 * start_lines(p) && !p.keep_lines =>
-                    {
-                        Some(start_lines(p))
-                    }
-                    CellContentItem::Paragraph(_) => None,
-                    CellContentItem::NestedTable { rows, .. } => Some(keep_chain_end(rows, 0)),
-                };
-                c.cm.top
-                    + c.cm.bottom
-                    + chunk_space_before(it, 0, &CELL_START)
-                    + item_chunk_height(
-                        it,
-                        &Chunk {
-                            item: 0,
-                            l0: 0,
-                            l1: end,
-                            from: &[],
-                            to: &[],
-                        },
-                        &CELL_START,
-                        f32::INFINITY,
-                    )
-                    <= available_h
-            })
-        });
+        let first_chunks_fit = layout
+            .cells
+            .iter()
+            .all(|c| first_chunk_height(c, start_lines) <= available_h);
         // A nested table may split within its first row. Requiring that whole
         // row above would reject a fitting first paragraph and move the outer
         // row early. Use the same recursive cursors as the actual split, and
@@ -1878,7 +2430,7 @@ pub(super) fn render_table(
         // page. Do not override trHeight's split minimum just because the
         // row is taller than this page when it fits intact on the next one.
         let next_page_room = || {
-            let page = pb.page_num(ctx.sections) + 1;
+            let page = pb.hf_page(ctx.sections).after(1);
             effective_slot_top(sp, false, page, ctx)
                 - super::header_footer::compute_effective_margin_bottom(sp, false, page, ctx)
                 - row_fn_extra
@@ -1918,13 +2470,13 @@ pub(super) fn render_table(
                         .get(&(ri - 1, grid_col))
                         .is_some_and(|&below| below > 0.0)
                     {
-                        let bx = cell_x_offset(&col_widths, table_left, grid_col);
+                        let bx = cell_x_offset(&col_widths, table_x.get(), grid_col);
                         let right = bx + cell_span_width(&col_widths, grid_col, span);
                         let y = pb.slot_top;
                         draw_border(
                             &mut pb.content,
                             &cell.borders.bottom,
-                            ctx.page_height.get(),
+                            rule_grid(ctx),
                             bx,
                             y,
                             right,
@@ -1941,7 +2493,7 @@ pub(super) fn render_table(
             let new_eff_top = effective_slot_top(
                 sp,
                 pb.is_first_page_of_section,
-                pb.page_num(ctx.sections),
+                pb.hf_page(ctx.sections),
                 ctx,
             );
             let new_eff_bot = *effective_margin_bottom;
@@ -1964,7 +2516,7 @@ pub(super) fn render_table(
                     row,
                     layout,
                     &col_widths,
-                    table_left,
+                    table_x.get(),
                     pb,
                     ctx,
                     ri,
@@ -1976,7 +2528,7 @@ pub(super) fn render_table(
                 row,
                 layout,
                 &col_widths,
-                table_left,
+                table_x.get(),
                 pb,
                 ctx,
                 ri,
@@ -2020,7 +2572,7 @@ pub(super) fn render_table(
             }
         }
 
-        if pb.slot_top < *effective_margin_bottom - 1.0 {
+        if !placed_whole && pb.slot_top < *effective_margin_bottom - 1.0 {
             log::warn!(
                 "Table overflow: row={} slot_top={:.2} < eff_margin_bottom={:.2} row_h={:.2} page={}",
                 ri,
@@ -2031,6 +2583,7 @@ pub(super) fn render_table(
             );
         }
     }
+    settle_row_bottoms(pb, ctx);
     pb.slot_top -= outer_band(table.rows.last(), false) / 2.0;
 
     if let Some((saved, table_top_y)) = saved_slot_top {
@@ -2055,10 +2608,11 @@ pub(super) fn render_table(
                     },
                     pb.pending_float_anchor.and_then(|(_, b)| b),
                 ));
-                // Undo the tblpY offset applied to the render start so the flow
-                // cursor sits at the un-offset table bottom — following content
-                // (which is correctly placed) must not shift with the table.
-                pb.slot_top += text_anchor_offset;
+                // The text goes on below the table and its bottomFromText, not
+                // below where tblpY lifted it from (Word: pendulum's lab
+                // heading 33.25pt up with its table, sungurlare's anchor 10pt
+                // under its menu on the same page).
+                pb.slot_top -= text_margins.1;
             }
         } else {
             let (top_margin, bottom_margin) = text_margins;
@@ -2087,7 +2641,10 @@ pub(super) fn render_table(
                     obj_left: table_left,
                     obj_right: table_left + total_w,
                     left_from_text: fp.left_from_text,
-                    right_from_text: fp.right_from_text,
+                    right_from_text: super::positioning::table_text_gap(
+                        table_left + total_w,
+                        table.float_wrap_gap(true),
+                    ),
                     polygon_pts: None,
                     wrap_text,
                     para_relative: false,
@@ -2119,6 +2676,9 @@ pub(super) fn render_table(
                 }
             }
         }
+    }
+    if let Some(col) = current_col.as_deref_mut() {
+        *col = column.get();
     }
 }
 
@@ -2156,24 +2716,15 @@ pub(super) fn render_header_footer_table(
     ctx: &RenderContext,
     content: &mut Content,
     cursor_y: &mut f32,
-    page_num: usize,
-    total_pages: usize,
-    section_pages: usize,
-    styleref_values: &HashMap<String, String>,
-    page_num_format: Option<&str>,
+    hf_sub: &HfSubstitution,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     is_header: bool,
 ) {
     let col_widths = hf_col_widths(table, ctx, sp.text_width());
-    let hf_sub = HfSubstitution {
-        page_num,
-        total_pages,
-        section_pages,
-        styleref_values,
-        page_num_format,
-    };
-    let row_layouts = compute_row_layouts(table, &col_widths, ctx, Some(&hf_sub));
+    let _origin = table_origin(ctx, area_origin(table, sp.margin_left));
+    let row_layouts = compute_row_layouts(table, &col_widths, ctx, Some(hf_sub));
     // A floating table sits at its own position and leaves the header's flow
     // alone (french_sexual: the logo paragraph after it starts at the header top).
     let mut float_y: f32;
@@ -2186,6 +2737,7 @@ pub(super) fn render_header_footer_table(
             sp.text_width(),
             *cursor_y,
             ctx,
+            hf_sub.sheet,
         );
         float_y = fp.y;
         (fp.x, &mut float_y)
@@ -2220,11 +2772,13 @@ pub(super) fn render_header_footer_table(
         y,
         ctx,
         gradient_specs,
+        change_bars,
         links,
         None,
         0..usize::MAX,
         Some(&hf_sub),
         None,
+        false,
     );
     *y -= bottom_band;
     // ponytail: header/footer cells get no balloons (the pane anchors body text only).
@@ -2266,7 +2820,12 @@ impl<'t> TextboxTable<'t> {
                     *w = w.max(*m);
                 }
                 let floor: f32 = min.iter().sum();
-                squeeze_to_width(&mut widths, &min, area_w.max(floor));
+                // The room each column gives up is measured above its first
+                // line, as in `auto_fit_columns`'s squeeze.
+                if widths.iter().sum::<f32>() > area_w.max(floor) {
+                    let room_floor = squeeze_floor_widths(table, ctx.fonts, &min);
+                    squeeze_to_width(&mut widths, &room_floor, area_w.max(floor));
+                }
             }
             widths
         };
@@ -2295,12 +2854,14 @@ impl<'t> TextboxTable<'t> {
         content: &mut Content,
         ctx: &RenderContext,
         gradient_specs: &mut Vec<super::GradientSpec>,
+        change_bars: &mut super::layout::ChangeBars,
         links: &mut Vec<LinkAnnotation>,
         tag: Option<super::textbox_render::StoryTag>,
         hf_sub: Option<&HfSubstitution>,
     ) {
         let total_w: f32 = self.col_widths.iter().sum();
         let left = aligned_table_left(self.table, area, total_w, ctx.compat_mode);
+        let _origin = table_origin(ctx, area.0);
         let merge_spans = compute_merge_spans(self.table, &self.rows);
         *cursor_y -= outer_band(self.table.rows.first(), true) / 2.0;
         // ponytail: no comment balloons for text box cells; an enclosing
@@ -2317,11 +2878,13 @@ impl<'t> TextboxTable<'t> {
                 cursor_y,
                 ctx,
                 gradient_specs,
+                change_bars,
                 links,
                 tag,
                 0..usize::MAX,
                 hf_sub,
                 None,
+                false,
             )
         };
         match tag {
@@ -2351,6 +2914,98 @@ fn move_cell_comment_anchors(ctx: &RenderContext, page: &mut Vec<(u32, f32, f32,
 #[cfg(test)]
 mod floating_nested_visibility_tests {
     use super::*;
+
+    #[test]
+    fn a_hoisted_table_stops_at_the_page_edge() {
+        assert_eq!(hoisted_top(813.55, -530.55, 841.9), 841.9);
+        assert_eq!(hoisted_top(500.0, -100.0, 841.9), 600.0);
+        assert_eq!(hoisted_top(500.0, 20.0, 841.9), 500.0);
+    }
+
+    #[test]
+    fn bottom_to_top_frame_maps_the_virtual_cell_onto_the_physical_one() {
+        let cm = CellMargins {
+            top: 1.0,
+            left: 3.5,
+            bottom: 2.0,
+            right: 4.5,
+        };
+        let (m, vcm) = bottom_to_top_frame(100.0, 400.0, 20.0, &cm);
+        let apply = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        // Virtual cell: 50pt along the line (the row height), 20pt across (the column).
+        assert_eq!(apply(0.0, 20.0), (100.0, 400.0)); // line start, top edge: bottom left
+        assert_eq!(apply(50.0, 20.0), (100.0, 450.0)); // line end: top left
+        assert_eq!(apply(0.0, 0.0), (120.0, 400.0)); // last line's side: right
+        // Lines start at the bottom margin and their tops face the left margin.
+        assert_eq!(
+            (vcm.left, vcm.right, vcm.top, vcm.bottom),
+            (2.0, 1.0, 3.5, 4.5)
+        );
+    }
+
+    #[test]
+    fn split_row_first_fragment_aligns_what_it_draws() {
+        let para = |n: usize, space_after: f32| {
+            CellContentItem::Paragraph(CellParagraphLayout {
+                lines: (0..n)
+                    .map(|_| super::super::layout::TextLine::default())
+                    .collect(),
+                line_h: 10.0,
+                space_after,
+                ..Default::default()
+            })
+        };
+        let cell = |items: Vec<CellContentItem>| CellLayout {
+            items,
+            cm: CellMargins::default(),
+            total_height: 0.0,
+            trailing_space_after: 0.0,
+            text_direction: crate::model::TextDirection::default(),
+        };
+        let done = CellCursor::at(1, 0);
+        // A finished one-line cell keeps its space after, as unsplit.
+        let short = cell(vec![para(1, 10.0)]);
+        let offset = |v, c: &CellLayout, end| first_fragment_valign_offset(v, c, end, 50.0, 500.0);
+        assert_eq!(offset(CellVAlign::Bottom, &short, &done), 30.0);
+        assert_eq!(offset(CellVAlign::Center, &short, &done), 15.0);
+        assert_eq!(offset(CellVAlign::Top, &short, &done), 0.0);
+        // A cell cut after four of its eight lines aligns those four.
+        let long = cell(vec![para(8, 0.0)]);
+        assert_eq!(
+            offset(CellVAlign::Bottom, &long, &CellCursor::at(0, 4)),
+            10.0
+        );
+    }
+
+    #[test]
+    fn grid_snapped_substituted_line_keeps_its_box_for_valign() {
+        // taiwanese_university: a substituted 12pt face in a 36pt grid line
+        // centres in the whole box; unsnapped, its dangling leading goes.
+        let para = |snapped| {
+            let grid = super::super::layout::LineGrid {
+                snapped,
+                ..super::super::layout::LineGrid::new(
+                    0.0,
+                    22.8,
+                    crate::model::LineSpacing::AtLeast(7.0),
+                    36.0,
+                    15.0,
+                    0.0,
+                    0.0,
+                )
+            };
+            vec![CellContentItem::Paragraph(CellParagraphLayout {
+                line_h: 36.0,
+                font_size: 12.0,
+                descender_ratio: 0.25,
+                font_substituted: true,
+                line_grid: Some(grid),
+                ..Default::default()
+            })]
+        };
+        let snapped = cell_content_h_for_valign(&para(true));
+        assert!(cell_content_h_for_valign(&para(false)) < snapped - 20.0);
+    }
 
     #[test]
     fn zero_flow_height_does_not_hide_nested_fields() {

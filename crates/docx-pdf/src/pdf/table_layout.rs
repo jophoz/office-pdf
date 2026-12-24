@@ -57,7 +57,8 @@ pub(super) struct CellFloatingImageLayout {
     pub(super) pdf_name: String,
     pub(super) display_width: f32,
     pub(super) display_height: f32,
-    pub(super) h_offset: f32,
+    /// On odd and on even sheets: inside and outside alternate.
+    pub(super) h_offset: [f32; 2],
     pub(super) v_offset: f32,
     /// In-plane rotation in degrees (OOXML clockwise). Cell-anchored floats must
     /// carry this just like body floats, else e.g. a 90°-rotated vertical label
@@ -136,10 +137,15 @@ pub(super) struct CellParagraphLayout {
     pub(super) image_width: f32,
     pub(super) image_trim: f32,
     pub(super) image_height: f32,
-    pub(super) image_stroke_color: Option<[u8; 3]>,
-    pub(super) image_stroke_width: f32,
+    /// effectExtent's left side and top, and its top + bottom.
+    pub(super) image_effect_left: f32,
+    pub(super) image_extra_top: f32,
+    pub(super) image_extra_height: f32,
+    pub(super) image_outline: Option<crate::model::PictureOutline>,
     pub(super) image_shadow: Option<crate::model::ImageShadow>,
     pub(super) image_glow: Option<crate::model::ImageGlow>,
+    pub(super) image_inner_shadow: Option<crate::model::InnerShadow>,
+    pub(super) image_reflection: Option<crate::model::ImageReflection>,
     pub(super) image_fx: Option<super::images::EffectXObjs>,
     pub(super) image_clip: Option<crate::model::ShapeGeometry>,
     pub(super) content_height: f32,
@@ -152,6 +158,15 @@ pub(super) struct CellParagraphLayout {
     pub(super) space_after: f32,
     pub(super) has_textboxes: bool,
     pub(super) has_connectors: bool,
+    /// An exact-spaced paragraph's line height (`RenderOpts::exact_line`).
+    pub(super) exact_line: Option<f32>,
+}
+
+impl CellParagraphLayout {
+    /// Lines a row break keeps of this paragraph on each side.
+    pub(super) fn min_lines(&self) -> usize {
+        if self.two_line_widow { 2 } else { 1 }
+    }
 }
 
 impl CellParagraphLayout {
@@ -228,6 +243,8 @@ pub(super) fn keep_chain_end(rows: &[RowLayout], start: usize) -> usize {
 /// When provided, field codes in header/footer table runs are substituted with
 /// their resolved values before layout.
 pub(super) struct HfSubstitution<'a> {
+    /// The page's sheet (`PageBuilder::sheet`), for inside/outside floats.
+    pub(super) sheet: usize,
     pub(super) page_num: usize,
     pub(super) total_pages: usize,
     pub(super) section_pages: usize,
@@ -256,7 +273,13 @@ fn registration_table_extent(table: &Table, cell_text_w: f32, ctx: &RenderContex
     if x < 0.0 {
         return None;
     }
-    let mut widths = auto_fit_columns(table, ctx.fonts, Some(cell_text_w), None, 0.0);
+    let mut widths = auto_fit_columns(
+        table,
+        ctx.fonts,
+        Some(cell_text_w),
+        None,
+        table.nested_autofit_overhang(),
+    );
     apply_nested_pct_width(table, &mut widths, cell_text_w);
     let strip = cell_text_w - x - table.float_reach(&widths, ctx.compat_mode) - pos.left_from_text;
     if strip < MIN_NESTED_FLOAT_STRIP {
@@ -528,6 +551,26 @@ fn text_fits_above_nested_floats(
     width <= cell_text_w && height <= first_top
 }
 
+/// The line length of a rotated cell's text. Word wraps a btLr cell at its
+/// row's set height instead of growing the row: slovak_phd's "Terénne
+/// cvičenia (h/semester)" breaks in its 70.2pt header row, the second line
+/// lost past the 14.2pt column. A row without a height, a restart cell whose
+/// merge runs on below ("Záťaž študenta v hodinách", 92pt in a 47.9pt row)
+/// and tbRl cells keep their lines whole.
+fn rotated_line_length(
+    direction: TextDirection,
+    v_merge: VMerge,
+    row_height: Option<f32>,
+    ecm: &CellMargins,
+) -> f32 {
+    match row_height {
+        Some(h) if direction == TextDirection::BtLr && v_merge != VMerge::Restart => {
+            (h - ecm.top - ecm.bottom).max(0.0)
+        }
+        _ => 10000.0,
+    }
+}
+
 pub(super) fn compute_row_layouts(
     table: &Table,
     col_widths: &[f32],
@@ -584,7 +627,7 @@ pub(super) fn compute_row_layouts(
                     let ecm = &effective_margins;
                     let is_rotated = cell.text_direction != TextDirection::LrTb;
                     let cell_text_w = if is_rotated {
-                        10000.0
+                        rotated_line_length(cell.text_direction, cell.v_merge, row.height, ecm)
                     } else {
                         (col_w - ecm.left - ecm.right).max(0.0)
                     };
@@ -761,15 +804,16 @@ pub(super) fn compute_row_layouts(
                                     });
                                 let line_h = relocated_anchor_line.unwrap_or(line_h);
 
-                                // Auto-spaced cell lines snap to the section's line grid
-                                // like body lines: japanese_medical's ten empty cell
-                                // paragraphs step 18pt (the grid), not their 15pt
-                                // natural height; chinese_student's at-least-0 cell
+                                // Cell lines snap to the section's line grid like body
+                                // lines: japanese_medical's ten empty cell paragraphs
+                                // step 18pt (the grid), not their 15pt natural height;
+                                // taiwanese_university's at-least 16pt date rows step
+                                // two 18pt cells; chinese_student's at-least-0 cell
                                 // lines keep their own height.
                                 let grid_pitch = ctx.cell_grid_pitch.get();
                                 let grid_snapped = para.snap_to_grid
                                     && grid_pitch > 0.0
-                                    && matches!(effective_ls, crate::model::LineSpacing::Auto(_));
+                                    && effective_ls.snaps_to_grid();
                                 let line_h = if grid_snapped {
                                     super::layout::grid_snapped_line_h(
                                         runs,
@@ -870,8 +914,13 @@ pub(super) fn compute_row_layouts(
                                 } else {
                                     font_size * ascender_ratio
                                 };
-                                let font_substituted =
-                                    metric_font.is_some_and(|e| e.is_substituted);
+                                // An exact line's box is the paragraph's, not the
+                                // substitute's: Word centres it whole (fresh-document
+                                // probe 2026-12-10: three exact 30pt lines in the
+                                // missing 仿宋_GB2312 centre as in SimSun;
+                                // ningbo_tech_center's declaration box).
+                                let font_substituted = metric_font.is_some_and(|e| e.is_substituted)
+                                    && !exact_spacing;
 
                                 // Compute extra left indent from left-aligned
                                 // wrapSquare/Tight floating images so text wraps
@@ -950,13 +999,20 @@ pub(super) fn compute_row_layouts(
                                     let inline_images = super::layout::run_image_map(runs, ctx.table_cell_image_names);
                                     let inline_effects = super::layout::run_image_map(runs, ctx.effect_table_names);
                                     let mut lines = if has_tabs {
+                                        // Tab stops count from the start edge, the
+                                        // right one under w:bidi.
+                                        let (start_indent, end_indent) = if para.bidi {
+                                            (para.indent_right, para.indent_left)
+                                        } else {
+                                            (para.indent_left, para.indent_right)
+                                        };
                                         build_tabbed_line(
                                             runs,
                                             ctx.fonts,
                                             &para.tab_stops,
-                                            para.indent_left,
+                                            start_indent,
                                             para_text_w,
-                                            para.indent_right,
+                                            end_indent,
                                             hanging,
                                             &inline_images,
                                             &inline_effects,
@@ -1070,11 +1126,11 @@ pub(super) fn compute_row_layouts(
                                 let image_name = para.image.as_ref().and_then(|img| {
                                     ctx.table_cell_image_names.get(&img.id).cloned()
                                 });
-                                let (image_width, image_height, img_stroke_color, img_stroke_width, img_shadow) = para
+                                let (image_width, image_height, img_outline, img_shadow) = para
                                     .image
                                     .as_ref()
-                                    .map(|img| (img.display_width, img.display_height, img.stroke_color, img.stroke_width, img.shadow.clone()))
-                                    .unwrap_or((0.0, 0.0, None, 0.0, None));
+                                    .map(|img| (img.display_width, img.display_height, img.outline, img.shadow.clone()))
+                                    .unwrap_or((0.0, 0.0, None, None));
                                 let table_fx = para.image.as_ref().and_then(|img| {
                                     ctx.effect_table_names.get(&img.id)
                                 });
@@ -1086,7 +1142,7 @@ pub(super) fn compute_row_layouts(
                                     .filter_map(|fi| {
                                         let pdf_name =
                                             ctx.table_cell_image_names.get(&fi.image.id)?.clone();
-                                        let h_offset = match fi.h_position {
+                                        let h_offset = |sheet| match fi.h_position.on_page(sheet) {
                                             // A margin or column offset counts from the
                                             // cell's text area, inside its left padding
                                             // (online probe: 72pt lands 72pt past the
@@ -1101,7 +1157,8 @@ pub(super) fn compute_row_layouts(
                                             HorizontalPosition::AlignCenter => {
                                                 (col_w - fi.image.display_width) / 2.0
                                             }
-                                            HorizontalPosition::AlignRight => {
+                                            HorizontalPosition::AlignRight
+                                            | HorizontalPosition::AlignOutside => {
                                                 // Modern Word aligns to the cell's right text edge.
                                                 // Legacy mode also shifts the origin by the left inset.
                                                 let legacy_origin = if ctx.compat_mode < 15 {
@@ -1111,13 +1168,19 @@ pub(super) fn compute_row_layouts(
                                                 };
                                                 col_w + legacy_origin - ecm.right - fi.image.display_width
                                             }
-                                            HorizontalPosition::AlignLeft => 0.0,
+                                            HorizontalPosition::AlignLeft
+                                            | HorizontalPosition::AlignInside => 0.0,
                                             p @ HorizontalPosition::InGroup { .. } => {
                                                 p.place(0.0, col_w, fi.h_span())
                                             }
                                         };
+                                        let h_offset = [h_offset(1), h_offset(2)];
                                         let v_offset = match fi.v_position {
                                             VerticalPosition::Offset(o) => o,
+                                            // ponytail: an aligned group's shapes keep their
+                                            // offsets from the cell paragraph, as its text boxes
+                                            // do (`v_offset_pt`); the group itself is not aligned.
+                                            VerticalPosition::InGroup { y, .. } => y,
                                             _ => 0.0,
                                         };
                                         Some(CellFloatingImageLayout {
@@ -1181,6 +1244,11 @@ pub(super) fn compute_row_layouts(
                                     )
                                 };
                                 items.push(CellContentItem::Paragraph(CellParagraphLayout {
+                                    exact_line: matches!(
+                                        effective_ls,
+                                        crate::model::LineSpacing::Exact(_)
+                                    )
+                                    .then_some(line_h),
                                     lines,
                                     line_h,
                                     line_grid: Some(line_grid),
@@ -1240,10 +1308,14 @@ pub(super) fn compute_row_layouts(
                                     image_width,
                                     image_trim: para.image.as_ref().map_or(0.0, |i| i.trimmed_width),
                                     image_height,
-                                    image_stroke_color: img_stroke_color,
-                                    image_stroke_width: img_stroke_width,
+                                    image_effect_left: para.image.as_ref().map_or(0.0, |i| i.effect_left),
+                                    image_extra_top: para.image.as_ref().map_or(0.0, |i| i.layout_extra_top),
+                                    image_extra_height: para.image.as_ref().map_or(0.0, |i| i.layout_extra_height),
+                                    image_outline: img_outline,
                                     image_shadow: img_shadow,
                                     image_glow: img_glow,
+                                    image_inner_shadow: para.image.as_ref().and_then(|img| img.inner_shadow.clone()),
+                                    image_reflection: para.image.as_ref().and_then(|img| img.reflection.clone()),
                                     image_fx: table_fx.cloned(),
                                     image_clip: para.image.as_ref().and_then(|img| img.clip_geometry.clone()),
                                     content_height: para_content_h,
@@ -1293,7 +1365,13 @@ pub(super) fn compute_row_layouts(
                                 }
                                 // The widths the nested table is drawn at, so a split's
                                 // line cursors index the lines it draws.
-                                let mut nested_cw = auto_fit_columns(nested_table, ctx.fonts, Some(cell_text_w), None, 0.0);
+                                let mut nested_cw = auto_fit_columns(
+                                    nested_table,
+                                    ctx.fonts,
+                                    Some(cell_text_w),
+                                    None,
+                                    nested_table.nested_autofit_overhang(),
+                                );
                                 apply_nested_pct_width(nested_table, &mut nested_cw, cell_text_w);
                                 let nested_layouts =
                                     compute_row_layouts(nested_table, &nested_cw, ctx, hf_sub);
@@ -1376,7 +1454,7 @@ pub(super) fn compute_row_layouts(
                                     if auto_left_float {
                                         left_float_bottom = total_h + space_before + offset + nested_h;
                                         left_float_top = total_h + space_before + offset;
-                                        left_float_indent = if plain_side_text { nested_table.float_reach(&nested_cw, ctx.compat_mode) } else { 0.0 };
+                                        left_float_indent = if plain_side_text { nested_table.float_text_indent(&nested_cw) } else { 0.0 };
                                         first_positive_float = block_idx == 0 && nested_table.position.as_ref().is_some_and(|p| p.v_offset_pt >= 0.0);
                                         left_float_right_gap = gap_beside;
                                     }
@@ -1448,6 +1526,12 @@ pub(super) fn compute_row_layouts(
                 .iter()
                 .map(|c| c.cm.top + c.cm.bottom)
                 .fold(0.0f32, f32::max);
+            let content_h = row.end_mark.as_deref().map_or(content_h, |mark| {
+                let ls = mark.line_spacing.unwrap_or(ctx.doc_line_spacing);
+                let line_h = super::line_metrics::mark_line_h(mark, ls, None, ctx.fonts)
+                    .unwrap_or(0.0);
+                content_h.max(insets + mark.space_before + line_h + mark.space_after)
+            });
             let height = match (row.height, row.height_exact) {
                 // An exact one gains only the bottom margin: 30pt with 5pt
                 // margins is 35.0, with only a 5pt top margin 30.0 (Word probes).
@@ -1508,7 +1592,7 @@ pub(super) fn compute_row_layouts(
 /// table's own (polish_municipal's logo cell draws the table's double bottom
 /// border under row 2, which must not deepen the title row; covid_insomnia's
 /// and geneva's merges ending mid-table do count theirs).
-fn row_half_bands(row: &crate::model::TableRow) -> (f32, f32) {
+pub(super) fn row_half_bands(row: &crate::model::TableRow) -> (f32, f32) {
     row.cells.iter().fold((0.0f32, 0.0f32), |(t, b), c| {
         let bottom = c.borders.own_bottom.unwrap_or(c.borders.bottom);
         (
@@ -1530,6 +1614,28 @@ pub(super) fn outer_half_bands(table: &Table) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bottom_to_top_cell_wraps_at_its_rows_height() {
+        let ecm = CellMargins {
+            top: 1.0,
+            left: 3.5,
+            bottom: 2.0,
+            right: 3.5,
+        };
+        let length =
+            |direction, v_merge, height| rotated_line_length(direction, v_merge, height, &ecm);
+        assert_eq!(length(TextDirection::BtLr, VMerge::None, Some(70.2)), 67.2);
+        assert_eq!(length(TextDirection::BtLr, VMerge::None, None), 10000.0);
+        assert_eq!(
+            length(TextDirection::BtLr, VMerge::Restart, Some(47.9)),
+            10000.0
+        );
+        assert_eq!(
+            length(TextDirection::TbRl, VMerge::None, Some(70.2)),
+            10000.0
+        );
+    }
 
     #[test]
     fn text_above_float_requires_both_horizontal_and_vertical_room() {

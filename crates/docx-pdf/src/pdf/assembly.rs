@@ -10,6 +10,7 @@ use super::GradientSpec;
 use super::comments::{page_zoom, render_comment_pane};
 use super::display_list::{self, RecordedPage};
 use super::layout::LinkAnnotation;
+use super::line_render::quarter_pt;
 
 pub(crate) struct HeadingEntry {
     pub(super) title: String,
@@ -111,22 +112,92 @@ fn xmp_packet(doc: &Document, lang: &str, claims_ua: bool) -> String {
     )
 }
 
-fn srgb_to_linear(s: f32) -> f32 {
-    if s <= 0.04045 {
-        s / 12.92
+/// `spec`'s shading pattern, extended both ways, in RGB or grey: axial
+/// along `GradientSpec::axis`, or radial over `GradientSpec::circle`.
+fn shading_pattern(pdf: &mut Pdf, id: Ref, function: Ref, spec: &GradientSpec, grey: bool) {
+    use pdf_writer::types::FunctionShadingType;
+    let mut pattern = pdf.shading_pattern(id);
+    let mut shading = pattern.function_shading();
+    if spec.radial {
+        let [cx, cy, r] = spec.circle();
+        shading.shading_type(FunctionShadingType::Radial);
+        shading.coords([cx, cy, 0.0, cx, cy, r]);
     } else {
-        ((s + 0.055) / 1.055).powf(2.4)
+        shading.shading_type(FunctionShadingType::Axial);
+        shading.coords(spec.axis());
+    }
+    if grey {
+        shading.color_space().device_gray();
+    } else {
+        shading.color_space().device_rgb();
+    }
+    shading.function(function).extend([true, true]);
+}
+
+/// A stitching function of straight segments between `values` (one per
+/// stop, any number of components) at the stops' positions.
+fn stitched_function(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    values: &[Vec<f32>],
+    stops: &[([u8; 3], f32)],
+) -> Ref {
+    let sub_refs: Vec<Ref> = values
+        .windows(2)
+        .map(|pair| {
+            let fref = alloc();
+            pdf.exponential_function(fref)
+                .domain([0.0, 1.0])
+                .c0(pair[0].iter().copied())
+                .c1(pair[1].iter().copied())
+                .n(1.0);
+            fref
+        })
+        .collect();
+    let bounds: Vec<f32> = stops[1..stops.len() - 1].iter().map(|s| s.1).collect();
+    let encode: Vec<f32> = sub_refs.iter().flat_map(|_| [0.0, 1.0]).collect();
+    let stitch_ref = alloc();
+    pdf.stitching_function(stitch_ref)
+        .domain([0.0, 1.0])
+        .functions(sub_refs)
+        .bounds(bounds)
+        .encode(encode);
+    stitch_ref
+}
+
+fn srgb_unit(c: [u8; 3]) -> [f32; 3] {
+    c.map(|v| f32::from(v) / 255.0)
+}
+
+/// A two-stop gradient as Word samples it: a cosine ease between the stops
+/// in linear RGB, written back as sRGB (case38's reference: 512 samples of
+/// 4472C4 to ED7D31 whose linear channels sit at 0.095, 0.33, 0.65 and 0.90
+/// of the way at a fifth, two, three and four fifths).
+pub(super) fn eased_gradient_samples(c0: [u8; 3], c1: [u8; 3], n: usize) -> Vec<u8> {
+    use crate::docx::color::{linear_to_srgb, srgb_to_linear};
+    let (a, b) = (c0.map(srgb_to_linear), c1.map(srgb_to_linear));
+    (0..n)
+        .flat_map(|i| {
+            let t = i as f32 / (n - 1) as f32;
+            let e = (1.0 - (std::f32::consts::PI * t).cos()) / 2.0;
+            (0..3).map(move |k| linear_to_srgb(a[k] + (b[k] - a[k]) * e))
+        })
+        .collect()
+}
+
+/// An alpha-state key with this bit set also sets the stroking alpha.
+pub(super) const STROKE_TOO: u8 = 0x80;
+
+/// The page ExtGState name of an alpha-state key: `GSa{pct}` fills at
+/// `pct` percent, `GSb{pct}` fills and strokes.
+pub(super) fn alpha_state_name(key: u8) -> String {
+    let pct = key & !STROKE_TOO;
+    if key & STROKE_TOO != 0 {
+        format!("GSb{pct}")
+    } else {
+        format!("GSa{pct}")
     }
 }
-
-fn srgb_to_linear_rgb(c: [u8; 3]) -> [f32; 3] {
-    [
-        srgb_to_linear(c[0] as f32 / 255.0),
-        srgb_to_linear(c[1] as f32 / 255.0),
-        srgb_to_linear(c[2] as f32 / 255.0),
-    ]
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn assemble_pdf_pages(
     pdf: &mut Pdf,
@@ -224,86 +295,88 @@ pub(super) fn assemble_pdf_pages(
         .collect();
     let alpha_gs_refs: HashMap<u8, Ref> = all_alpha_values
         .iter()
-        .map(|&pct| {
+        .map(|&key| {
             let gs_ref = alloc();
-            pdf.ext_graphics(gs_ref)
-                .non_stroking_alpha(pct as f32 / 100.0);
-            (pct, gs_ref)
+            let alpha = f32::from(key & !STROKE_TOO) / 100.0;
+            let mut gs = pdf.ext_graphics(gs_ref);
+            gs.non_stroking_alpha(alpha);
+            if key & STROKE_TOO != 0 {
+                gs.stroking_alpha(alpha);
+            }
+            (key, gs_ref)
         })
         .collect();
 
-    let all_page_pattern_refs: Vec<Vec<(String, Ref)>> = all_page_gradient_specs
-        .iter()
-        .map(|specs| {
-            specs
-                .iter()
-                .map(|spec| {
-                    let func_ref = if spec.stops.len() <= 2 {
-                        let (c0, c1) = (spec.stops[0].0, spec.stops[spec.stops.len() - 1].0);
-                        let fref = alloc();
-                        pdf.exponential_function(fref)
-                            .domain([0.0, 1.0])
-                            .c0(srgb_to_linear_rgb(c0))
-                            .c1(srgb_to_linear_rgb(c1))
-                            .n(1.0);
-                        fref
-                    } else {
-                        let sub_refs: Vec<Ref> = spec
-                            .stops
-                            .windows(2)
-                            .map(|pair| {
-                                let fref = alloc();
-                                pdf.exponential_function(fref)
-                                    .domain([0.0, 1.0])
-                                    .c0(srgb_to_linear_rgb(pair[0].0))
-                                    .c1(srgb_to_linear_rgb(pair[1].0))
-                                    .n(1.0);
-                                fref
-                            })
-                            .collect();
+    let all_page_pattern_refs: Vec<Vec<(String, Ref, Option<(String, Ref)>)>> =
+        all_page_gradient_specs
+            .iter()
+            .map(|specs| {
+                specs
+                    .iter()
+                    .map(|spec| {
+                        // Word samples a shape's two-stop gradient along an eased
+                        // curve but stitches more stops, and text fills, from
+                        // straight sRGB segments (case38's reference: red, green
+                        // and blue meet in 807E00-like blends).
+                        let func_ref = if spec.eased && spec.stops.len() <= 2 {
+                            let (c0, c1) = (spec.stops[0].0, spec.stops[spec.stops.len() - 1].0);
+                            let fref = alloc();
+                            let samples = eased_gradient_samples(c0, c1, 256);
+                            pdf.sampled_function(fref, &samples)
+                                .domain([0.0, 1.0])
+                                .range([0.0, 1.0, 0.0, 1.0, 0.0, 1.0])
+                                .size([256])
+                                .bits_per_sample(8);
+                            fref
+                        } else {
+                            let colours: Vec<Vec<f32>> =
+                                spec.stops.iter().map(|s| srgb_unit(s.0).to_vec()).collect();
+                            stitched_function(pdf, alloc, &colours, &spec.stops)
+                        };
 
-                        let bounds: Vec<f32> = spec.stops[1..spec.stops.len() - 1]
-                            .iter()
-                            .map(|s| s.1)
-                            .collect();
-                        let encode: Vec<f32> = sub_refs.iter().flat_map(|_| [0.0, 1.0]).collect();
+                        let pat_ref = alloc();
+                        shading_pattern(pdf, pat_ref, func_ref, spec, false);
 
-                        let stitch_ref = alloc();
-                        pdf.stitching_function(stitch_ref)
-                            .domain([0.0, 1.0])
-                            .functions(sub_refs)
-                            .bounds(bounds)
-                            .encode(encode);
-                        stitch_ref
-                    };
+                        // Stop opacity: Word draws the fill through a luminosity
+                        // soft mask painting the same ramp in grey (dreher's WordArt).
+                        let mask = spec.opacity.as_ref().map(|opacity| {
+                            let greys: Vec<Vec<f32>> = opacity.iter().map(|&a| vec![a]).collect();
+                            let grey_fn = stitched_function(pdf, alloc, &greys, &spec.stops);
+                            let grey_pat = alloc();
+                            shading_pattern(pdf, grey_pat, grey_fn, spec, true);
+                            let mut stream = pdf_writer::Content::new();
+                            stream
+                                .set_fill_color_space(pdf_writer::types::ColorSpaceOperand::Pattern)
+                                .set_fill_pattern([], Name(b"M"))
+                                .rect(spec.x, spec.y, spec.w, spec.h)
+                                .fill_nonzero();
+                            let bytes = stream.finish();
+                            let form = alloc();
+                            {
+                                let mut xobj = pdf.form_xobject(form, &bytes);
+                                xobj.bbox(pdf_writer::Rect::new(
+                                    spec.x,
+                                    spec.y,
+                                    spec.x + spec.w,
+                                    spec.y + spec.h,
+                                ));
+                                xobj.group().transparency().color_space().device_gray();
+                                xobj.resources().patterns().pair(Name(b"M"), grey_pat);
+                            }
+                            let gs = alloc();
+                            pdf.ext_graphics(gs)
+                                .soft_mask()
+                                .subtype(pdf_writer::types::MaskType::Luminosity)
+                                .group(form)
+                                .backdrop([0.0]);
+                            (format!("{}m", spec.pattern_name), gs)
+                        });
 
-                    let [x0, y0, x1, y1] = spec.axis();
-
-                    let pat_ref = alloc();
-                    let mut pattern = pdf.shading_pattern(pat_ref);
-                    let mut shading = pattern.function_shading();
-                    shading
-                        .shading_type(pdf_writer::types::FunctionShadingType::Axial)
-                        .color_space()
-                        .cal_rgb(
-                            [0.9505, 1.0, 1.0890],
-                            None,
-                            None,
-                            Some([
-                                0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722,
-                                0.9505,
-                            ]),
-                        );
-                    shading
-                        .function(func_ref)
-                        .coords([x0, y0, x1, y1])
-                        .extend([true, true]);
-
-                    (spec.pattern_name.clone(), pat_ref)
-                })
-                .collect()
-        })
-        .collect();
+                        (spec.pattern_name.clone(), pat_ref, mask)
+                    })
+                    .collect()
+            })
+            .collect();
 
     let recording = super::canvas::recording();
     let mut recorded_pages: Vec<RecordedPage> = Vec::new();
@@ -595,10 +668,19 @@ pub(super) fn assemble_pdf_pages(
         let (.., si) = page_section_indices[i];
         let sp = &doc.sections[si].properties;
         let mut page = pdf.page(page_ids[i]);
-        page.media_box(Rect::new(0.0, 0.0, sp.page_width, sp.page_height))
-            .parent(pages_id)
-            .contents(content_ids[i])
-            .tab_order(pdf_writer::types::TabOrder::StructureOrder);
+        // Word's page box is on the 0.25pt grid (A4's 595.3 × 841.9 becomes
+        // 595.25 × 842). The bottom edge takes the difference: everything on
+        // the page is placed from its top, which stays put.
+        let bottom = ((sp.page_height - quarter_pt(sp.page_height)) * 100.0).round() / 100.0;
+        page.media_box(Rect::new(
+            0.0,
+            bottom,
+            quarter_pt(sp.page_width),
+            sp.page_height,
+        ))
+        .parent(pages_id)
+        .contents(content_ids[i])
+        .tab_order(pdf_writer::types::TabOrder::StructureOrder);
         if let Some(key) = tags.struct_parents(i) {
             page.struct_parents(key);
         }
@@ -619,17 +701,23 @@ pub(super) fn assemble_pdf_pages(
                     xobjects.pair(Name(name.as_bytes()), *xobj_ref);
                 }
             }
-            if let Some(alpha_set) = all_page_alpha_states.get(i).filter(|s| !s.is_empty()) {
+            let pat_refs = all_page_pattern_refs.get(i).map_or(&[][..], Vec::as_slice);
+            let mut states: Vec<(String, Ref)> = all_page_alpha_states
+                .get(i)
+                .into_iter()
+                .flat_map(|s| s.iter().copied().collect::<BTreeSet<u8>>())
+                .map(|key| (alpha_state_name(key), alpha_gs_refs[&key]))
+                .collect();
+            states.extend(pat_refs.iter().filter_map(|(_, _, mask)| mask.clone()));
+            if !states.is_empty() {
                 let mut gs_dict = resources.ext_g_states();
-                for pct in alpha_set.iter().copied().collect::<BTreeSet<u8>>() {
-                    let gs_name = format!("GSa{pct}");
-                    let gs_ref = alpha_gs_refs[&pct];
-                    gs_dict.pair(Name(gs_name.as_bytes()), gs_ref);
+                for (name, gs_ref) in &states {
+                    gs_dict.pair(Name(name.as_bytes()), *gs_ref);
                 }
             }
-            if let Some(pat_refs) = all_page_pattern_refs.get(i).filter(|p| !p.is_empty()) {
+            if !pat_refs.is_empty() {
                 let mut patterns = resources.patterns();
-                for (name, pat_ref) in pat_refs {
+                for (name, pat_ref, _) in pat_refs {
                     patterns.pair(Name(name.as_bytes()), *pat_ref);
                 }
             }

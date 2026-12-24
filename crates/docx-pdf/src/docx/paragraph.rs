@@ -27,6 +27,17 @@ pub(super) struct ParagraphOptions {
     pub style_num_ilvl: Option<u8>,
 }
 
+/// The paragraph's `w:bidi`: its own, else its style's, else the document default.
+pub(super) fn paragraph_bidi<R: std::io::Read + std::io::Seek>(
+    ppr: Option<roxmltree::Node>,
+    para_style: Option<&ParagraphStyle>,
+    ctx: &ParseContext<'_, R>,
+) -> bool {
+    ppr.and_then(|ppr| wml_bool(ppr, "bidi"))
+        .or_else(|| para_style.and_then(|s| s.bidi))
+        .unwrap_or(ctx.styles.defaults.bidi)
+}
+
 pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
     node: roxmltree::Node,
     ctx: &mut ParseContext<'_, R>,
@@ -36,13 +47,14 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
     let ppr = wml(node, "pPr");
 
     let ppr_rpr = ppr.and_then(|ppr| wml(ppr, "rPr"));
-    let paragraph_mark_vanish = ppr_rpr
-        .and_then(|rpr| wml_bool(rpr, "vanish"))
-        .unwrap_or(false);
 
     let (para_style_id, para_style) = ctx.styles.paragraph_style_of(ppr);
 
     let mark = super::runs::paragraph_mark_run(ppr, para_style, ctx);
+    // The mark's own formatting, its character style included: a mark hidden
+    // only through its w:rStyle takes no line in Word (bench #188
+    // clean/4910ce2060).
+    let paragraph_mark_vanish = mark.vanish;
     let paragraph_mark_font_size = Some(mark.font_size);
     let paragraph_mark_font_name = Some(mark.font_name.clone());
     let paragraph_mark_position = paragraph_mark_position(ppr_rpr, para_style);
@@ -55,7 +67,9 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
 
     let para_shading = shading(ppr, para_style);
 
-    let style_color = para_style.and_then(|s| s.run.color);
+    let style_color = para_style
+        .and_then(|s| s.run.color)
+        .map(|c| c.unwrap_or([0, 0, 0]));
 
     let alignment = super::runs::paragraph_alignment(node, ppr, para_style)
         .unwrap_or(ctx.styles.defaults.alignment);
@@ -83,10 +97,7 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
 
     let (auto_space_de, auto_space_dn) = auto_space(ppr, para_style);
 
-    let bidi = ppr
-        .and_then(|ppr| wml_bool(ppr, "bidi"))
-        .or_else(|| para_style.and_then(|s| s.bidi))
-        .unwrap_or(ctx.styles.defaults.bidi);
+    let bidi = paragraph_bidi(ppr, para_style, ctx);
 
     let num_pr = ppr.and_then(|ppr| wml(ppr, "numPr"));
     let style_num = opts.style_num_id.as_deref();
@@ -104,13 +115,16 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
     );
     let (mut indents, indent_chars) =
         resolve_indents(ppr, para_style, &numbering, &ctx.styles.defaults);
-    let num_tab_stop = num_tab_override(ppr).or(numbering.tab_stop);
+    let num_tab_stop = num_tab_stop(ppr, numbering.tab_stop);
 
     let parsed = parse_runs(node, ctx);
-    apply_indent_chars(
-        &mut indents,
-        indent_chars,
-        indent_char_widths(&parsed.runs, para_style, &ctx.styles, ctx.grid_char_delta),
+    let char_widths =
+        indent_char_widths(&parsed.runs, para_style, &ctx.styles, ctx.grid_char_delta);
+    let chars_counts = apply_indent_chars(&mut indents, indent_chars, char_widths);
+    let scaled_chars_indent = scaled_chars_indent(
+        &parsed.runs,
+        chars_counts,
+        char_widths.1 - ctx.grid_char_delta,
     );
     let (indent_left, indent_right, mut indent_hanging, mut indent_first_line) = indents;
     // Display math takes the left indent only: Word centres x=1 the same
@@ -155,7 +169,7 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
         tab_stops.sort_by(|a, b| a.position.total_cmp(&b.position));
     }
     // doNotUseIndentAsNumberingTabStop: the indent is no tab stop either
-    // (`list_label::text_hanging` skips it too).
+    // (`list_label::text_hanging` ranks it with the default stops).
     if !ctx.styles.defaults.no_indent_as_num_tab {
         add_hanging_tab_stop(&mut tab_stops, indent_left, indent_hanging);
     }
@@ -232,9 +246,21 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
     // A frame never splits: Word drops a break that ends or splits it, and
     // one opening it moves it to the next column (Word examples: a page break
     // opening a frame in two columns puts it in column 2 of the same page).
-    let frame_props = parse_frame_props(ppr, para_style.and_then(|s| s.frame_attrs.as_ref()));
+    let frame_props = parse_frame_props(
+        ppr,
+        para_style.and_then(|s| s.frame_attrs.as_ref()),
+        ctx.styles.defaults.frames_default_to_text,
+    );
     let framed = frame_props.is_some();
     let explicit_page_break = parsed.has_explicit_page_break_before && !framed;
+    // A paragraph whose mark and runs are all hidden prints nothing, not even
+    // its border box or shading (bench #188 clean/52545bbf00: hidden boxed
+    // specifier notes, Word's export one page shorter).
+    let (borders, para_shading) = if paragraph_mark_vanish && runs.iter().all(|r| r.vanish) {
+        (Default::default(), None)
+    } else {
+        (borders, para_shading)
+    };
     Paragraph {
         kashida_reserve: ctx.text_width * super::runs::paragraph_kashida(ppr, para_style),
         runs,
@@ -258,6 +284,7 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
         indent_right: if bidi { indent_left } else { indent_right },
         indent_hanging,
         indent_first_line,
+        scaled_chars_indent,
         starts_toc_field: node.descendants().any(|n| {
             n.has_tag_name((WML_NS, "instrText"))
                 && n.text().is_some_and(super::field_code::is_toc_instr)
@@ -327,7 +354,7 @@ pub(super) fn bookmark_names(p: roxmltree::Node) -> Vec<String> {
         .collect()
 }
 
-fn mirrored(alignment: crate::model::Alignment) -> crate::model::Alignment {
+pub(super) fn mirrored(alignment: crate::model::Alignment) -> crate::model::Alignment {
     use crate::model::Alignment::{Left, Right};
     match alignment {
         Left => Right,
@@ -344,13 +371,35 @@ pub(super) fn merge_field_code_paragraphs(blocks: &mut Vec<Block>) {
     let [.., Block::Paragraph(prev), Block::Paragraph(next)] = &mut blocks[..] else {
         return;
     };
-    if !prev.field_code_mark {
+    // A hidden paragraph mark (w:vanish, e.g. with w:specVanish, the "style
+    // separator") also joins the paragraph to the next one in print: Word lays
+    // a space-only paragraph after it out as the end of the same line, not as a
+    // blank line (repro 03-hidden-paragraph-mark). Only a paragraph with visible
+    // content joins: an empty one with a hidden mark keeps its zero height;
+    // never across a section break.
+    let hidden_mark = prev.paragraph_mark_vanish
+        && !prev.is_section_break
+        && !next.is_section_break
+        && prev
+            .runs
+            .iter()
+            .any(|r| !r.vanish && (!r.text.trim().is_empty() || r.inline_image.is_some()));
+    if !prev.field_code_mark && !hidden_mark {
         return;
     }
     prev.runs.append(&mut next.runs);
     prev.floating_images.append(&mut next.floating_images);
     prev.textboxes.append(&mut next.textboxes);
     prev.field_code_mark = next.field_code_mark;
+    if hidden_mark {
+        prev.bookmarks.append(&mut next.bookmarks);
+        prev.paragraph_mark_vanish = next.paragraph_mark_vanish;
+        // The space after belongs to the mark that ends the joined paragraph
+        // (probe hidden-paragraph-mark-style-separator): alignment and indents
+        // stay the first paragraph's.
+        prev.space_after = next.space_after;
+        prev.space_after_auto = next.space_after_auto;
+    }
     blocks.pop();
 }
 
@@ -516,6 +565,32 @@ pub(super) fn snap_to_grid(
 /// Word-authored). `pos="0"` is a Word sentinel meaning "disable the num
 /// tab for this paragraph" — ignore it so we don't collapse text onto the
 /// label.
+/// An empty paragraph in the default paragraph style, as Word's implicit marks
+/// are: a story's mark after its last table, a merged row's end mark.
+pub(super) fn default_mark_paragraph<R: std::io::Read + std::io::Seek>(
+    ctx: &mut ParseContext<'_, R>,
+    lists: &mut ListCounters,
+    opts: &ParagraphOptions,
+) -> Option<Paragraph> {
+    let mark = format!(r#"<w:p xmlns:w="{WML_NS}"/>"#);
+    let mark = roxmltree::Document::parse(&mark).ok()?;
+    Some(build_paragraph(mark.root_element(), ctx, lists, opts))
+}
+
+/// The list tab a paragraph's label steps to: its own `num` stop, else the
+/// level's. A direct clear outranks the level's tab like any inherited stop
+/// (Word: polish_de_minimis' first item clears 432 and tabs on to the default 720).
+pub(super) fn num_tab_stop(ppr: Option<roxmltree::Node>, level_tab: Option<f32>) -> Option<f32> {
+    num_tab_override(ppr).or(level_tab).filter(|nts| {
+        !ppr.is_some_and(|p| {
+            super::parse_tab_stops_with_clears(p)
+                .1
+                .iter()
+                .any(|c| (c - nts).abs() < 0.5)
+        })
+    })
+}
+
 pub(super) fn num_tab_override(ppr: Option<roxmltree::Node>) -> Option<f32> {
     ppr.and_then(|ppr| wml(ppr, "tabs"))?
         .children()
@@ -612,12 +687,40 @@ pub(super) fn indent_char_widths(
         .get(&styles.default_paragraph_style_id)
         .and_then(|s| s.run.font_size)
         .unwrap_or(defaults.font_size);
-    let first_run = runs.first().map(|r| r.font_size).unwrap_or_else(|| {
-        para_style
-            .and_then(|s| s.run.font_size)
-            .unwrap_or(defaults.font_size)
-    });
+    // One character is the first run's scaled size plus its letter spacing
+    // (online probes 2026-12-22, first-line-chars-scaled-runs: 11pt with
+    // w:w 50 and w:spacing 40 is 7.5pt a character, with w:w 99 12.83pt).
+    // A fitText run counts its fitted gap instead, which Word saves as half
+    // of it in w:spacing (tokyo_housing's 電話番号: 53 for a 5.33pt gap,
+    // 16.3pt a character). The layout refines both once it knows the fonts
+    // (`pdf::fonts::rescale_chars_indents`).
+    let first_run = runs
+        .first()
+        .map(|r| {
+            let spacing_factor = if r.fit_text.is_some() { 2.0 } else { 1.0 };
+            r.font_size * r.text_scale / 100.0 + spacing_factor * r.char_spacing
+        })
+        .unwrap_or_else(|| {
+            para_style
+                .and_then(|s| s.run.font_size)
+                .unwrap_or(defaults.font_size)
+        });
     (normal + grid_char_delta, first_run + grid_char_delta)
+}
+
+/// The character counts `apply_indent_chars` applied, kept when the first
+/// run is scaled horizontally or fitted: Word measures those characters by
+/// the face's own scale and the fitted spacing, which only the layout knows
+/// (`Paragraph::scaled_chars_indent`).
+pub(super) fn scaled_chars_indent(
+    runs: &[crate::model::Run],
+    (first, hanging): (f32, f32),
+    char_width: f32,
+) -> Option<(f32, f32, f32)> {
+    let scaled = runs
+        .first()
+        .is_some_and(|r| r.text_scale != 100.0 || r.fit_text.is_some());
+    ((first, hanging) != (0.0, 0.0) && scaled).then_some((first, hanging, char_width))
 }
 
 pub(super) fn resolve_indents(
@@ -630,13 +733,38 @@ pub(super) fn resolve_indents(
     let mut indent_hanging = numbering.indent_hanging;
     let mut indent_first_line = defaults.indent_first_line;
     let mut indent_right = defaults.indent_right;
+    // A direct numId 0 drops every style's left, hanging and first-line
+    // indent, numbered style or not (Word probes); the paragraph's own w:ind
+    // and the right indent stay.
+    let num_pr = ppr.and_then(|ppr| wml(ppr, "numPr"));
+    let numbering_off = num_pr.and_then(|np| wml_attr(np, "numId")) == Some("0");
+    let style_ind = para_style.map(|s| {
+        if numbering_off {
+            (None, s.indent_right, None, None)
+        } else {
+            (
+                s.indent_left,
+                s.indent_right,
+                s.indent_hanging,
+                s.indent_first_line,
+            )
+        }
+    });
     // Character units: a direct value replaces the style's; hanging and
     // first line are one value here too. Resolved once the runs are known.
     let direct_chars = ppr
         .and_then(|ppr| wml(ppr, "ind"))
         .map(extract_indent_chars)
         .unwrap_or_default();
-    let style_chars = para_style.map(|s| s.indent_chars).unwrap_or_default();
+    let style_chars = para_style
+        .map(|s| {
+            if numbering_off {
+                s.indent_chars.right_only()
+            } else {
+                s.indent_chars
+            }
+        })
+        .unwrap_or_default();
     let chars = IndentChars {
         left: direct_chars.left.or(style_chars.left),
         right: direct_chars.right.or(style_chars.right),
@@ -657,8 +785,7 @@ pub(super) fn resolve_indents(
     // the same style or one below it (§17.7.2): an AC Bullet style setting
     // 340/340 over its list level's 153/360 indents by 340 in Word; an ind
     // only on a style above the numPr stays under the level's.
-    let style_ind_wins = ppr.and_then(|ppr| wml(ppr, "numPr")).is_none()
-        && para_style.is_some_and(|s| s.ind_over_numbering);
+    let style_ind_wins = num_pr.is_none() && para_style.is_some_and(|s| s.ind_over_numbering);
     let numbering_ind = !style_ind_wins && (indent_left != 0.0 || indent_hanging != 0.0);
     let (left, right, hanging, first) = if let Some(ind) = ppr.and_then(|ppr| wml(ppr, "ind")) {
         let (l, r, h, f) = extract_indents(ind, None);
@@ -668,38 +795,28 @@ pub(super) fn resolve_indents(
         let first_hanging_direct = h.is_some() || f.is_some();
         // Merge: inline w:ind attributes override style, but missing
         // attributes fall back to the paragraph style values.
-        if let Some(s) = para_style {
+        if let Some((sl, sr, sh, sf)) = style_ind {
             if numbering_ind {
                 let f = if first_hanging_direct || numbering.indent_hanging != 0.0 {
                     // A direct left/right alone does not replace the level's
                     // hanging with the style's first-line indent.
                     f
                 } else {
-                    s.indent_first_line
+                    sf
                 };
-                (l, r.or(s.indent_right), h, f)
+                (l, r.or(sr), h, f)
             } else if first_hanging_direct {
-                (l.or(s.indent_left), r.or(s.indent_right), h, f)
+                (l.or(sl), r.or(sr), h, f)
             } else {
-                (
-                    l.or(s.indent_left),
-                    r.or(s.indent_right),
-                    s.indent_hanging,
-                    s.indent_first_line,
-                )
+                (l.or(sl), r.or(sr), sh, sf)
             }
         } else {
             (l, r, h, f)
         }
     } else if (numbering.label.is_empty() || style_ind_wins)
-        && let Some(s) = para_style
+        && let Some(ind) = style_ind
     {
-        (
-            s.indent_left,
-            s.indent_right,
-            s.indent_hanging,
-            s.indent_first_line,
-        )
+        ind
     } else {
         (None, None, None, None)
     };
@@ -720,10 +837,11 @@ pub(super) fn resolve_indents(
     }
     if let Some(v) = first {
         indent_first_line = v;
-    } else if numbering_ind && hanging.is_none() && numbering.indent_hanging != 0.0 {
-        // firstLine and hanging are one value (§17.3.1.12): the level's hanging
-        // replaces an inherited first-line indent (CV's docDefaults firstLine=360
-        // under a 284/284 bullet level puts its label at the margin in Word).
+    } else if hanging.is_some() || (numbering_ind && numbering.indent_hanging != 0.0) {
+        // firstLine and hanging are one value (§17.3.1.12): a hanging from the
+        // style or the level replaces an inherited first-line indent (CV's
+        // docDefaults firstLine=360 under a 284/284 bullet level, swedish_family's
+        // firstLine=284 under its list style's 397/397, put the label at the margin).
         indent_first_line = 0.0;
     }
     (
@@ -766,6 +884,114 @@ mod tests {
             assert!((p.indent_left - left).abs() < 0.001, "{ind}");
             assert!((p.indent_hanging - hanging).abs() < 0.001, "{ind}");
             assert!((p.indent_first_line - first).abs() < 0.001, "{ind}");
+        }
+    }
+
+    #[test]
+    fn numbering_off_drops_inherited_style_indents() {
+        let p = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>x</w:t></w:r></w:p>");
+        let document = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>{}{}<w:sectPr/></w:body></w:document>"#,
+            p(
+                r#"<w:pStyle w:val="A"/><w:numPr><w:numId w:val="0"/></w:numPr><w:ind w:firstLine="709"/>"#
+            ),
+            p(r#"<w:pStyle w:val="D"/>"#),
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:styleId="A"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:ind w:left="849" w:right="900" w:hanging="357"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="D"><w:basedOn w:val="A"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:ind w:left="709"/></w:pPr></w:style></w:styles>"#
+        );
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let parsed = crate::docx::parse_parts(&[
+            ("word/document.xml", &document),
+            ("word/styles.xml", &styles),
+            ("word/numbering.xml", &numbering),
+        ]);
+        let ind = |i: usize| {
+            let crate::model::Block::Paragraph(p) = &parsed.sections[0].blocks[i] else {
+                panic!("expected a paragraph");
+            };
+            (
+                p.indent_left,
+                p.indent_right,
+                p.indent_hanging,
+                p.indent_first_line,
+            )
+        };
+        assert_eq!(ind(0), (0.0, 45.0, 0.0, 35.45));
+        assert_eq!(ind(1), (35.45, 45.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn direct_tab_clear_removes_the_list_levels_tab() {
+        let document = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:tabs><w:tab w:val="clear" w:pos="432"/><w:tab w:val="num" w:pos="0"/></w:tabs><w:ind w:left="0" w:firstLine="0"/></w:pPr><w:r><w:tab/><w:t>x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:suff w:val="nothing"/><w:lvlText w:val=""/><w:pPr><w:tabs><w:tab w:val="num" w:pos="432"/></w:tabs><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let parsed = crate::docx::parse_parts(&[
+            ("word/document.xml", &document),
+            ("word/numbering.xml", &numbering),
+        ]);
+        let crate::model::Block::Paragraph(p) = &parsed.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        assert!(p.tab_stops.iter().all(|t| (t.position - 21.6).abs() > 0.5));
+        assert_eq!(p.num_level_tab_stop, None);
+    }
+
+    #[test]
+    fn style_hanging_replaces_default_first_line() {
+        let document = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:pPr><w:pStyle w:val="Yrkande"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:docDefaults><w:pPrDefault><w:pPr><w:ind w:firstLine="284"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Yrkande"><w:name w:val="Yrkande"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:ind w:left="397" w:hanging="397"/></w:pPr></w:style></w:styles>"#
+        );
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Yrkande"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let parsed = crate::docx::parse_parts(&[
+            ("word/document.xml", &document),
+            ("word/styles.xml", &styles),
+            ("word/numbering.xml", &numbering),
+        ]);
+        let crate::model::Block::Paragraph(p) = &parsed.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        assert!((p.indent_left - 19.85).abs() < 0.001);
+        assert!((p.indent_hanging - 19.85).abs() < 0.001);
+        assert_eq!(p.indent_first_line, 0.0);
+    }
+
+    #[test]
+    fn first_line_chars_count_the_first_runs_scaled_size_and_spacing() {
+        for (rpr, per_char) in [
+            ("", 11.0),
+            (r#"<w:spacing w:val="40"/>"#, 13.0),
+            (r#"<w:spacing w:val="-40"/>"#, 9.0),
+            (r#"<w:spacing w:val="40"/><w:w w:val="50"/>"#, 7.5),
+            // The layout refines w:w by the face (`FontEntry::face_scale`).
+            (r#"<w:w w:val="99"/>"#, 11.0 * 0.99),
+            (
+                r#"<w:spacing w:val="53"/><w:fitText w:val="1200" w:id="1"/>"#,
+                16.3,
+            ),
+        ] {
+            let document = format!(
+                r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:pPr><w:ind w:firstLineChars="500"/></w:pPr><w:r><w:rPr>{rpr}<w:sz w:val="22"/></w:rPr><w:t>xx</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+            );
+            let parsed = crate::docx::parse_document_xml(&document);
+            let crate::model::Block::Paragraph(p) = &parsed.sections[0].blocks[0] else {
+                panic!("expected a paragraph");
+            };
+            assert!(
+                (p.indent_first_line - 5.0 * per_char).abs() < 0.001,
+                "{rpr}: {}",
+                p.indent_first_line
+            );
         }
     }
 
@@ -919,6 +1145,57 @@ mod tests {
             assert_eq!(para.runs[0].font_name, font);
             assert_eq!(para.runs[0].font_size, size);
         }
+    }
+
+    #[test]
+    fn latin_letters_in_a_latinless_cs_font_chain_to_its_stand_in() {
+        // persian_classroom: Word keeps the digits in B Mitra's altName Arial
+        // when the Latin font is missing, so the chain ends there.
+        let document = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="B Mitra"/><w:rtl/></w:rPr><w:t>EEG 29 سلام</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let fonts = format!(
+            r#"<w:fonts xmlns:w="{WML_NS}"><w:font w:name="B Mitra"><w:altName w:val="Arial"/><w:charset w:val="B2"/><w:family w:val="auto"/><w:sig w:usb0="00002001" w:usb1="80000000" w:usb2="00000008" w:usb3="00000000" w:csb0="00000040" w:csb1="00000000"/></w:font></w:fonts>"#
+        );
+        let parsed = crate::docx::parse_parts(&[
+            ("word/document.xml", &document),
+            ("word/fontTable.xml", &fonts),
+        ]);
+        let crate::model::Block::Paragraph(para) = &parsed.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        let got: Vec<(&str, &str)> = para
+            .runs
+            .iter()
+            .map(|r| (r.text.as_str(), r.font_name.as_str()))
+            .collect();
+        // The Arabic is shaped into presentation forms; its font is what counts.
+        assert_eq!(got[0], ("EEG 29 ", "Calibri;B Mitra;Arial"));
+        assert_eq!(got[1].1, "B Mitra");
+    }
+
+    #[test]
+    fn bidi_paragraph_mark_takes_the_complex_script_size() {
+        // mark-probe (Word online 2026-12-15), empty paragraphs.
+        let mark = r#"<w:rPr><w:rFonts w:ascii="Courier New" w:cs="Arial"/><w:sz w:val="20"/><w:szCs w:val="32"/></w:rPr>"#;
+        let rtl_mark = mark.replace("<w:sz ", "<w:rtl/><w:sz ");
+        let document = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:pPr><w:bidi/>{mark}</w:pPr></w:p><w:p><w:pPr>{mark}</w:pPr></w:p><w:p><w:pPr>{rtl_mark}</w:pPr></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let parsed = crate::docx::parse_parts(&[("word/document.xml", &document)]);
+        let mark_of = |i: usize| {
+            let crate::model::Block::Paragraph(p) = &parsed.sections[0].blocks[i] else {
+                panic!("expected a paragraph");
+            };
+            (
+                p.paragraph_mark_font_name.clone(),
+                p.paragraph_mark_font_size,
+            )
+        };
+        // w:bidi: Latin font, szCs. Plain: sz. w:rtl: the cs font and szCs.
+        assert_eq!(mark_of(0), (Some("Courier New".to_string()), Some(16.0)));
+        assert_eq!(mark_of(1), (Some("Courier New".to_string()), Some(10.0)));
+        assert_eq!(mark_of(2), (Some("Arial".to_string()), Some(16.0)));
     }
 
     #[test]

@@ -293,6 +293,14 @@ pub struct FontTableEntry {
     /// Windows charset byte (`w:charset`, hex in the XML): 0x80 Shift-JIS, 0x81 Hangul,
     /// 0x86 GB2312, 0x88 Big5. Word keys missing-font substitution on it.
     pub charset: Option<u8>,
+    /// False when `w:sig` lists code pages (`csb0`) without Latin-1: Word then
+    /// draws Latin letters and digits of a complex-script run in this font in
+    /// the run's Latin font (`Run::latin_font_name`).
+    pub latin_code_page: bool,
+    /// `w:sig` usb2 bit 8 (Unicode range bit 72, Thaana): a missing font that
+    /// declares it draws in MV Boli, Latin text too (Word online probe
+    /// 2026-12-18: the bit alone does it, MV Boli's panose alone does not).
+    pub thaana: bool,
 }
 
 pub type FontTable = HashMap<String, FontTableEntry>;
@@ -322,6 +330,9 @@ pub struct Document {
     pub revision_pane: bool,
     pub font_table: FontTable,
     pub even_and_odd_headers: bool,
+    /// The body has a "Cover Pages" content control (`w:docPartGallery`), which
+    /// NUMPAGES may leave out.
+    pub has_cover_page: bool,
     /// `w:mirrorMargins`: like evenAndOddHeaders, makes odd/even section breaks
     /// insert filler pages even when the section restarts its numbering.
     pub mirror_margins: bool,
@@ -362,9 +373,13 @@ pub struct Document {
     pub additive_paragraph_spacing: bool,
     /// Word's `adjustLineHeightInTable` (see `docx::settings`).
     pub adjust_line_height_in_table: bool,
-    /// `w:compat/w:balanceSingleByteDoubleByteWidth`: a space beside an East
-    /// Asian character is half an em wide (see `docx::settings`).
+    /// `w:compat/w:balanceSingleByteDoubleByteWidth` in a document with a CJK
+    /// default East Asian font: a space is half an em wide unless it is a lone
+    /// one between two non-East-Asian characters (see `docx::settings`).
     pub balance_sbdb_width: bool,
+    /// docDefaults' East Asian font is a CJK face. Word's East Asian line
+    /// layout (balanced spaces, the 2010 layout's squeeze) needs it.
+    pub cjk_default_font: bool,
     /// Document-level Office Math properties (`m:mathPr`).
     pub math: MathSettings,
 }
@@ -375,6 +390,10 @@ pub enum HorizontalPosition {
     AlignCenter,
     AlignLeft,
     AlignRight,
+    /// `inside` / `outside`: left / right on odd pages, the other way round on
+    /// even ones (`on_page`).
+    AlignInside,
+    AlignOutside,
     /// A shape in an aligned group: the group, `group_w` wide, placed by
     /// `align`, and the shape `x` in from the group's left edge.
     InGroup {
@@ -406,13 +425,29 @@ impl HorizontalPosition {
         }
     }
 
+    /// The left or right alignment `inside` and `outside` stand for on page
+    /// `sheet`: the document's first page number counted on page by page,
+    /// not the number the page shows (`pdf::page_builder::first_page_number`).
+    pub fn on_page(self, sheet: usize) -> Self {
+        let odd = sheet % 2 == 1;
+        match self {
+            Self::AlignInside if odd => Self::AlignLeft,
+            Self::AlignInside => Self::AlignRight,
+            Self::AlignOutside if odd => Self::AlignRight,
+            Self::AlignOutside => Self::AlignLeft,
+            other => other,
+        }
+    }
+
     /// Left edge of an object `obj` wide placed in the area `area_w` wide
-    /// that starts at `origin`.
+    /// that starts at `origin`; `inside` and `outside` as on an odd page.
     pub fn place(self, origin: f32, area_w: f32, obj: Span) -> f32 {
         match self {
             HorizontalPosition::AlignCenter => origin + (area_w - obj.outer()) / 2.0 + obj.before,
-            HorizontalPosition::AlignRight => origin + area_w - obj.size - obj.after,
-            HorizontalPosition::AlignLeft => origin + obj.before,
+            HorizontalPosition::AlignRight | HorizontalPosition::AlignOutside => {
+                origin + area_w - obj.size - obj.after
+            }
+            HorizontalPosition::AlignLeft | HorizontalPosition::AlignInside => origin + obj.before,
             HorizontalPosition::Offset(o) => origin + o,
             HorizontalPosition::InGroup { align, group_w, x } => {
                 let group = match align {
@@ -484,12 +519,32 @@ impl EffectExtent {
     }
 }
 
+/// Whether an object turned `rotation_deg` lies across its frame: Word swaps
+/// width and height from the nearest quarter turn (45° on).
+pub fn quarter_turn(rotation_deg: f32) -> bool {
+    (rotation_deg.rem_euclid(180.0) / 90.0).round() as i32 % 2 == 1
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VerticalPosition {
     Offset(f32),
     AlignTop,
     AlignCenter,
     AlignBottom,
+    /// A shape in an aligned group: the group, `group_h` tall, placed by
+    /// `align`, and the shape `y` down from the group's top edge.
+    InGroup {
+        align: GroupVAlign,
+        group_h: f32,
+        y: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GroupVAlign {
+    Top,
+    Center,
+    Bottom,
 }
 
 impl Default for VerticalPosition {
@@ -667,6 +722,12 @@ pub struct Paragraph {
     pub indent_right: f32,
     pub indent_hanging: f32,
     pub indent_first_line: f32,
+    /// The first-line and hanging indents counted in characters
+    /// (`firstLineChars`, `hangingChars`) of a first run Word scales
+    /// horizontally or fits, with the character width the parser gave them:
+    /// the layout re-measures them once the fonts are known
+    /// (`pdf::fonts::rescale_chars_indents`).
+    pub scaled_chars_indent: Option<(f32, f32, f32)>,
     pub list_label: String,
     /// The label's numbers with the delimiters between them, literal text
     /// dropped ("第 1 章" → "1", "%1.%2." → "1.2"): STYLEREF's `\t` switch.
@@ -897,6 +958,24 @@ pub struct HorizontalRule {
     pub is_standard: bool,
 }
 
+/// The figures a run draws (`w14:numSpacing`, `w14:numForm`): the OpenType
+/// features `pnum`/`tnum` and `lnum`/`onum`, `None` for the font's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NumberForms {
+    pub spacing: Option<[u8; 4]>,
+    pub form: Option<[u8; 4]>,
+}
+
+impl NumberForms {
+    pub fn features(self) -> impl Iterator<Item = [u8; 4]> {
+        self.spacing.into_iter().chain(self.form)
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+}
+
 #[derive(Clone)]
 pub struct Run {
     pub text: String,
@@ -914,6 +993,9 @@ pub struct Run {
     pub east_asia_hint: bool,
     /// `w:rFonts@cs`: the font for complex-script letters (Arabic, Hebrew, Thai, …).
     pub cs_font_name: Option<String>,
+    /// A complex-script run's Latin font, for its Latin letters and digits,
+    /// when its cs font declares no Latin code page (`FontTableEntry::latin_code_page`).
+    pub latin_font_name: Option<String>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -931,6 +1013,13 @@ pub struct Run {
     pub small_caps: bool,
     pub vanish: bool,
     pub color: Option<[u8; 3]>, // None = DOCX "automatic" (typically black)
+    /// The colour is an explicit `w:color="auto"`: drawn black like `None`,
+    /// it overrides inherited colours, and on a dark background Word turns it
+    /// white too (`docx::doc_fields::whiten_auto_text_on_dark`).
+    pub auto_color: bool,
+    /// Text of a FORMTEXT field's result: Word lays its spaces out as
+    /// content, sizing the line and kept (with their border) at its end.
+    pub form_field: bool,
     pub highlight: Option<[u8; 3]>,
     /// Background shading from `w:rPr/w:shd`. Distinct from `highlight`
     /// (which is `w:highlight` — predefined named colors). Both can coexist.
@@ -955,6 +1044,10 @@ pub struct Run {
     pub custom_note_mark: bool,
     /// `w:kern` in points; see `Run::kerns_at`.
     pub kern_threshold: Option<f32>,
+    /// Standard ligatures (`w14:ligatures`) are drawn: see
+    /// `docx::styles::StyleDefaults::ligatures_allowed` for when Word does.
+    pub ligatures: bool,
+    pub number_forms: NumberForms,
     /// Points the run is raised above the baseline (`w:position`; negative: lowered).
     pub position: f32,
     pub char_style_id: Option<String>,
@@ -1072,6 +1165,8 @@ pub fn take_shown_image(runs: &mut [Run]) -> (Option<EmbeddedImage>, f32) {
 pub struct TextOutline {
     pub width_pt: f32,
     pub color: [u8; 3],
+    /// `w14:round`: the outline's corners are drawn round.
+    pub round_join: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1080,6 +1175,9 @@ pub enum TextFill {
     Gradient {
         stops: Vec<([u8; 3], f32)>,
         angle_deg: f32,
+        /// Each stop's opacity (`w14:alpha` is its transparency); None when
+        /// every stop is opaque.
+        opacity: Option<Vec<f32>>,
     },
     NoFill,
 }
@@ -1087,12 +1185,36 @@ pub enum TextFill {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextShadow {
     pub color: [u8; 3],
+    /// PDF points, y up.
     pub offset_x: f32,
     pub offset_y: f32,
+    /// Opacity (`w14:alpha` is the transparency).
     pub alpha: f32,
+    pub blur_pt: f32,
+    /// `sx`/`sy`, scaled about the `anchor` point of the text.
+    pub scale: (f32, f32),
+    /// `algn` as fractions of the text's box from its left and its top.
+    pub anchor: (f32, f32),
     /// Legacy emboss/imprint: Word leaves the gray copy on the pen position,
     /// moves the face by -offset and draws a black copy at -2 × offset.
     pub relief: bool,
+}
+
+impl Default for TextShadow {
+    /// Opaque, sharp and unscaled, anchored at the bottom centre (`algn`'s
+    /// default).
+    fn default() -> Self {
+        Self {
+            color: [0, 0, 0],
+            offset_x: 0.0,
+            offset_y: 0.0,
+            alpha: 1.0,
+            blur_pt: 0.0,
+            scale: (1.0, 1.0),
+            anchor: (0.5, 1.0),
+            relief: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1112,6 +1234,7 @@ impl Default for Run {
             east_asia_font_name: None,
             east_asia_hint: false,
             cs_font_name: None,
+            latin_font_name: None,
             bold: false,
             italic: false,
             underline: false,
@@ -1126,6 +1249,8 @@ impl Default for Run {
             small_caps: false,
             vanish: false,
             color: None,
+            auto_color: false,
+            form_field: false,
             highlight: None,
             shading: None,
             border: None,
@@ -1142,6 +1267,8 @@ impl Default for Run {
             is_endnote_ref_mark: false,
             custom_note_mark: false,
             kern_threshold: None,
+            ligatures: false,
+            number_forms: NumberForms::default(),
             position: 0.0,
             char_style_id: None,
             text_outline: None,
@@ -1251,4 +1378,22 @@ pub enum IfPart {
 pub enum Block {
     Paragraph(Paragraph),
     Table(Table),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quarter_turned_picture_aligns_by_its_turned_box() {
+        // japanese_summer_memories_lesson_report's photo: 183.6×260pt turned 90°.
+        let (x, y) = drawing::aligned_spans(EffectExtent::default(), 183.6, 260.0, 90.0);
+        // Left-aligned at the 36pt margin: the frame sits 38.2pt in, so the
+        // turned box (260pt wide) starts at the margin.
+        assert!((HorizontalPosition::AlignLeft.place(36.0, 523.25, x) - 74.2).abs() < 0.01);
+        assert!((y.outer() - 183.6).abs() < 0.01 && (x.outer() - 260.0).abs() < 0.01);
+        assert_eq!(HorizontalPosition::Offset(0.0).place(36.0, 523.25, x), 36.0);
+        let (x, _) = drawing::aligned_spans(EffectExtent::default(), 183.6, 260.0, 30.0);
+        assert_eq!(x.before, 0.0);
+    }
 }

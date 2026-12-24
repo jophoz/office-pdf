@@ -5,6 +5,222 @@ Open work only. Finished rounds, their rules and evidence live in git history
 
 ## Open fixture leads
 
+**Hunt follow-up 2026-12-12 (probes in downloads/hunt-probes-2026-12-10/ of the
+main checkout: gap-midpoint, pull-free, pull-scale, hang):**
+- tokyo_startup p8–p10 (20–60 J): the scoring table's rows split across pages
+  one line off Word's; p5/p6 lines still differ by a character here and there.
+- Pull threshold past Latin text: an East Asian word wants 1.1% free
+  (`PUNCT_PULL_FREE_EA_WORD`), a Latin word the 1.2% of the #139 probes. Not
+  swept by mark count (the "Global" probe has three marks, tokyo_startup p2's
+  "…等の" line two): probe a mixed line with one and with six marks if a
+  fixture misses by a step.
+- Squeezed marks on the device grid (tokushima_judo, wenzhou, chinese_costume,
+  tokyo_startup; probed 2026-12-14 from downloads/summer-probe): lines fit
+  to the exact cut, but Word draws each mark's cut in whole twips and then
+  places the glyphs with `glyph_grid`'s device steps (per-glyph pixel
+  advance, 1px catch-ups once 2px off). Cell probe: a 10.5pt "、" cut 3.85 /
+  4.15 / 4.35 draws 6.75 / 6.25 / 6.25 wide (kept lines can end 0.1pt past
+  the measure; wholehang rows under 0.25 stay full). Simulating
+  `device_steps` on our exact advances with twip cuts reproduces tokyo p5
+  y≈521 ("人、公立…", 0.88 → 0.90, 9.50pt marks plus 10.74 catch-ups on 国
+  and 立) with no misses, and costume p2 y≈555 with one (the bump on 息 lands
+  one glyph early: the "（" lead's side). Blocker: the lines are justified
+  (`MixedJustify`) and `device_grid` skips mixed lines and East Asian
+  text; Word's justified CJK stretch is gridded too (10.74 / 10.99). Needs
+  MixedJustify's stretch fed as `apart`, and an East Asian line-start rule
+  (the Latin one puts tokyo's centred lines 0.1pt right of Word). Rounding
+  each cut alone and shifting what follows over-cuts on many-mark lines
+  (costume −0.2, medical −0.3, tokyo −0.3); don't ship that. The middle dot
+  gives half its cut on each side in Word (tokyo p3 "携・": 1.25 + 1.25);
+  we take it all from its right.
+- Line fit residual: at a 2tw left indent Word wraps a word that fits the
+  exact measure to the twip (edge probe L2 162.75, plain probe L2 157.50);
+  every other row of the 245 fits exactly. Probe kit for line-fit questions:
+  downloads/summer-probe/ in the main checkout.
+- A Latin "." ending a justified line in a Japanese document hangs past the
+  margin in Word (probe row "."); `hangs_past_margin` covers CJK marks only.
+- tokyo_startup p5 "KPI評価" at a justified line's start: Word's autospace
+  gap is 5.28pt, ours 2.6 (how mixed justification spreads onto the gap).
+
+**Hunt round 2026-12-10 (probes in the worktree's tests/output/hunt-probes/):**
+- Compat-14 autoSpaceDE gaps: the 2013+ squeeze (gaps narrow to half to
+  keep a line's last character) is gated to compat 15; the 2010 layout
+  kept taiwanese_education_fraud_ruling's fourteen gaps. Where compat 14
+  narrows them (after the marks, see the worst-10 note) is unprobed.
+- Footer text beside a wide footer float: the footer's height is measured
+  like Word's (the paragraph pushed below the float), but where Word draws
+  a footer paragraph that has text in that case is unprobed (trnava's is
+  empty).
+- czech_wastewater_discharge_permit p1 title (centred caps Arial 16pt): with
+  space kerning its glyphs sit closer to Word's inside the line, but the line
+  starts 0.25pt right of Word's 83.03pt (−0.04 J); Word's line must be
+  narrower still. Check which pairs Word kerns in caps runs.
+- Subagent leftovers from the hunt fixes: karelia floats wrap 0.25pt off,
+  the gap beside its floating table, 0.5pt offsets on pages 10–11;
+  pediatric_triage outline joins, centre-anchored boxes 0.25pt high,
+  horizontal drift, arrow wing taper, VML-fallback arrows, and its tagging
+  (TxtBnd 66.7);
+  anchor_meadow inline boxes ignore text and pictures on their line and
+  never wrap (`place_on_line`, placed in the parser).
+- `tblpYSpec` under page or margin anchors (top/center/bottom/inside/outside
+  alignment against the page or margin) is not read at all; only the
+  text-anchor lift is.
+
+**Palette comparison leads (2026-12-04, rechecked 2026-12-12, `run-tests.sh --palette`; score, then
+page; median 98.5 over 401 documents, 22 below 90):**
+- Wrong colour:
+  - A classic chart's `c:style` and chartStyle part colours are not read.
+  - case43 p1: the WordArt run's blurred `w14:shadow` (grey, 60% transparent,
+    3pt blur, 2pt at 60°) is not drawn; only sharp ones are (vector copies).
+    Word exports it as a grey picture with an SMask (192 dpi, alpha up to
+    100/255) drawn over the red text, a grey rim right of and below each
+    letter. Header WordArt skips translucent shadows (no page alpha states
+    reach `render_hf_textbox`).
+  - alpharetta_school_governance_council (75.6) p1: the title is synthetic
+    bold Calibri Light with a `w14:textOutline`, and a text outline drops our
+    synthetic bold. Word widens the gradient-filled glyph and centres the
+    0.75pt outline on the widened edge. Three passes would match: outline
+    colour stroked at outline + bold width, the gradient fill (stroked at
+    bold − outline width when positive), then the outline colour at
+    outline − bold width when that is positive.
+  - Text gradients span the run's line box (probe
+    tests/output/probes/2026-12-11/textgrad); Times New Roman Bold's box
+    reaches ~49pt below a 36pt baseline where its descent is 7.8, unexplained.
+- Missing or extra ink:
+  - australian_higher_education_guidelines (0.0) p21: Word's faint cream cell
+    fill (#FEFEE3) is missing; its table borders are light where ours are black.
+    Its reference is a desktop Word 2024 export, not online: re-export first.
+  - dreher_student_achievement_awards (88.9) p1, WordArt (probes
+    tests/output/probes/2026-12-15/wordart and 2026-12-16/wordart):
+    - A shadow's sx/sy also grows an spAutoFit warp box, by about
+      (s−1) × (7/6 size + 1) for Times New Roman, whatever its `algn`
+      (dreher's offset term is larger, so it doesn't show). Not modelled;
+      neither is any growth from blurred shadows (case43's adds none).
+    - With lIns/rIns 0 Word's ink stops 2.6pt short of a 126pt box's right
+      edge (probe p4); ours fills it.
+    - Arch and circle presets (`render_on_path`) still use the frame, not
+      the inset rect the envelope presets now fill (case43 ARCH TEXT larger
+      than Word's).
+  - textbox-oversized-inline-image (81.2) p2: Word smooths the upscaled
+    checkerboard picture, ours draws hard pixels.
+  - text-box-table-autofit-pictures (89.4): P5's blue picture overflows the
+    text box in Word; ours clips it at the box edge.
+  - case139–case150: the same grey-blue rules carry ~80% more ink in ours
+    (heavier stroke?); under the score's ink cutoff, seen in the prototype.
+    Same pattern on shape and cell outlines: tokyo_welfare_infrastructure
+    (86.2) p1 rounded box outline +13% ink, maine_criminal_history_record
+    (86.4) p2 bordered fill band +16%, same colours.
+- Pictures, JPEG vs Flate (probes 2026-12-12, tests/output/probes/2026-12-12/enc):
+  `word_prefers_jpeg` misses 5 of 237 fixture PNG placements, all JPEG in
+  Word at ratio 0.45–0.56 (brazilian_logistics image1, italian_teacher,
+  learning_cultures image6). brazilian image1's top half is JPEG while its
+  bottom half is Flate at the same size and ratio, so a second criterion
+  exists. Word also decides once per source, on the source's pixels, and
+  writes one XObject sized for its largest placement; we resample and decide
+  per placement (a grayscl copy of a photo goes Flate here, JPEG in Word).
+- Pictures: Word stores cropped pixels where we store more (cote_dazur
+  478×161 against our 479×202; massachusetts_community_sanitation p1 116×92
+  against 116×495; cyprus_ucits 1423×283 against 1429×294) and some sizes
+  differ by one pixel (oahu 197×194 against 198×195).
+
+**Scrape round 2026-12-04c (20 new scraped fixtures, all passing):**
+- Below 85 Jaccard: kartaly_council_amendments_2021 68.3,
+  tokushima_judo_sports_selection_notice 70.0, khabarovsk_labor_relations_commission
+  80.3, wa_local_government_regulations 80.3, saline_flush_iv_cannulation_unit 82.6,
+  tokyo_housing_market_questionnaire 83.3, usaf_sub_system_hazards_analysis_example 84.8.
+- tokushima: HGSeikaishotaiPRO is not in fonts/ (Word embeds it); its
+  distributed lines are not checked against Word yet.
+- kartaly: everything after two empty 14pt Arial paragraphs sits 1pt off
+  Word; not probed.
+- swedish_family_economic_security_bill asks for proportional figures
+  (`w14:numSpacing`), now supported, but our Times New Roman 5.01 has no
+  pnum lookup; Word's 7.0x does. Needs a genuine TNR 7.02 in fonts/.
+- btLr cells in a split row are laid out at the row height but drawn
+  upright (`render_partial_row` skips `render_cell_box`). The text-boundary
+  metric scores rotated lines low: spanish_secondary 83.3 -> 66.7 although
+  its rotated cells extract like Word's.
+- A split row's vAlign is probed for the first fragment only; later
+  fragments and bottom/centre cells that span the cut are not.
+- ActualText of Cyrillic `w:caps` runs reads garbled ("за разМЕРА ЕРА"):
+  the uppercase mapping loses track of the run's characters.
+
+**Scrape round 2026-12-04b (10 new scraped fixtures, all passing):**
+- A table in a multi-column section (probe hdrprobe/hcol, hcol2): unequal
+  column widths keep the first column's table width, and a floating table
+  still breaks to the next page.
+- strategi's table pasted into a Letter page (probe hdrprobe/hs) gets
+  column widths that differ from Word's: our STAS and Prioritas headers
+  wrap, Word's don't (pct widths). A centred last row in a 14pt minimum
+  height (hdrprobe/hh) draws its text 0.27pt below Word's.
+- Split tables (probes in tests/output/probes/2026-12-05/splitprobe): the
+  page-start band is not in the fit check (it only moves the row down); a
+  cell whose tcBorders top differs from the table's at a page start is
+  unprobed.
+- Nested tables in a split cell (probes split_i/split_j): an autofit nested
+  table with empty second column gets 79.5/216pt columns where Word splits
+  210/210.
+- italian_special_needs_plan_review (71.6) is set in Calibri Light: Word
+  embeds 6.0.24, our fonts/ has 6.0.23 (different glyph ids,
+  `font_builds.py`); positions match within 0.4pt. Find the 6.0.24 build.
+- italian_school_exit_authorization (71.4): the group text box's last
+  paragraph loses the thick-underlined tab under "Firma"; items 9-10 on
+  page 2 run to 546.9pt where Word stops at 539.4. A freeform VML
+  `v:shape path=` outside a group is still dropped (`vml_path_shape` is
+  only reached from `walk_vml_group`); `build_tabbed_line` still glues a
+  word after a space whose letter spacing flattens it.
+- compat 14 + compressPunctuation keeps a hyphenated word whole only inside
+  one run: `is_continuation` still breaks a hyphen at a run boundary.
+- A combining mark with no precomposed glyph (lead_service_line "Pec" +
+  U+0317, TNR Italic 9pt) sits where the font's mark anchors put it in
+  Word's PDF, 2.259pt right of the c's origin (anchors give 2.197pt, so Word
+  seems to round to device pixels); we draw it at the c's end. Composition
+  takes one base and one mark inside one run only. Word draws some runs from
+  an Identity-H subset where a composed letter reads precomposed
+  (air_pollution_permit_form); which runs is not known.
+- slovenian_fishing_board_minutes (86.4): every word within 0.6pt of Word;
+  no layout cause found.
+
+**Scrape round 2026-12-04 (10 new scraped fixtures, all passing):**
+- japanese_summer_memories_lesson_report (70.1): its last cell line
+  "・「順序・五感を表す言葉」に…声を" is justified with Word trimming
+  ~1.5pt off each of ・, 「 and 」 (序 9.7, ・ 9.8, 」 9.0 at 10.5pt) and a
+  line-initial ・ drawn 4.5pt wide, without pulling か; we halve ・ and 」 and
+  pull か. Japanese middle-dot and bracket squeeze in justified lines needs
+  probes. The photos are DeviceGray in Word's PDF (ours RGB): check whether
+  that moves the ink.
+- compat 14 "高，（中起来" in a 62.6pt cell: Word pulls 来 with only 2.6pt
+  free, we wrap (the ½-em pull threshold). Looks like the Japanese
+  closing-then-opening halving (，（) applying to Chinese in compat 14; probe
+  ，（ vs ，， vs 。「 in zh-CN and ja-JP. Probe kit:
+  wenzhou_job_application_form's cell (`tools/docx_edit.py` on its
+  "个人简历（从高中起）" run).
+- danish_bathroom_grout_specification (88.7): the header table's rows after
+  the first sit 0.25pt high (Word's row 17.77pt, ours 17.51): a residual of
+  the 0.25pt grid in header-table cells. wenzhou's page-2 rules are 0.25pt
+  high too.
+- russian_electronic_property_auction_notice (86.7): a justified line ends
+  2.4pt short of the margin in Word ("…Сооружение -"), ours runs to it and
+  wraps "здание-" one line earlier. Not triaged further.
+- wenzhou_job_application_form: our FangSong 5.0.01 and SimHei 5.0.03 carry
+  hhea lineGap 36 and outline differences against Word's 5.0.03/5.0.05
+  (`font_builds.py`); genuine builds not found.
+- A turned *text box* still aligns by its frame (`drawing::aligned_spans` is
+  pictures only), and a turned picture wraps text by its unturned box: probe
+  a 90° wrapSquare picture and a 90° text box aligned left/right.
+
+**Scrape round 2026-12-03 (10 new scraped fixtures):**
+- En and em spaces between words still advance a plain space (layout's
+  break-space path, `word_space_width`); Word gives them the en and em
+  dash's width, as `FontEntry::space_advances_1000` already does inside a
+  blank form field (en-space probes 2026-12-18: Tahoma "a" + 4 en spaces + "b"
+  puts "b" 8pt further right at 24pt).
+- taiwan_image_exhibition_product_form (76.4), slovak_bidder_declaration_annex
+  (80.2), dreher_student_achievement_awards (85.9; uses Segoe UI 5.0.62, we
+  have the 5.67 cloud build, vertical metrics equal): not triaged.
+- "Times New Roman CE" draws as Calibri at any charset and "Times New
+  RomanZqx" as Times while "Times New Roman Zqx" falls back (code-page probes,
+  `windows_core_family`); unmodelled.
+
 **East Asian layout and float leads (2026-11-16):**
 - compat-14 `compressPunctuation` past the marks: once each mark has given
   0.5 em, the autoSpaceDE gap before the pulled Latin word shrinks from
@@ -26,45 +242,50 @@ lines fall differently on the 150 dpi pixel grid.
 - hyphen-opening-guillemet-nonbreaking-hyphen 84.6 → 70.8: our Times New
   Roman 5.01 has no U+2011, so the line falls back to Cambria Math and grows;
   Word's TNR has it. Environment font, not a rule.
-- toc-section-page-labels 80.6 → 73.0, case63 55.7 → 52.6 (SSIM 74.8),
-  door_air_cooling_unit_spec 75.2 → 72.2: desktop Word / Quartz references,
-  which use the 0.24pt local grid and no writer stretch. Not tuned for.
-- japanese_interlibrary_loan 71.8 → 66.6: Word's cell rows are 0.25pt
-  multiples (27.5, 28, 39.25), ours 27.45, 27.85, 39.5; everything below
-  y≈170 sits one grid step low. Does Word quantize row heights?
 - symbol-fallback-per-character 79.2 → 77.3: from the third line down we
   sit one grid step (0.25pt) low. Word draws some fallback glyphs with plain
   Cambria, which our chain (Arial → Cambria Math → Segoe UI Symbol) never
   uses, so those lines get another height.
 - case146 83.8 → 77.1: positions better (3/7 vs 1/7); the rule at y 187
   is 0.24pt high, a layout error that predates the grid work.
-- Positions better: nested-first-row-prefix300/330-cant1 99.9 → 95.3 (6/6
-  exact), text-box-table-compat14 94.4 → 90.8, autofit-cell-widths 88.4 →
-  85.6 (27/27 exact), japanese_medical_consultation_form 64.9 → 62.2,
-  isla_language_lesson_plan 69.5 → 67.4, polish_municipal_letter 77.8 → 76.2.
 
 **Engine-gap list (CI comparison 2026-11-09, `git show
 origin/gh-pages:report.json`):** 48 fixtures where another engine beats us
 by ≥3pp J (120 on 2026-11-07), ours vs the best engine:
 - ≥20pp: empty-margin-frame-long-prefix 47.5 (office2pdf 88.9),
-  italian_academic_cv_form 52.9 (LibreOffice 85.6), vaccines_history_chapter
-  46.4 (LO 78.2), slovak_pedagogical_practice 27.2 (LO 57.5), case82 22.6
-  (dxpdf 49.7), case60 75.0 (office2pdf 97.6),
+  italian_academic_cv_form 52.9 (LibreOffice 85.6), slovak_pedagogical_practice 27.2 (LO 57.5),
   nested-floats-spaced-text-bottom-cell 42.8 (LO 63.2).
-- 10–17pp: candidate_reference_check_form 73.8, case145 58.2, case140 56.2,
-  line-anchor-overrides 76.6, connector-paragraph-anchor-plain-0/-240 83.0,
+- 10–17pp: case145 58.2, case140 56.2,
+  line-anchor-overrides 76.6,
   case64 72.0, hyphen-opening-guillemet-nonbreaking-hyphen 70.8,
   period-after-space-filler-period-normal/small-compat15 75.8/79.4,
   czech_village_budget_commentary 62.1,
   romanian_candidate_declaration_form_f2 65.5, centered-list-marker 72.0.
 - 4–8pp: case63 52.6, case37 23.2 (skipped, see below), case121/122 65.0,
   seq-fields 78.1, nested-percent-2500-* 89.8, case151 58.3,
-  shifted-text-position0-mixed1-* 72.2, numeric-suffix-final-five /
-  -short-final / -split-final 48–49, case114 47.4, nested-percent-5000-*
-  93.9, displaced-anchor-narrow-compat12-overlap0-* 85.0,
-  go_math_grade4_guide 78.1.
-- 3pp: case152–154/166/167 66.8, vml-group-picture-washout 96.8,
-  traditional_skills_job_form 52.6, case59 93.1.
+  numeric-suffix-final-five /
+  -short-final / -split-final 48–49, nested-percent-5000-*
+  93.9, displaced-anchor-narrow-compat12-overlap0-* 85.0.
+- 3pp: vml-group-picture-washout 96.8, case59 93.1.
+
+**Benchmark run 2026-12 (issue #188):** handover with per-document evidence in
+`current_focus/bench-layout-gaps.md`; the open items are filed under their areas
+below (marked "bench #188"). All evidence is Word for Mac local exports: probe
+each rule against an online export before building it.
+- **Decision pending: desktop-export geometry.** The bench's references put
+  baselines and drawn sizes on 0.24pt and glyphs at exact advances (no 288 dpi
+  device grid). A throwaway build doing that scored 70.1 Jaccard on 928 bench
+  documents (default 62.6; the best other engine 65.6) but loses on online
+  references (39.3 vs 44.8 on `_online/clean`). Only as an opt-in
+  `ConvertOptions` mode, with its own local-export probes; the online rules
+  stay as they are.
+- **Regressions since 0.23.0** (see Line and paragraph layout): `a317a3dc7`
+  and `3051dc860` bisected; three more drops not yet traced
+  (`tracking_without_comments/98c8b73841` between `521fb1b32` and
+  `d6f69a057`; `clean/2eaeebea1d` between `3051dc860` and `009cde6cc`;
+  `clean/010cd893de` body now in Times New Roman where Word draws Cambria).
+- Next sample: the 299 analysed-not-yet documents hold 2796 of the 5627
+  Jaccard points of per-document gap left after the geometry experiment.
 
 **External corpus round (2026-11-16):** the benchmark corpus re-scored in full
 (Word for Mac desktop references; tracked groups in the markup view). Before
@@ -72,10 +293,7 @@ the round, J / SSIM means: clean (2480) 66.45 / 82.93, tracked (3410) 64.14 /
 81.00, comments + tracked (420) 55.53 / 75.51, comments (117) 59.69 / 80.16.
 A Word online export of each low scorer separates real gaps from the Mac
 platform (10 of the 45 worst clean documents score 57-95 against their online
-export). Done this round: mc:Choice Requires, an anchor's line above its own
-float, floats that push earlier lines move on with their anchor, at least 0pt
-off the grid, the markup pane for deleted cells, Times New Roman run defaults,
-an inline o:hr among text. Open, diagnosed:
+export). Open, diagnosed:
 - "Deleted Cells" balloons in the markup pane (the pane itself opens).
 - A comment whose reference is its paragraph's only run loses its anchor: the
   empty paragraph's line carries no chunk (`attach_comment_anchors` runs before
@@ -101,14 +319,16 @@ an inline o:hr among text. Open, diagnosed:
 - A 21pt Yu Mincho title with `w:spacing w:val="7"` starts 6.6pt right of
   Word's and steps 21.35 per glyph (Word 21.73).
 - Section-level vertical text (`textDirection tbRl`) is not supported.
+- East Asian vertical text in a text box (`bodyPr vert="eaVert"`): Word sets
+  East Asian characters upright in columns; a box holding any stays
+  horizontal (`docx/textbox.rs`), Latin-only ones turn like `vert`. VML's
+  `layout-flow:vertical-ideographic` is not read.
 - A VML text box (an mc:Fallback) with `mso-position-horizontal:center` and
   `-relative:text` sits at the column's left; Word centres it in the column.
-- CJK fallback: Chinese text in a Calibri run, or in a font no system has
-  (楷體-繁 / Kaiti TC), prints in Microsoft JhengHei in Word online (some
-  characters Yu Gothic or MS Mincho); ours takes SimSun, YaHei or 新細明體.
-  JhengHei is vendored; the choice is the open rule (about ten low scorers).
-  Leelawadee UI, Poppins and Open Sans Light are vendored since 2026-11-16
-  (Office's cloud builds, the ones the online export embeds).
+- CJK fallback: Chinese text in a font no system has (楷體-繁 / Kaiti TC)
+  prints in Microsoft JhengHei in Word online (some characters Yu Gothic or
+  MS Mincho); ours takes SimSun, YaHei or 新細明體. Check whether the Han
+  rescue (`HAN_RESCUE_FONTS`, resolve.rs) already covers it.
 - Unusable references: a book-fold document printed as 2-up sheets, and one
   redline paired with another redline's PDF.
 
@@ -140,13 +360,6 @@ Open, diagnosed:
   taller. Measure against an online export before chasing (Mac metrics).
 
 Leads from the 2026-11-07/08 triage round, still open:
-- isla_language_lesson_plan (67.4): its o:hr paragraph below a header table
-  lands 0.4pt low; Word draws the rule ~1.4pt lower relative to the table
-  than we do, while body probes (`tests/output/koer/hr/` on branch
-  koer-overlap, 2026-11-07) put our rule 0.45pt too LOW and show a rule-only
-  body line as tall as a text line. Word draws isla's header o:hrstd as a
-  black 0.75pt stroked box 540 × 1.1pt (full text width), we a 0.5pt grey
-  fill.
 - **o:hr drawing is unresolved** (Word online probe 2026-11-14, kit
   `tests/output/probe_hr/`, `gen.py` → `hr.pdf`):
   in a python-docx document Word draws every `o:hrstd` rule as a grey
@@ -154,9 +367,9 @@ Leads from the 2026-11-07/08 triage round, still open:
   of a 432pt column, centred, whatever its fillcolor (red too) or height
   (4pt too); a rule in a table cell lands 113pt left, off the page; and
   `o:hrnoshade`, `o:hrpct` without hrstd and plain `o:hr` rules draw nothing.
-  advocacy's rules are such grey bands; isla's is a black stroked box and
-  croatian_grant's rule is not located yet. Find what switches the rendering (compat
-  mode, the paragraph, the run) before changing `draw_horizontal_rule`.
+  advocacy's rules are such grey bands, and so is isla's in today's Word (its
+  black stroked box came from an older Word build); croatian_grant's rule is
+  not located yet.
 - `empty-margin-frame-long-prefix` (47.5): the frame's anchor is on page 2;
   `empty_frame_table_bands` only reserves the box on the first page. Word
   reserves it on the page where the anchor lands (2026-11-08), so the fix
@@ -172,8 +385,8 @@ Leads from the 2026-11-07/08 triage round, still open:
   as the bottom-cell variant above (looked at 2026-11-08, not changed).
 - Header inline picture at 1.5 spacing (czech_village_budget, 0.6pt body
   drift): Word's picture line is 1.13pt taller than ours.
-- candidate_reference_check_form: rows drift 0.6pt then 1.6pt; Word paints
-  shaded cells in strips (its tcMar bands), not one rect.
+- candidate_reference_check_form: Word paints shaded cells in strips (its
+  tcMar bands), not one rect.
 - slovak_pedagogical_practice (27.2, body +2.75pt): two header rules.
   Korinna BT (missing, altName Cambria Math, which Word's PDF embeds) marks
   set the hr paragraph and the empty one after it; replacing Korinna BT
@@ -182,17 +395,16 @@ Leads from the 2026-11-07/08 triage round, still open:
   The `o:hr` paragraph itself: Word's body
   moves 1.75pt for a 10pt hr and 9.75pt more for 20pt (floor at 1.5pt);
   ours is ~1pt taller than Word's with Cambria marks.
-- vaccines_history_chapter: page 1 fits one more line than Word (−14pt
-  after); 2.6pt lost in the anchored-textbox timeline above the body, and the
-  16pt subtitle is 11.5pt low.
 - italian_academic_cv_form: the last row fits by 0.26pt in ours, misses by
   ~0.3pt in Word (0.44pt drift above + row height); no single rule.
 - romanian_candidate_declaration_form_f2: header 3.6pt high.
-- case60: bullets inside SmartArt shapes.
+- SmartArt shape text sits 0.4–0.7pt below Word's (case60, after its
+  shapes, paragraph spacing and effect extents matched); the first-baseline
+  model in `render_shape_text` is a guess (ascent / line ratio of the line).
 - case140/case148 nested-table cell rules sit 0.36pt high and start 0.7pt
   right of Word's (rules present, not missing).
 - Not worth chasing: sparse probe fixtures whose text is within 0.5pt and
-  whose gap is 1–2px (connector-paragraph-anchor, picture-mark-leading-*,
+  whose gap is 1–2px (picture-mark-leading-*,
   nested-percent-*, dutch_council_member_resignation).
 
 **torture_test** (two-page fixture built from features absent from `src/`,
@@ -208,12 +420,10 @@ between lines. Open:
   guard what is drawn.
 - A `keepNext` paragraph before a chart paragraph is stranded at the page
   bottom; Word carries it to the next page with the chart.
-- Inline `wps` shapes with text, charts and SmartArt are block boxes at the
-  paragraph start, not line objects (a picture-filled shape is now a
-  picture); an inline-object run kind would fix all three.
+- Inline SmartArt is a block box at the paragraph start, not a line object,
+  and inline wps boxes mixed with text on one line are unprobed.
 - The empty line before a page-break run gets no margin number ("19").
-- Value labels only on vertical clustered bars; titles not on pie/radar;
-  the shape reflection raster mirrors the box's paragraphs but not its
+- The shape reflection raster mirrors the box's paragraphs but not its
   warped (WordArt) text, tables or list labels, which Word rasterises too.
 
 **Weakest fixtures (2026-10-27 round, scores as of 2026-11-09):**
@@ -233,12 +443,8 @@ between lines. Open:
   squeeze of （ ） 、 keeps it, yet Word does squeeze the 「す。）」 line
   above (both kept under a plain `lines` grid). Turning the pull off for
   the grid broke the second line; probe what separates them.
-- **japanese_land_development (44.7)**: Word puts no gap between "、" and a
-  digit ("2、3", 10.5pt step), which our autospace rule matches. But Word's
-  text after "　2　" plus a plain half-width space starts 2.6pt (a quarter
-  em) later than ours, so the note wraps one character late. Probe where
-  Word's gap sits: "　" + space, or space + digit.
-- **sample500kB (13.0)**: Word online draws "DejaVu Sans" in Sylfaen and
+- **DejaVu Sans / Open Sans not embedded** (sample500kB before its fonts were
+  embedded, 13.1): Word online draws "DejaVu Sans" in Sylfaen and
   "Open Sans" in Segoe UI, by name: charset 00/01, family roman/swiss/auto and
   removing Open Sans' altName Arial change nothing (probes 2026-10-27). Needs
   Sylfaen and Segoe UI in the assets; DejaVu Sans in ~/Library/Fonts wins
@@ -247,29 +453,18 @@ between lines. Open:
   alone moves no fixture (A/B 2026-11-08). FOLLOW-UP: decide whether to treat
   fonts Word online lacks (DejaVu, Open Sans) as missing even when installed,
   and find Word's rule for which names fall to Sylfaen (also "Helvetica
-  Neue"). Its page-4 picture sits lower than Word's because our text above
-  runs seven lines longer.
-- **uk_commercial_lease (34.6)**: on page 64 we fit 4 lines of 2.1.6 above
-  the notes where Word fits 2 (our separator 736.83, Word's 737.23), so a
-  blank page 67 goes missing; our fit test is more lenient there. Page 11's
-  notes block is 0.67pt short from per-line differences of 0.05-0.25pt; the
-  "bullet lines 9.2 vs 9.75" note does not reproduce (Word 9.25, ours 9.20).
-- **air_pollution (64.7)**: its accents are stored decomposed ("t" + U+030C);
-  Word draws the precomposed glyph ("ť", 0.53 em in Times New Roman Bold
-  Italic) and maps that one glyph back to the decomposed pair in ToUnicode.
-  Composing at parse time gained +1.0 J but lost 47 letters from our
-  structure tree; an ActualText span instead garbled the extracted text and
-  added 3 PDF/UA failures (both reverted). Needs a glyph-to-several-chars
-  ToUnicode entry. The dot leader after "Katastrálne územie: " (a tab
-  after a w:br) is missing; leaders start at x 68.8, Word 66.0.
-- **japanese_hr (69.0)**: sub-rows are 19.0pt where the merged left cell's
+  Neue"). `fonts/missing_font_substitution` still has an "Open Sans;Arial" row.
+- **air_pollution (86.8)**: dot leaders after text start 3.1pt left of
+  Word's, one dot more per leader (p1 y 579 "územie: " 315.0 vs 318.1, y 599
+  "čislo: " 219.0 vs 222.1; both end at 516). Word's dots end on the stop
+  in whole dot steps; what fixes their first dot against the text is open.
+- **japanese_hr (70.6)**: sub-rows are 19.0pt where the merged left cell's
   continuation carries an invisible sz=12 border, 18.25 elsewhere (ours
   18.0); Word puts the wrapNone box's empty anchor paragraph below the table
   (all six 10pt paragraphs follow it); `w:spacing w:val="-10"` in 7pt Meiryo
   draws -1.0pt per character in Word (-1 Tc), ours -0.5;
   `balanceSingleByteDoubleByteWidth` doubles `w:spacing` only for
-  all-East-Asian body runs, and the half-width space it widens is not done
-  (Meiryo spaces 0.507 em, ours 0.332; 10 fixtures set it); a paragraph
+  all-East-Asian body runs; a paragraph
   bottom border ignores `w:ind w:right="-903"`; the banner title sits 8.8pt
   high.
 - **swiss_materials (58.9)**: the VML watermark draws ~24% heavier and ~4pt
@@ -297,16 +492,39 @@ between lines. Open:
   a new page Word's behaviour is unprobed.
 
 **WordCraft head-to-head leftovers (2026-10-13):**
+- **Nested floating tables in a cell, text below** (case142, J 51.5): the
+  three empty paragraphs after the cell's second floating table cannot sit in
+  the ~27pt strip beside it, so Word sets them below it and the row grows
+  (Word's "Body marker" 33.5pt below the table's last rule, ours 10.25pt);
+  we let them flow over the float. Belongs with the
+  `spacers_clear_nested_registration` special cases, which a general cell
+  float-zone model should replace.
 - **Nested floating tables in a cell** (case145/148): without a paragraph
   between two floating tables Word stacks the second below the first
   (`tblOverlap="never"`, cell 13.75pt taller); we let them overlap. Cell
   bottom borders start 0.7pt left of the text in Word (tblCellMar left=0).
-- **case113/114**: "Body marker" 1.3pt left of Word's. Word probe
-  2026-11-08 (borders added): the floating table spans 71.8–431.4, the
-  text beside it starts at 432.42 (unbordered 432.93), ours at the table
-  edge; the offset follows the table width (60pt narrower → 60pt left). The
-  same ~1pt shows in advocacy's story text beside its picture tables. Find
-  the rule (device grid? border band?) before adding a gap.
+- **Text beside floating tables** (rule: `Table::float_wrap_gap`, Word
+  probes 2026-12-10, kit in the main checkout's
+  `tests/output/fundamentals/float_wrap_edge`). Open:
+  - Word draws a body-level line beside a float half a device pixel left of
+    its grid point (281.38 for 281.5); we draw it 0.025pt right of it, a
+    constant 0.145pt.
+  - Nested floats in a cell (kit `nested14/15`): Word puts the inner table
+    0.75–5.5pt left of ours (15tw margins, rightFromText 45: inner text
+    72.78 in Word, 78.28 in ours), and with an autofit inner table we set no
+    text beside it at all. The cell path has no page x, so its gap is not
+    snapped to the grid.
+  - Our nested-probe output still differs between compat 14 and 15
+    (m108r180: 242.78 against 237.53) where Word's is identical: the
+    compat <15 box margin survives outside `left_float_indent`
+    (`float_reach`, `autofit_overhang`, right alignment). Only that one
+    site takes the new gap; nested-float-no-spacer-inline and
+    nested-float-align-m15-right-* go through others and stay off.
+  - case158/159: the table x differs from Word's by ~0.05pt, enough to
+    land one 0.25pt grid step right (BodyNext 0.37pt right).
+  - A centred line beside a float (leading-table-clear-trailing-clear) is
+    0.125pt off Word either way: centring on the device grid.
+  - Text left of a right-hand float is unprobed.
 - **Documents without styles.xml**: our built-in defaults
   (`NORMAL_TEMPLATE_DEFAULTS`) match desktop Word, not online (case135's
   cell line: desktop 633.22, us 633.20, online 633.70). A bare body
@@ -347,6 +565,59 @@ Open queue from the large-corpus and focus-fixture rounds:
 
 ## Line and paragraph layout
 
+- Bench #188 Danish Arial redlines still below 0.23.0 after the balanced-space
+  fix (`62628f334`): `a4ebc0e89c…redline_6a343424b7` 29.6 (0.23.0: 55.6),
+  `ef7218d9e8…redline_d7962d3334` 45.8 (56.5). Cause not looked for.
+- East Asian layout gate (`cjk_default_font`, 2026-12-15 probes): only the
+  compat-14 squeeze, whole hyphenated words and balanced spaces were probed
+  against a non-CJK default East Asian font. Unprobed: compat 15's justified
+  space squeeze, compressPunctuation's mark squeeze, and `east_asian_lang`,
+  which still classifies the default font by name alone (no fontTable
+  charset, no Arial Unicode MS).
+- Balanced spaces: a lone space carried over from the previous run's end
+  keeps its width when the next run starts with another space, so the pair is
+  normal + half em where Word draws both at half an em (`build_paragraph_lines`
+  only re-widens the carry-over when the new run brings no spaces). In the
+  same probe Word's PDF holds no space glyph in "あ a" (kana, space, Latin),
+  unlike "a あ" (7.0pt): unmeasured whether it is drawn as a gap or dropped.
+- Header/footer extent (bench #188, 8 documents, the largest cluster): (b) a full-width wrapSquare `wpg`
+  in a header paragraph pushes that paragraph and the body down
+  (`clean/3936a8fe56`), and an inline `wps` straightConnector1 (cy=0) is
+  dropped instead of taking its own line (`clean/e0fe3a82eb`,
+  `src/docx/images.rs`); (d) unexplained 25pt body offsets under an over-wide header table
+  (`2f76e1dd32`) and below empty keepNext headings (`clean/ce4c9d3b3d`).
+- Spaces and squeezes (bench #188): the
+  `wpJustification` squeeze cap `SQUEEZE_LINE_SPACES` = 2.5 was measured on
+  Courier New and is too small for TNR 12 (Word squeezes 4.1,
+  `89f9e4fb28`); a Heading1 with spaces and three tabs beside a left
+  wrapThrough logo wraps in ours, stays in Word (`clean/2da1da401d`).
+- Page-bottom fit (bench #188): a line holding only `w:br type=page` takes
+  its height from the following 18pt run, so the paragraph moves and leaves a
+  blank page (`clean/be269c4536`; break-line sizing in `line_metrics.rs`,
+  fit check in `paragraph.rs`). Low confidence: a list item's first line
+  0.71pt short with a Symbol bullet in compat 12 (`clean/88ca4973bc`); the
+  line after an 86pt inline picture at `line=360` 3pt too tall
+  (`2765643928`).
+
+- No break between "." and "[" with no space between them:
+  environmental_law_clinic_china's "China…" + ".[" + "Moreover]" breaks
+  between "." and "[" in ours on p31, while Word keeps them together and breaks
+  before "China". The quote reflows over p31–32 (J 0.77 and 0.65, about 0.7pp
+  for the case). Probe which closing punctuation + opening bracket pairs Word
+  glues. The same case's footnote lines on p20 sit 1.2pt high.
+- Dash + no-break space across a run boundary: under compat 15 Word keeps
+  "members –" glued to a following U+00A0 (`CjkLayout::dash_nbsp_breaks`), but
+  `line_words` only sees one run; the run-boundary checks (`breaks_between` in
+  the `is_continuation` tests) still break there. Pass the flag through when a
+  fixture shows it.
+- Glyph grid around new break points: the em dash before U+00A0 and
+  `w:noBreakHyphen` ('-' + U+FEFF) change how a line's words split into chunks,
+  and the device-grid placement after them moves ~0.2pt. owner_drivers contents
+  "Part 2 — Content": 0.1 → 0.3pt from Word; polish_ministry p1 "e-mail" line
+  0.31 → 0.07pt (closer), p6 "WYPEŁNIAĆ" line 0.18 → 0.42pt (farther); net
+  polish_ministry -0.1 J. Check how chunks set edge to edge share one
+  `glyph_grid` sequence before changing it.
+
 - **compressPunctuation** (issue #139, rules in `pdf/layout.rs`
   `PUNCT_SQUEEZE`/`PUNCT_PULL_FREE`): zh-TW centred marks lose the cut on
   both sides (`locl` glyphs; taiwanese_education 二、 sits 1pt left of ours);
@@ -355,11 +626,7 @@ Open queue from the large-corpus and focus-fixture rounds:
 - **0.25pt baseline grid** (Word quantizes baselines to 0.25pt online, 0.24
   local; body, header, footer and cell baselines and table/paragraph rules
   follow it since 2026-11-08, `current_focus/fundamentals.md` §2). Open:
-  text-box and footnote text get neither grid nor stretch
-  (text-box-table-anchor: the text-box paragraphs around the tables sit
-  0.14–0.17pt high, `spAutoFit` 413.23 vs Word 413.37, `3pt borders` 445.23
-  vs 445.40, `after` 449.23 vs 449.40, while the cells inside the same boxes
-  match within 0.02pt); table rules ignore w:vAlign's shift
+  footnote text gets neither grid nor stretch; table rules ignore w:vAlign's shift
   (`pdf/table.rs`); japanese_interlibrary_loan's
   cell rows are 0.25pt multiples in Word (27.5, 28, 39.25) but 27.45, 27.85,
   39.5 in ours, so the layout may quantize row heights. Residuals to
@@ -374,41 +641,41 @@ Open queue from the large-corpus and focus-fixture rounds:
   Word's squeezed spaces come in 0.25pt steps and it let the repro's final
   period hang 2.9pt where we squeeze the spaces fully; `Distribute` keeps
   the old per-character spread.
-- **Tabbed lines skip autoSpaceDE** (issue #163 probes, fixtures
-  cjk_run_boundary_breaks / cjk_fullwidth_opener_breaks): `build_tabbed_line`
-  never adds the ~0.25 em ideograph↔Latin gap that `build_paragraph_lines`
-  does, so tabbed lines ending "…会57" or "…会ab" sit 3pt left of Word and
-  justified ones spread that gap over the line instead. Breaks already match.
+- **Tabbed lines and autoSpaceDE**: `build_tabbed_line` adds the quarter-em
+  gap now; whether a justified tabbed line stretches it like a space is
+  unprobed (it is not marked as one).
 - **`w:ind` character units** (issue #143, `apply_indent_chars`):
   numbering-level `*Chars` are not read (`docx/numbering.rs` reads only the
   twip values); headers and footnotes use no grid delta.
-- **Paragraph shading in cells**: two consecutive same-fill paragraphs in
-  a cell keep a white gap between them where the body closes it
-  (unmeasured in cells).
 - **Paragraph shading bottom** (sao_paulo_procurement_contract p1,
   2026-11-15, one fixture, probe first): Word's F2F2F2 paragraph shading
   ends at 325.60, ours at 325.85 (0.25pt low); not ink at luma < 200.
-- **Label highlight from a numbering level's rPr**: a highlighted paragraph
-  mark highlights its label and tab (`fill_label_highlight`); a level's own
-  `w:highlight` is unprobed and ignored.
-- **Highlight under exact line spacing**: run backgrounds fill the line's
-  single-spaced text box (`line_text_box`); unmeasured whether Word clips
-  that to an exact line that is shorter.
+- **Highlight under exact line spacing**: body and cell lines fill the exact
+  line box (probes 2026-12-05); text-box and header paragraphs still fill the
+  single-spaced text box (`RenderOpts::exact_line` unset there, unprobed).
 - **Paragraph borders** (issue #145): table cell borders keep their own dash arrays and draw wave and thin/thick pairs
-  as one line (`pdf::table::draw_border` has no Wave or ThinThick arm).
+  as one line (`pdf::cell_draw::draw_border` has no Wave or ThinThick arm). Layout already uses
+  the measured band (thickThin = 2× width, probe dblprobe/tt12 2026-12-05: thin line outside,
+  thick inside, a half-width gap); drawing the pair needs the cell side passed in.
 - **Trailing punctuation**: Word never lets a Latin mark hang past the margin
   (`overflowPunct` is not what it does). The CJK half-mark allowance
   (`punct_half_out`) was probed with `.` only; `, ; : ! ?` assumed. Issue
   #142's "introduction." still wraps: with Word's glyph advances the line
   sits 0.4pt inside the cap, with ours 0.4pt outside.
 - **Mixed East Asian + Latin line height**: usep_handbook's checkbox lines (☐
-  in MS Gothic, text in Calibri) are 1.53pt taller than Word's: we put
-  Calibri's win descent under MS Gothic's ascent, which already carries the
-  1.3× leading. Candidate: max(Latin ascent + descent, each East Asian run's
-  1.3× box); verify on case79 and the CJK fixtures.
+  in MS Gothic, text in Calibri) are 1.53pt taller than Word's. Not the
+  mixed-run rule: a Word online probe (2026-12-05, tests/output/probes/
+  2026-12-05/mixedlh: 11pt ☐ + Calibri with and without usep's tab and
+  hanging indent, Gothic 11/16 with Calibri 16/11, SimSun 10.5 with Times
+  12) now matches line for line (the East Asian half-leadings are whole
+  font units); usep gained 1.4pp from it but its own lines still need a
+  look.
+- A line holding a Wingdings PUA symbol (U+F0EE in a teal heading band,
+  corpus clean/2261da4dae, online export in tests/output/probes/2026-12-05/
+  onlexp) sits 0.76pt above Word's, and everything below with it.
 - **Per-line heights in headers** (japanese_land: 10.5pt CJK header lines pitch
   17.67 in ours, 15.12 in Word). Header/footer paragraphs are also measured
-  twice (`compute_header_height` without line building, and
+  twice (`measure_header_height` without line building, and
   `render_header_footer`); `layout::position_stretch` is a one-line estimate.
 - **NBSP stretch before compat 15** (tried, reverted): Word widens NBSPs with
   word spaces before compat 15, but not after one-letter words ("k
@@ -489,16 +756,14 @@ Open queue from the large-corpus and focus-fixture rounds:
   also restarts where `noProof` (not parsed) or `szCs` (parsed, not compared)
   differ, and at ~490-character internal boundaries no model can see.
 - Missing fonts: names with `;` (Word takes "Open Sans;Arial" literally, we
-  split), and "Open Sans" → Segoe UI (`current_focus/merge-regressions.md`
+  split), and "Open Sans" → Segoe UI (`git show 009cde6cc:current_focus/merge-regressions.md`
   item 5). Courier → Courier New is Windows' substitute, unverified for Mac
   Word.
 - **Online glyph positioning** (`src/pdf/glyph_grid.rs`,
   `current_focus/fundamentals.md` §2, probes 1–5). Left exact: RTL, East
   Asian text, text scaling, fallback glyphs, centred and right-aligned
   starts. Regressions from the 2026-10-30 merge still below their pre-merge
-  score (Jaccard points): case152–154, case166, case167 (−3.2, one small
-  case five times; our text order differs from Word's);
-  nested-float-align-m15-center-* (−2.4) and -right-* (−1.7): the line
+  score (Jaccard points): nested-float-align-m15-center-* (−2.4) and -right-* (−1.7): the line
   beside the inner float starts ~0.47pt right of Word (was ~0.3); case142
   (−1). The 12 Quartz-produced references (case63/64,
   door_air_cooling_unit_spec, missing_font_substitution, 8 vml-*) lose up to
@@ -506,11 +771,67 @@ Open queue from the large-corpus and focus-fixture rounds:
 
 ## Tables
 
+- Autofit widths (bench #188): `tblW 0 auto` with `tcW` in row 1 only,
+  cell spacing and `tblGrid` before `tblPr`: Word shrinks column 1 to about
+  min content plus a share, we keep the tcW (`clean/d7fdee1f87`,
+  `clean/7546c69e4c`); `tcW` disagreeing with `tblGrid`: Word follows the
+  grid (`clean/03aa687c07`).
+- A nested table sits half its left outer border right of ours and draws its
+  outer borders inside its edges, in compat 14 and 15
+  (autofit-nested-unsized-columns and its -compat14 sibling, every variant
+  incl. the content-fitted C: 0.5pt borders +0.25pt, a 3pt one +1.5pt;
+  column widths already match).
+- Compat 14: a top-level table whose style sets only cell margins (no
+  tblInd) is not outdented by its left margin in Word; we hang it 5.5pt into
+  the margin (autofit-nested-unsized-columns-compat14 case S). Probe a style
+  with `tblInd w:w="0"` (Table Grid) before changing `has_table_style`.
+- Cell paragraphs miss body rules (bench #188): `clean/e33a1cf779` still runs
+  50 pages against 48, cause of the last two not looked for; the numbering
+  level's tab stop is not a stop for tabs inside a cell's text (the body adds
+  it; unprobed); contextual spacing at a cell's end is limited to the default
+  paragraph style (`clean/c934a90fba`); cell text in a style without basedOn
+  and an empty `pPrDefault` spaced 278/240 instead of single, and a TOC
+  losing a linked character style's caps (`clean/12d245d664`).
+
+- dutch_government_budget_letter: a borderless one-row table ~2pt short;
+  an old +0.5pt/row fudge used to hide part of it.
+- **Text matrices Word starts inside a run** (2026-12-23): Word also begins a
+  new, stretched text matrix where a run switches between WinAnsi and CID
+  encoding (Vietnamese "M|ức") and around some punctuation and digits ("-",
+  "[", "“"); our glyphs drift on instead. That is most of the 14% of text
+  starts we draw off Word's grid (vietnamese_surveying_mapping_norms,
+  bush_fires_act_comparison). `tools/glyph_x_diff.py` measures it: 69.8% of
+  starts exact, 97% up to x = 75pt, 48-61% past 150pt.
+- **Text one device pixel (0.25pt) off** (2026-12-23, 8% of text starts): cells
+  of japanese_land_development_sign_form and traditional_skills_job_form
+  (every cell +0.25), later columns of autofit-saved-grid-absolute-plain-address
+  and autofit-pct-unsized-overflow, float-table-page-offset (+0.25). Not the
+  cell's own rounding: seven other ways to round origin, column, margin and
+  indent all fit 9113 cell lines worse than ours (95.1%).
+- **Drift inside a justified run with underlined or repeated spaces**:
+  underlined-space-compat14/15-*, repeated-spaces-justify-*, hyphen-squeeze-*
+  and numeric-suffix-* start where Word does and drift up to 0.4pt right.
+- Five references are desktop exports, on a 0.24pt grid (toc-placeholder,
+  toc-section-page-labels, toc-table-cell-targets, toc-table-cell-target-moved,
+  toc-table-of-figures-style), as are eight vml-group-nested*: re-export online.
+
+- **Column rules Word's grid misses** (2026-12-08): `rule_x_on_grid` puts
+  84% of suite vertical rules within 0.03pt of Word's. Still off by a grid
+  cell: a right-aligned table (traditional_skills: Word 261 px where
+  margin 238 + offset 23.6 gives 262), centred floats (japanese_hr) and a
+  margin-anchored float (italian_project_proposal) — how Word rounds the
+  alignment offset is unprobed; table-row-split-lines pages 3+ and
+  hf-floating-table-band-flow page 10, where Word moves an identical table
+  one cell left and we do not. Word's horizontal rules run to the vertical
+  band's outer edge in tiles with corner squares; ours stop at the column
+  line. A wide-page probe's page-2 table sat 0.75pt left of page 1's (Word,
+  text unmoved).
+
 - **Autofit vs Word** (2026-10-05 x-drift survey): case45 (tblW 4000, tcW 4680
   per cell) keeps Word's saved grid 2091/1909, we split 100/100; case61's
   200-twip column is widened to fit its text by Word (its "merged" cells
   carry no gridSpan), and its table 2 first column is 9.6pt too wide in
-  ours; case6 and case52/53 whole columns shifted 7–11pt; air_pollution's
+  ours; case52/53 whole columns shifted 7–11pt; air_pollution's
   dot lines fit 42 dots in Word, 41 in ours. Re-measure after the
   preferred-cell-width work (PR #149).
 - **Over-wide AutoFit cells** (2026-11-08, case100 probes): squeezed by room
@@ -519,7 +840,10 @@ Open queue from the large-corpus and focus-fixture rounds:
   which spares some columns that rule would cut (−1.1 J); federal_procurement's
   merged-cell table is within 1.5pt.
 - Some rows run slightly short (slovak_eu_directive ~0.03pt per row); a
-  vMerge/colspan test table gets a far too narrow column.
+  vMerge/colspan test table gets a far too narrow column. Plain 30-row
+  tables (TNR 10.5, Arial 9, Calibri 13) match Word's rules within 0.01pt
+  (probe 2026-12-05, tests/output/probes/2026-12-05/rowq), so it is not row
+  height rounding.
 - Nested tables use neither compat rule for the outdent
   (`render_nested_table`); needs a compat 14/15 probe. A nested header table
   (logo beside a title table) can sit 5–7pt low.
@@ -535,6 +859,10 @@ Open queue from the large-corpus and focus-fixture rounds:
 - Column auto-fit measures cells without footnote/endnote marks (the
   reference run's text is empty).
 - `tblW` vs oversized `gridCol` is unclamped (no fixture triggers it).
+- A percentage table sizes from content only without a saved grid (#189);
+  with a saved grid and unsized cells it keeps the grid's proportions, and a
+  nested percentage table never content-fits. Both unprobed. The overflow
+  split (min + share of max − min) is up to 0.7pt off Word with 5.4pt margins.
 - Cell image paragraphs don't follow the short-picture rule (unverified
   since the cell picture-line changes of 2026-11-07/08).
 - Vertical CJK cell text: `render_vertical_cjk_cell` sizes by chars ×
@@ -542,6 +870,60 @@ Open queue from the large-corpus and focus-fixture rounds:
 - Labels hanging outside a cell (probe Word first).
 
 ## Floats, frames and wrapping
+
+- Compat 15 frames at the top margin (fixture
+  hidden-ptab-frames-compat15 pages 2-3, Word online 2026-12-19): an empty
+  wrap="auto" frame or a framed text paragraph without vAnchor/y sits at the
+  margin top and the body's first line wraps around it on both sides ("H1
+  body line" | box | "above an empty frame" at 408.2); ours keeps that line
+  whole. `empty_frame_table_bands` covers only a full-width table there.
+  Compat 14 places such frames at their paragraph (done). yAlign without
+  vAnchor is unprobed in compat 14.
+
+- Floats across a page break (bench #188): a 3-page page-anchored table is
+  lifted by the overflow of the row crossing the margin so that row stays whole,
+  we split it (`clean/1587a40694`); `over_placed_text` amplifies a 0.46pt
+  drift into an extra page (`29379c07bf`); a paragraph-relative wrapSquare
+  picture is measured from above the paragraph's own `w:before` even when the
+  collapse absorbed it (`clean/559dcf675c`, `own_space_before`,
+  `float_overflow_h`); a topAndBottom text drop decided on page 1 is not
+  redone after the paragraph moves (`clean/cda773cac7`).
+
+- Inside/outside (`PageBuilder::sheet`), unprobed corners: a nested floating
+  table's `tblpXSpec` inside/outside still draws as left in its cell
+  (`render_nested_table` aligns only center/right); a floating table that
+  moves on to the next page keeps the x resolved for the sheet it was met on
+  (`FloatingTablePos::resolve` in `mod.rs`); the bookmark prepass counts
+  sheets without Word's blank odd/even pages.
+- A floating table replaces the float zone of an earlier one that text has
+  not reached yet (`pb.float_zone` holds one table zone). An earlier export
+  of inside-outside-alignment-hf put T1 (margin, tblpY 180pt) before its
+  anchor paragraph's end and T2 (360pt) next: Word wraps the paragraph after
+  T2 beside T1, ours runs through it; with T2 moved after that paragraph,
+  ours wraps too.
+- inside-outside-alignment-*: a wrapNone cell picture over its
+  cell's text: Word paints the picture over the text, we draw the text on
+  top. An inline centred table overlapping a wrapSquare float (an earlier
+  export of the probe) centres in the room beside the float in Word; we
+  centre it in the column. A left-aligned (or even-page outside) cell
+  picture starts 0.5pt right of ours (126.5 against 126.0).
+- Footer/header text boxes in fresh documents (probes 2026-12-10, kit
+  gen_footer.py in the session scratchpad): Word draws a wrap=none spAutoFit
+  box's leading spaces at zero width and shows a bare page number where the
+  section asks for numberInDash, while ningbo_tech_center's box keeps both.
+  Not modelled: we keep the spaces and the format everywhere. Find what
+  ningbo's box has (mc:AlternateContent with a VML fallback, its footer
+  style, 仿宋_GB2312 runs) before changing either.
+- `double_wide_char_spacing` (character spacing doubled on East Asian runs
+  under balanceSingleByteDoubleByteWidth) still follows the settings flag alone;
+  spaces now need a CJK default East Asian font too. Probe whether the
+  character spacing does as well.
+
+- Lines with text on BOTH sides of a bothSides float still take the dual-region
+  path, which justifies only when the left part has gaps and lacks the
+  single-region breaker's rules (an over-wide word leaving the line empty);
+  per-line shading beside a float covers single-region lines only, not hanging
+  indents or a first line moved below a float (no Word example yet).
 
 - Text-box lines on the page grid (2026-11-26) still miss by one 0.25pt
   cell in some boxes; the misses follow page position, not shape, so a
@@ -572,8 +954,25 @@ Open queue from the large-corpus and focus-fixture rounds:
 - Paragraph-relative topAndBottom pictures below their anchor's text still
   reserve in the anchor (textboxes and groups are bands; no
   `hangs_below_anchor` check for pictures).
-- Group `positionV` alignment (top/center/bottom) is lost like the
-  horizontal one was: children get `offset_or_zero`.
+- Compat 14 (and older?) puts a page-relative `positionH` align left/right
+  object 10pt in from the page edge; compat 15 puts it flush, as we do for
+  both (group-align-vertical page 4: groups and single text boxes with
+  distL/distR 0, 9 and 18pt all at x 10 / right edge 602 on a 612pt page;
+  the same document switched to compat 15 exports them at 0 / 612).
+  Vertical page alignment has no inset (page 1: top 0, bottom 792).
+  Unprobed: pictures, centre/inside/outside, compat 12. `resolve_h_position`
+  needs the compat mode to apply it.
+- Lines reaching a float's top (`FloatZone::reached_by`): exact, at-least and
+  grid lines count their whole height, frames follow the picture rule, and a
+  polygon is tested by its frame's top; all unprobed. Floating tables keep
+  two thresholds of their own (20% beside one float, the line's top beside
+  several).
+- Bordered paragraphs beside a float: the wrap geometry starts at the slot top
+  (`eff_top` in `paragraph.rs`), the text a top border band lower. The
+  look-ahead hides it by raising the zone; other floats get no correction.
+- section-first-page-textbox p2: after a `w:br` beside a both-sides float Word
+  goes on in the free space right of it on the same line; ours starts a new
+  line, the text below 36pt low (seen 2026-12-22, unprobed).
 - Text-anchored body frames without an explicit offset (`lifted_frame` lifts
   only offset frames), and wrap-around frames reaching into the text
   (croatian_grant's two), still flow inline.
@@ -598,8 +997,6 @@ Open queue from the large-corpus and focus-fixture rounds:
   Unverified against Word.
 - Header flow (and `textbox_span`) reserves `height_pt` for TopAndBottom
   textboxes while the body uses `textbox_height`.
-- Word puts the anchor's own line box below a no-strip float (sample500kB p4:
-  Word gap 67.7pt, ours 51.8pt).
 - pendulum: Word places the 144pt-tall images on pages 2 and 6 14.8pt higher
   than the others despite identical `posOffset=0`.
 - Look-back wrapping beyond the paragraph directly before an anchor needs a
@@ -615,23 +1012,32 @@ Open queue from the large-corpus and focus-fixture rounds:
   paragraph-level `mc:AlternateContent` grabs only the first wsp.
 - Wrapped running-head pictures: tall final pictures and three-picture
   layouts keep residual discrepancies.
-- `wp:effectExtent` is not part of an inline picture's line height in body
-  text (ut_koer's 0.75pt residual); only headers set
-  `inline_image_extra_height`.
+- Inline pictures: `w:position` on a picture's run is ignored
+  (french_sexual_health p2: Word lowers it 3pt); a lone rotated picture in a
+  table cell, text box or header is drawn unrotated; run pictures swap their
+  sides past 45° in every compat mode, lone ones only from 15 (compat 14 run
+  pictures unprobed); Word seems to ignore an `effectExtent` after
+  `a:graphic` (case183's second header picture, 0.75pt).
 - Anchored SmartArt with wrapping other than wrapNone is laid out as inline
   (no fixture).
 
 ## Columns and sections
 
-- Footnotes in a multi-column section (case82 J 22.8): Word sets a page's
-  notes as one flow through a note area split into the section's columns,
-  every column's notes starting at one top: p1's 5-line note 1 (referenced
-  in column 1) runs 3 lines under column 1 and 2 under column 2, p2's
-  4-line note 2 runs 2 + 2, and p3's notes 3 and 4 (referenced in columns 2
-  and 3) start under column 1, whose body ends early to make room. We put
-  each note whole under its reference's column. Needs a per-page relayout
-  (a later column's note shortens an earlier column); the line-range note
-  bookings (`book_footnote_part`) can carry a note into the next column.
+- transition_to_work_deed p86: in a continuous two-column section Word's
+  second column starts 6pt lower (80.7 vs 74.7), apparently keeping the
+  heading's space before at the column top where we drop it. On p88 the
+  header is 2.9pt lower in ours and the body follows (+3.0pt).
+- Footnotes in a multi-column section flow through the columns
+  (`footnotes::flow_notes`, case82), but not yet: notes cited in tables,
+  unequal column widths, a balanced region (continuous break after it) or a
+  page whose notes need its whole body (no split to the next page in a
+  flow; such a region falls back to per-column notes). No fixture has any
+  of these. A page whose area cycles (the larger area pushes a reference
+  off, the smaller keeps it) takes the larger and leaves space above the
+  notes; Word's choice is unprobed (60-paragraph two-column stress copy of
+  case82's generate.py; the Word export failed this session). case82's
+  note marks sit 1.6pt above Word's (637.62 vs 639.20 on p3) and note
+  lines drift 0.2–0.4pt, which keeps its pages near J 85.
 - case80's 4-column region: Word's separator runs one line (15pt) below
   column 1's last space after; unexplained. The table probe's region ends
   1.6pt off. Each balancing trial lays the region out again.
@@ -654,6 +1060,16 @@ Open queue from the large-corpus and focus-fixture rounds:
   pos="sectEnd"` unsupported.
 
 ## Tracked changes and comments
+
+- Markup view, bench #188 (Word for Mac All Markup only, probe first):
+  deleted paragraph marks in headers/footers laid out as extra lines, offsetting
+  the body (`5ad6e6d44f` ×3); a footnote separator with a deleted mark keeps a
+  second line (`b6f757462e`, `parse_note_separator`); justified lines with
+  inserted runs end one space short (`d06f02170c`, `underline_line_end`);
+  deleted numbered paragraphs labelled "2.1." where Word shows "2.", and a
+  larger gap after a deleted topAndBottom picture (`2b328caeee`); page borders
+  only in `sectPrChange` drawn by Word, header of `line=14 auto` paragraphs
+  8.1pt short (`87dc2ebfec`); old numbering under `pPrChange` not drawn.
 
 - Revision markup (Word's inline All Markup: author colours, underline /
   strike, deleted text kept in the layout, change bars, moves) is opt-in:
@@ -686,12 +1102,42 @@ Open queue from the large-corpus and focus-fixture rounds:
 
 ## Pictures, shapes, charts
 
+- Strict OOXML (bench #188, `with_comments_tracking/ab85c77154`): `wps` shapes
+  written under the `wp` prefix inside a wordprocessingShape `graphicData`
+  are dropped; a WMF stored as `image1.bin` is not drawn; `c:title` with no
+  `c:tx` and `autoTitleDeleted=0` should draw "Chart Title".
+
+- Inline picture effects (inline-picture-effects-clip-contexts): Word paints a
+  picture's reflection over the text drawn after it (later lines of its
+  paragraph, later paragraphs of its cell or text box); we draw that text on
+  top. The fixture's split paragraph keeps two lines after its picture at the
+  foot of page 3 in Word, one in ours. Seen in a first version of that probe:
+  a wrapTopAndBottom text box 20pt below its anchor pushes the next
+  paragraph below it in Word, ours draws the paragraph under the box.
+
+- firstLineChars with a fitText first run that carries w:spacing, off a
+  `lines` grid (none or linesAndChars): Word's saved "電話番号" region
+  (w:spacing 53 on 電話番, fitText 1200) indents 13.65pt a character there
+  but 16.3pt under a lines grid; we use the fitted gap (16.3) everywhere.
+  Hand-built regions with more spacing than the fit (w:spacing 53 or 200 on
+  every run) gave 12.8 / 7.7pt and moved with neighbouring regions sharing a
+  w:id, so probe with fresh ids. Compressing fitText scales at the rounded
+  percentage (91% for 55/60.5pt) under a lines grid but looked like 90% off
+  it. Fixture: cases/first-line-chars-scaled-runs pages 2-3, row 18.
+- belgian_youth_program_certificate: the KSA logo (an inline picture in a
+  text box whose paragraph has ind left=−142 firstLine=142) is drawn 7.2pt
+  left of Word's, as if one of the two indents were dropped (not yet
+  confirmed which).
+- Shape outer shadows (shape-outer-shadow): an unfilled shape's shadow is
+  not drawn (Word shadows its outline and text, box 5); text-less header
+  rectangles take another path and draw none (classroom_weekly_newsletter);
+  sharp shadow edges sit 0.1–0.4pt inside Word's (grown by half the line,
+  Word looks nearer the whole line).
 - Picture effects: 3D (`a:sp3d` unread; `a:scene3d` only sets the camera
-  rotation; case58), preset shadows (`a:prstShdw`), theme colours in effects
-  (`schemeClr` falls back to black in `parse_dml_color_alpha`), floating
+  rotation; case58), preset shadows (`a:prstShdw`), floating
   header/footer pictures draw no effects and block ones lack inner shadow
-  and reflection, shadow / inner shadow on shapes and text boxes (glow,
-  reflection and soft edge are done; gradient or picture fills, dashed
+  and reflection, inner shadow on shapes and text boxes (glow, reflection,
+  soft edge and outer shadow are done; gradient or picture fills, dashed
   outlines and, for glow and soft edge, boxes sized at layout still take
   the old banded layers). Soft-edge and reflection masks are built
   on the uncropped source; SmartArt pictures use their own draw path.
@@ -720,8 +1166,15 @@ GPOS mark anchors (harakat off-centre); mirrored brackets: glyphs are drawn
 left to right as Word does (2026-11-09, so MuPDF and pdfinfo read Word's
 text), but Word maps the mirrored glyph back to the logical character
 through a second font subset where we use ActualText; no joining across
-runs that differ in formatting; lines with tabs keep logical order
-(`build_tabbed_line` never reorders); tab stops not mirrored; Arabic
+runs that differ in formatting; lines with tabs order each stretch between
+tabs on its own (`bidi::reorder_tabbed_lines`, #190), without the lookahead
+past the tab or onto the next line that untabbed lines use for trailing
+neutrals; Word's right-to-left lines end 0.3–0.5pt past the right margin
+where ours end on it (rtl-tab-reorder, rtl-tab-stops: every line, tabbed or
+not, so the cases score J 50–64 with every word in place); dhivehi_performance_review_form row 5 orders a plain paragraph's right-to-left
+runs differently from Word (`current_focus/rtl.md` §3.2); double and art page borders draw too thick
+(persian_health_training_curriculum, persian_classroom_anxiety_questionnaire);
+the Dubai documents (arabic_uae_*) reflow a few lines per page; Arabic
 letters in a plain run whose font
 has Arabic glyphs should use that font (Word: Courier New), we use the cs
 font. Arabic in a face without Arabic glyphs probably rescues per character
@@ -731,18 +1184,21 @@ since d3368996f; unconfirmed without an Arabic fixture.
 
 Each needs a Word online probe first (corpus refs are print exports); rules in
 `current_focus/office-math.md`.
-1. `m:wrapRight`: continuation lines of a wrapped display equation flush
-   right.
-2. Inline radicals over tall contents: Word's surd sits 0.3–0.6pt lower than
+1. Inline radicals over tall contents: Word's surd sits 0.3–0.6pt lower than
    the half-surplus rule at every size.
-3. An `m:nor` superscript sits 0.6pt closer to its base than Word's (e^max).
-4. Placeholders: an inline n-ary with placeholder limits stands 2.6pt too
-   low; a function with an empty argument is 2pt short; a sup over an empty
-   sub sits 0.5pt low.
+2. Display ∫ with empty limits: line 2pt deeper in Word.
+3. 𝑥₁ at 12pt sits 0.25pt left of Word with its 1's top-left kern.
+4. Sized-run path (runs unlike their m:ctrlPr): decided zone-wide, ssty off
+   for every glyph; probe fractions, limits and mixed ctrlPr sizes.
 
 ## Accessibility
 
-Backlog (details in `current_focus/A11Y.md`):
+- Word flattens some multi-cell layout tables to P
+  (nested-negative-float-center-anchor's outer 2×3, who_prescribing,
+  bush_fires); one-cell ones are done (`TableTags::top_level`), no rule
+  found for the rest.
+
+Backlog:
 1. Math speech reads matrices and accents as their contents in order.
 2. Link rects and outline destinations ignore the comment-pane zoom and
    vAlign (no fixture has links with either).
@@ -750,6 +1206,13 @@ Backlog (details in `current_focus/A11Y.md`):
 4. The space fallback lays U+2002/2003/2009/202F out at U+0020's width.
 5. `anchor_seq` counts per parse pass: textboxes from paragraph-level
    `mc:Choice` sort after every run-level anchor.
+6. A row split across pages never draws the textboxes and connectors
+   anchored in its cells (`render_partial_cell_content` has no
+   `render_cell_floating_shapes`); no fixture yet, `a11y_missing` would show it.
+7. A paragraph wholly in another language could carry `/Lang` on its P
+   instead of a Span.
+8. Anchored SmartArt with a wrap other than wrapNone is laid out inline (no
+   fixture).
 
 ## Other features
 
@@ -783,7 +1246,8 @@ Backlog (details in `current_focus/A11Y.md`):
   (indigenous_innovation's 1889×9 strip, learning_cultures' 14×16 4-bit
   icon) while it resamples dutch_government's 3072×2078 one to RGB; find
   that threshold. Palette PNGs with tRNS go RGB + SMask in Word, always
-  Flate; ours pick JPEG when smaller (ut_koer, polish_municipal).
+  Flate; `word_prefers_jpeg` can still pick JPEG for one (ut_koer,
+  polish_municipal: check).
 - altChunk HTML: `ul`/`ol`/`li` are dropped by the converter.
 - `tblGrid`-less column inference (`row_widths`) doesn't add `gridBefore`
   columns (Word always writes a tblGrid).
@@ -797,8 +1261,10 @@ Backlog (details in `current_focus/A11Y.md`):
   (issue #138), honouring `w:autoHyphenation` only when switched on.
 - **Embedded-font references** (issue #139, 2026-10-30): Word online can use
   fonts embedded in the docx (case8's Feb 2026 reference draws Press Start 2P
-  as `___WRD_EMBED_SUB_1437`), but nothing embedded survives
-  `tools/word_export.py --preset online`: 楷体_GB2312 full or subset, under
+  as `___WRD_EMBED_SUB_1437`), and whole Latin fonts survive
+  `tools/word_export.py --preset online` (sample500kB embeds DejaVu Sans and
+  Open Sans, 2026-12-23; all-0xAA fontKey, and the .rels part needs a content
+  type). Failed there on 2026-10-30: 楷体_GB2312 full or subset, under
   either name, and even case8's Press Start bytes in another document all
   fell back to YaHei; case8 itself now hangs Word (its fontTable rels list
   rId20 four times). `--preset print` does use them. Next step: export
@@ -807,6 +1273,35 @@ Backlog (details in `current_focus/A11Y.md`):
 
 ## Fonts
 
+- A CJK-capable default East Asian font (`docx::is_cjk_face`) is known by
+  name, fontTable charset, or as Arial Unicode MS by name; Word reads the face's
+  own code pages (Arial Unicode MS counts with no fontTable entry). Read OS/2
+  `ulCodePageRange1` bits 17–21 from the font file if another pan-Unicode face
+  turns up.
+- Substitutions to probe online (bench #188): Word draws Myriad Pro as Segoe
+  UI, we Calibri (`clean/1fef0faeb8`, `clean/42148810f2`); a complex-script
+  run in a missing charset-B2 font ("B Compset") draws in Arial in Word, Calibri
+  in ours (`clean/eed409137e`, theme minor Arab font Arial; complex-script
+  fallback in `resolve.rs`).
+
+- ningbo_tech_center p3: "（T-1年）" draws "T" unkerned before the hyphen in
+  Word (6.5pt) although the run has w:kern 2; a fresh document with the same
+  run kerns it (5.5), with or without a linesAndChars grid. Cause unknown.
+- Standard ligatures (`w14:ligatures`, liga type-4 lookups) form only inside
+  one model run. Word ligates across runs that differ in colour (probe
+  2026-12-03: black "kolekt" + red "ivní" draws the "ti" ligature in black),
+  and probably across other changes that keep the face and size. Also open:
+  a ligature whose glyph the text uses as a character (U+FB01 next to "fi")
+  stays unligated; vertical stacked cell text stacks a ligature as one glyph;
+  contextual/historical/discretional values change nothing for Calibri and
+  Aptos, unchecked for other faces.
+- Glyph grid with ligatures: Word's writer seems to aim at ideal positions
+  built from the ligature's component letters (t + i, 6.773pt) while drawing
+  the ligature glyph (6.684pt); we aim at the ligature's own advance, so dot
+  leaders after a ligature catch up one device pixel less (czech_health
+  "Objektivní nález" dots: Word pitch 8.278, unligated 8.2725, ours 8.2666;
+  "Duševní" 8.261 / 8.262 / 8.250). czech_health 82.5 -> 82.0 J. Probe a "ti"
+  + 40 "…" line before changing `glyph_grid::drawn_positions`.
 - An at-least line whose minimum wins bottom-aligns at the deepest descent
   of all its faces in Word (Arial 20pt at-least 30 with ☑: baseline 0.78pt
   higher, Segoe UI Symbol's deeper descent); `boxed_line_ascent` only looks
@@ -850,10 +1345,12 @@ Backlog (details in `current_focus/A11Y.md`):
 
 ## Architecture and code structure
 
-- **Public API 0.22**: one `convert() -> Conversion` replaces the seven
-  `convert_*`/`layout_*` functions and the `take_*` thread-locals; merge
-  #175, #170, #171, #172 first, then refactor. Plan, decisions and status:
-  `current_focus/public-api-0.22.md`.
+- Supplied fonts still reach `FontIndex` through a thread-local; passing
+  `&options.fonts` with the index (about 6 signatures) would delete
+  `install`. `pdf::render`/`render_pass` return `Result` but never fail.
+- Other repos still on the pre-0.22 API (need the user's OK): the
+  docxide-template README example, docxide-demo `src/main.rs`
+  (`convert_docx_bytes_to_pdf_bytes`).
 - **Paginator extraction**: a pass producing `Vec<Page>` of positioned
   elements, so widow/keep logic leaves the render loop, look-back wrapping
   becomes possible and PAGE/NUMPAGES resolve after layout.
@@ -862,8 +1359,7 @@ Backlog (details in `current_focus/A11Y.md`):
   default outline level and never get `mark_revised`
   (no change bar for a cell paragraph whose mark alone is revised;
   `paragraph.rs` sets it, `tables.rs` does not); one shared pPr resolver
-  would close it. The markup view's `item_revision` and the two list-label
-  fields are wired into both builders.
+  would close it.
 - One per-line height model shared by body, cells and headers (`pdf/mod.rs`
   alone computes a paragraph's line height six ways, `plain_line_h` with the
   `unsized_line_metrics` fallback and `para_line_h` without, and counts
@@ -881,15 +1377,22 @@ Backlog (details in `current_focus/A11Y.md`):
   `embed_reflection`.
 - Floating-table keep-together could be geometric (`fp.y > saved`) instead of
   reading raw `tblpY` (`text_anchor_offset`).
-- Spring-cleaning next rounds (`current_focus/spring_cleaning.md`, whose
-  "Not done" list is otherwise still accurate). Left: `assemble_pdf_pages`
+- Spring-cleaning leftovers (the full "Not done" list, unchecked since
+  2026-10: `git show 009cde6cc:current_focus/spring_cleaning.md`): `assemble_pdf_pages`
   parameter bundling, `PageBuilder` (parallel `all_*` Vecs) →
   `Vec<FinishedPage>`, the 4× textbox layout.
 - `pdf/images.rs`: the seven per-kind name maps remain beside the shared
   `ImageKey` XObjects; `build_paragraph_lines` taking `&HashMap<usize,
   &str>`; pair `image_names` + `effect_names`; inline image maps are keyed
-  by (block, run) and refiltered per paragraph (key them by block). The
-  embedding pass threads one `Embedder` (pdf, alloc, fonts, resample).
+  by (block, run) and refiltered per paragraph (key them by block).
+- A fitted (`spAutoFit`) vertical-text box grows across to its text when
+  drawn (`textbox_render::textbox_width`); wrap zones (`positioning.rs`)
+  and a cell box's position still use its stored width.
+- VML text boxes' text sits 0.5–0.7pt off Word's in textbox-vertical-text
+  (boxes 3, 4, 15; DrawingML ones within 0.4pt): check whether Word adds
+  half the outline to VML insets as it does for DrawingML.
+- Header text boxes clip their text at the box, not inside the insets as body
+  boxes do (textbox-vertical-text box 16: Word cuts the second line).
 - Header text boxes (`header_footer.rs` `render_hf_textbox`) re-implement
   `textbox_render::render_single_textbox` / `render_textbox_paragraphs`,
   which already take `hf_sub`: the header copy ignores picture descent and
@@ -907,17 +1410,10 @@ Backlog (details in `current_focus/A11Y.md`):
 Each is a larger change; every entry says what it buys and what it risks.
 All are meant to keep output identical unless the entry says otherwise.
 
-- **Change bars out of thread-local state** (`pdf/line_render.rs` `CHANGE_BARS` /
-  `BAR_EXTENSION`). Today `mod.rs` sets and clears the extension around each
-  paragraph (3 set sites, 2 clears), bars are flushed by `take_change_bars`
-  per page in `flush_page`, at render start, after footnotes and after
-  headers/footers, and `table.rs` brackets each row with `change_bars_len` /
-  `collapse_change_bars_from` (3 copies). Forgetting a pair fails silently
-  (bars on the wrong page or none). Change: a `ChangeBars { bars, extension }`
-  on `PageBuilder`, or `&mut` into `render_paragraph_lines` (10 callers). The
-  ponytail note's own trigger ("until headers want bars") has fired:
-  75e8b967b added them. Medium size, markup view only, low risk; do it
-  before the next markup feature.
+- Change bars (markup view): endnote bars are collected by the header/footer
+  pass and drawn on the first page's header stream, not the endnotes' page;
+  text-box ghost passes (outline, shadow, temporary recording) still record
+  bars into the real `PageBuilder::change_bars`. No fixture shows either.
 - **Split paragraphs share the paragraph ending** (`pdf/mod.rs`, the split
   path returns early around line 6358). It copies page-break-after handling
   and leading/trailing float rendering, and does not run the shared ending's
@@ -954,29 +1450,12 @@ All are meant to keep output identical unless the entry says otherwise.
   Change: `VRelativeFrom::region(sp) -> (top, bottom)` used by every
   non-paragraph anchor. Small to medium; `(H+h)/2` vs `H-(H-h)/2` can differ
   in the last f32 bit, so check the visual hashes.
-- **`render_floating_images` by `(index, &fi)`** (`pdf/paragraph.rs` `float_subset`).
-  The split path clones its floats and re-keys two name maps only because
-  the renderer keys XObject names by position. Change: take index/float
-  pairs or a predicate. Small to medium, output identical.
-- **Per-line layout state with one reset** (`pdf/layout.rs` line builders).
-  Each new-line site resets ~6 fields by hand (`current_x`, `line_reach`,
-  `is_first_line`, `tab_line_metrics`, …) and the tab-wrap site a different
-  set; `tab_stop_pos = None` now sits at three sites. Change: a `LineState`
-  struct with `new_line()`. Medium, output identical; prevents the next
-  forgotten field.
 - **Typed cell width** (`docx/tables.rs` `tcW`, `model/table.rs`). `width`
   holds pct values misread as twips ("25%" → 0.005) next to `width_pct`,
   which the layout uses; `apply_pct_width`'s proportional scaling relies on
   the misread values. Change: parse `tcW` into `Dxa | Pct | Auto`. Large and
   output-moving (cells written as `NN%` start reading right); worth it when
   pct-width tables next misbehave.
-- **chartEx as one chart-type variant** (`model/chart.rs`, `pdf/charts.rs`,
-  `pdf/fonts.rs`). chartEx is detected by `ex_text.is_some()`, the six chartEx
-  variants are `unreachable!()` in the 2-D renderer, and histograms are typed
-  as `Bar` (`docx/chartex.rs`; they never reach the bar renderer). Change:
-  `ChartType::Ex { kind, text }` dispatched like Pie and Radar; `fonts.rs`
-  then reads the title font and waterfall legend names from the model
-  instead of re-deriving them. Medium, output identical.
 - **chartEx legend through `render_chart_legend`** (`pdf/charts_ex.rs`
   ~185–275 is a second legend engine: own key/gap constants, row centring,
   right column; it imports only `render_swatch`). Change: let
@@ -996,17 +1475,21 @@ All are meant to keep output identical unless the entry says otherwise.
 
 ## Performance
 
-- Image recompression is the converter hotspot (case59: ~5.1 s in
-  `embed_image_xobject`). Cheapest first: decode/resize in parallel then write
-  XObjects in order (rayon is a dev-dependency only today); faster resampling
-  (`fast_image_resize` or a cheaper filter than Lanczos3 for large
-  downscales); scaled JPEG decode. Passing JPEG bytes through as DCTDecode
-  would be a fidelity trade-off: Word always re-encodes, and `images.rs`
-  follows it on purpose.
+- File size: `src/pdf/table.rs` and list labels still write a `Td` and `Tj`
+  per word (body lines are one TJ). Still larger than Word's export:
+  missing_font_substitution, case42 (images), 8 `vml-*`, 4
+  `picture-padding-*`.
+- JPEG decode is most of what pictures still cost (case59: five 5000-px
+  photos shown at 211×224). A scaled (DCT 1/2–1/8) decode for large
+  downscales would cut it; zune-jpeg has none. PNG/BMP resampling still
+  runs serially through the `image` crate's scalar filter. Passing JPEG bytes
+  through as DCTDecode would be a fidelity trade-off: Word always
+  re-encodes, and `images.rs` follows it on purpose.
 - Repeated WinAnsi conversion (line building, rendering, autofit);
   allocating `font_key()` at 9 sites; `WordChunk` clones font names.
-- Library is single-threaded: font scanning, metrics, per-paragraph wrapping
-  and XML parsing are candidates for parallelism.
+- Apart from JPEG re-encoding (scoped threads in `images.rs`), the library
+  is single-threaded: font scanning, metrics, per-paragraph wrapping and XML
+  parsing are candidates for parallelism.
 - Column balancing re-lays the region per trial (`trial_at`).
 - PAGEREFs print the measured page (70b1c8c3c), so a document whose TOC
   targets land elsewhere than the pre-pass estimated renders twice:
@@ -1015,6 +1498,20 @@ All are meant to keep output identical unless the entry says otherwise.
 
 ## Test harness and tooling
 
+- Palette comparison (`tests/suite/palette_comparison.rs`, opt-in): not a
+  baseline and not on the comparison site yet. Decide after some use whether
+  it earns a baseline column. Greedy transport approximates the earth mover's
+  distance. Photos and logos keep a floor of a few points from JPEG and
+  resampling differences (mongolian_human_rights_law 78.5 and oahu 84.6 with
+  the same DCT sizes as Word); a pixel-aligned colour check inside pictures
+  would separate encoder noise from wrong colours. The 2026-12-12 rerun's
+  low scorers without a colour error, checked side by side:
+  environmental_law_clinic_china 60.0 (1007 coloured pixels, one blue
+  hyperlink: edge smoothing alone), student_seizure 73.0, italian_teacher
+  78.2, oahu 79.2, strategi 83.0, americas 85.8, anchor_meadow 87.6. Their
+  PNGs carry only sRGB/gAMA 1/2.2, so no colour-management rule hides there.
+  A minimum coloured-pixel count or ink-weighted median would keep tiny
+  documents from dominating the report.
 - Engine-comparison site: veraPDF already runs once per fixture; if runs
   grow, batch it per shard via a `page-metrics` pre-pass.
   `engine_compare.py` `pdf_creator()` truncates Quartz producers at the
@@ -1024,7 +1521,7 @@ All are meant to keep output identical unless the entry says otherwise.
 - Text boundary (`tests/common/text_boundary.rs`): since 2026-11-09 our
   fragments join the line of the nearest Word fragment within 3pt and lines
   pair by longest common subsequence; open: a page shifted by reflow above
-  (sample500kB p1, 18pt) lands on whichever Word lines sit at its tops. 40
+  (18pt in one case) lands on whichever Word lines sit at its tops. 40
   fixtures (mostly cases/ accepted visual-only, e.g. through-picture-*,
   ul-trail-space-*, identical-parts-and-fonts) have no text_boundary/a11y
   baselines.

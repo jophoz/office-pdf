@@ -27,7 +27,23 @@ pub(super) fn parse_object_inline_image<R: Read + Seek>(
     let (w, h) = object_dimensions(obj)?;
     let mut img = read_image_from_zip(embed_id, ctx.rels, ctx.zip, ctx.media, w, h)?;
     (img.src_rect, img.lum) = vml_imagedata_props(picture);
+    img.outline = first_vml_shape(obj).and_then(vml_picture_outline);
     Some(with_object_alt(obj, img))
+}
+
+/// A VML picture's outline, drawn only when the shape itself says
+/// `stroked="t"`: Word's picture shapetype (`_x0000_t75`) is unstroked.
+pub(super) fn vml_picture_outline(shape: roxmltree::Node) -> Option<crate::model::PictureOutline> {
+    if !matches!(shape.attribute("stroked"), Some("t" | "true" | "on" | "1")) {
+        return None;
+    }
+    let (color, width) = super::vml_shape::vml_stroke(shape);
+    Some(crate::model::PictureOutline {
+        color,
+        width,
+        compound: super::vml_shape::vml_compound(shape),
+        outside: false,
+    })
 }
 
 /// The element holding a VML picture's relationship id: its `v:imagedata`, or
@@ -163,6 +179,30 @@ fn with_object_alt(obj: roxmltree::Node, mut img: EmbeddedImage) -> EmbeddedImag
     img
 }
 
+/// A VML shape's or group's `w10:wrap` type when it wraps text.
+pub(super) fn vml_wrap_type(node: roxmltree::Node) -> Option<WrapType> {
+    match node
+        .children()
+        .find(|n| n.has_tag_name((W10_NS, "wrap")))?
+        .attribute("type")?
+    {
+        "square" => Some(WrapType::Square),
+        "tight" => Some(WrapType::Tight),
+        "through" => Some(WrapType::Through),
+        "topAndBottom" => Some(WrapType::TopAndBottom),
+        _ => None,
+    }
+}
+
+/// The `mso-wrap-distance-*` of a VML style: top, bottom, left, right.
+pub(super) fn vml_wrap_dists(style: &str) -> [f32; 4] {
+    [("top", 0.0), ("bottom", 0.0), ("left", 9.0), ("right", 9.0)].map(|(side, default)| {
+        vml_style_prop(style, &format!("mso-wrap-distance-{side}"))
+            .and_then(parse_pt)
+            .unwrap_or(default)
+    })
+}
+
 /// Extract a *floating* image from a `<w:object>` whose VML shape is absolutely
 /// positioned (`style="position:absolute;margin-left:..;margin-top:.."`). Word
 /// uses this for OLE-embedded logos placed at a fixed page location (e.g. a
@@ -183,7 +223,7 @@ pub(super) fn parse_object_floating_image<R: Read + Seek>(
     let prop = |key| vml_style_prop(style, key);
     // Word's VML wrap distances default to 9pt at the sides, 0 above and below
     // (slovak_pedagogical's header logo: centred text stops 9pt short of it).
-    let dist = |key, default| prop(key).and_then(parse_pt).unwrap_or(default);
+    let [dist_top, dist_bottom, dist_left, dist_right] = vml_wrap_dists(style);
     // "absolute" (or no value) means the margin offsets place it.
     let h_align = match prop("mso-position-horizontal") {
         Some("left" | "inside") => Some(HorizontalPosition::AlignLeft),
@@ -202,18 +242,7 @@ pub(super) fn parse_object_floating_image<R: Read + Seek>(
     // An explicit <w10:wrap type="square"/> means the object reflows text
     // (Word wraps centered header text between such logos); without it the
     // logo sits over/beside the text and None keeps the text full-width.
-    let wrap_type = shape
-        .children()
-        .find(|n| n.has_tag_name((W10_NS, "wrap")))
-        .and_then(|n| n.attribute("type"))
-        .map(|t| match t {
-            "square" => WrapType::Square,
-            "tight" => WrapType::Tight,
-            "through" => WrapType::Through,
-            "topAndBottom" => WrapType::TopAndBottom,
-            _ => WrapType::None,
-        })
-        .unwrap_or(WrapType::None);
+    let wrap_type = vml_wrap_type(shape).unwrap_or(WrapType::None);
     Some(FloatingImage {
         image,
         h_position: h_align.unwrap_or(HorizontalPosition::Offset(b.margin_left)),
@@ -224,10 +253,10 @@ pub(super) fn parse_object_floating_image<R: Read + Seek>(
         wrap_text: WrapText::BothSides,
         wrap_polygon: None,
         behind_doc,
-        dist_top: dist("mso-wrap-distance-top", 0.0),
-        dist_bottom: dist("mso-wrap-distance-bottom", 0.0),
-        dist_left: dist("mso-wrap-distance-left", 9.0),
-        dist_right: dist("mso-wrap-distance-right", 9.0),
+        dist_top,
+        dist_bottom,
+        dist_left,
+        dist_right,
         z_index,
         anchor_seq: 0,
         anchor_at_start: false,
@@ -327,6 +356,24 @@ mod tests {
             let doc = roxmltree::Document::parse(&xml).unwrap();
             assert_eq!(has_ole_object(doc.root_element()), expected, "{child}");
         }
+    }
+
+    #[test]
+    fn vml_picture_outline_needs_stroked_on_the_shape() {
+        use crate::model::CompoundLine;
+        let outline = |shape: &str| {
+            let xml = format!(
+                r#"<w:object xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="{VML_NS}">{shape}</w:object>"#
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            first_vml_shape(doc.root_element()).and_then(vml_picture_outline)
+        };
+        assert_eq!(outline(r##"<v:shape type="#_x0000_t75"/>"##), None);
+        let o = outline(r##"<v:shape stroked="t" strokeweight="8pt" strokecolor="#1f3864"><v:stroke linestyle="thinThin"/></v:shape>"##).unwrap();
+        assert_eq!(
+            (o.color, o.width, o.compound, o.outside),
+            ([0x1f, 0x38, 0x64], 8.0, CompoundLine::Double, false)
+        );
     }
 
     #[test]

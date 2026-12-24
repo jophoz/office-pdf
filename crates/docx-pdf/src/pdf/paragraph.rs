@@ -33,38 +33,6 @@ fn blank_after(runs: &[crate::model::Run], index: usize) -> bool {
     })
 }
 
-/// The floats `keep` selects, with their XObject names re-keyed to their
-/// positions in the subset (`render_floating_images` keys by index).
-fn float_subset(
-    fis: &[crate::model::FloatingImage],
-    pdf_names: &HashMap<(usize, usize), String>,
-    effect_names: &HashMap<(usize, usize), images::EffectXObjs>,
-    block_idx: usize,
-    keep: impl Fn(&crate::model::FloatingImage) -> bool,
-) -> (
-    Vec<crate::model::FloatingImage>,
-    HashMap<(usize, usize), String>,
-    HashMap<(usize, usize), images::EffectXObjs>,
-) {
-    let mut sub = Vec::new();
-    let mut names = HashMap::new();
-    let mut effects = HashMap::new();
-    for (i, fi) in fis.iter().enumerate() {
-        if !keep(fi) {
-            continue;
-        }
-        let j = sub.len();
-        if let Some(n) = pdf_names.get(&(block_idx, i)) {
-            names.insert((block_idx, j), n.clone());
-        }
-        if let Some(e) = effect_names.get(&(block_idx, i)) {
-            effects.insert((block_idx, j), e.clone());
-        }
-        sub.push(fi.clone());
-    }
-    (sub, names, effects)
-}
-
 /// Whether a picture offset below its paragraph's top leaves no usable text
 /// strip on either side of it.
 fn offset_picture_without_strip(
@@ -73,13 +41,14 @@ fn offset_picture_without_strip(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     if fi.v_relative_from != VRelativeFrom::Paragraph
         || !matches!(fi.v_position, VerticalPosition::Offset(y) if y > 0.0)
     {
         return false;
     }
-    let x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+    let x = resolve_fi_x(fi, sp, col_x, col_w, text_width, sheet);
     (x - fi.dist_left - col_x).max(col_x + col_w - x - fi.image.display_width - fi.dist_right)
         < MIN_EMPTY_STRIP
 }
@@ -91,10 +60,56 @@ fn leading_full_width_picture(
     col_x: f32,
     col_w: f32,
     text_width: f32,
+    sheet: usize,
 ) -> bool {
     fi.anchor_at_start
         && matches!(fi.wrap_type, WrapType::Square | WrapType::Tight)
-        && offset_picture_without_strip(fi, sp, col_x, col_w, text_width)
+        && offset_picture_without_strip(fi, sp, col_x, col_w, text_width, sheet)
+}
+
+/// The regions of a line beside a wrapText=bothSides float, from the strips
+/// left and right of it: the single-region geometry (the region the line
+/// starts in; render_paragraph_lines places the left chunks by it) and the
+/// dual one. With no strip on the left the right one is the line's only
+/// region, broken and justified like a wrapText=right line
+/// (russian_school_uniform_requirements: beside a picture hanging past the
+/// left margin, Word justifies the lines to the right margin and breaks them
+/// as it does any line).
+fn both_sides_regions(left: (f32, f32), right: (f32, f32)) -> ((f32, f32), DualRegion) {
+    let ((lx, lw), (rx, rw)) = (left, right);
+    if lw <= 0.0 && rw > 0.0 {
+        ((rx, rw), (rx, rw, 0.0, 0.0))
+    } else {
+        ((lx, lw), (lx, lw, rx, rw))
+    }
+}
+
+/// The left and right edges of each line's shading beside a float, from
+/// the lines' text regions `(x, width)`: a region narrowed by the float on a
+/// side ends its shading there, out by the same outset as the paragraph's
+/// shading (`full`) has past the paragraph's box `para_box`.
+fn shading_strips(
+    full: (f32, f32),
+    para_box: (f32, f32),
+    (left_out, right_out): (f32, f32),
+    regions: &[(f32, f32)],
+) -> Vec<(f32, f32)> {
+    regions
+        .iter()
+        .map(|&(x, w)| {
+            let left = if x > para_box.0 + 0.01 {
+                x - left_out
+            } else {
+                full.0
+            };
+            let right = if x + w < para_box.1 - 0.01 {
+                x + w + right_out
+            } else {
+                full.1
+            };
+            (left, right)
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -123,6 +138,7 @@ fn render_para_textbox(
         anchor.drawing_top(tb.on_line, tb.v_from_line),
         &mut shape_content,
         &mut pb.gradient_specs,
+        &mut pb.change_bars,
         ctx,
         &mut pb.links,
         &mut pb.tags,
@@ -165,7 +181,7 @@ pub(super) fn render_paragraph_block(
         && !para
             .frame_props
             .as_ref()
-            .is_some_and(|fp| frame_beside_text(fp, sp))
+            .is_some_and(|fp| frame_beside_text(fp, sp, state.pb.sheet()))
     {
         state.global_block_idx += 1;
         return true;
@@ -508,20 +524,28 @@ pub(super) fn render_paragraph_block(
     let mut own_textbox_zones: Vec<FloatZone> = if text_empty {
         Vec::new()
     } else {
-        textbox_zones(para, sp, (col_x, col_w), text_width, pre_anchor, ctx)
+        textbox_zones(
+            para,
+            sp,
+            (col_x, col_w),
+            text_width,
+            pre_anchor,
+            ctx,
+            state.pb.sheet(),
+        )
     };
     let own_picture = para
         .floating_images
         .iter()
         .filter(|fi| !text_empty && wraps_here(fi))
-        .find(|fi| wraps_in_column(fi, sp, col_x, col_w, text_width));
+        .find(|fi| wraps_in_column(fi, sp, col_x, col_w, text_width, state.pb.sheet()));
     // The previous paragraph may have re-wrapped around this float and
     // grown; the float stays where that look-ahead anchored it
     // (peeked here, taken below).
     let own_zone = match own_picture {
         Some(fi) => Some(FloatZone::for_float(
             fi,
-            resolve_fi_x(fi, sp, col_x, col_w, text_width),
+            resolve_fi_x(fi, sp, col_x, col_w, text_width, state.pb.sheet()),
             pre_anchor.fi_y_top(fi, sp),
         )),
         None if !own_textbox_zones.is_empty() => Some(own_textbox_zones.remove(0)),
@@ -577,14 +601,14 @@ pub(super) fn render_paragraph_block(
                     fi.v_position,
                     VerticalPosition::Offset(_) | VerticalPosition::AlignTop
                 )
-                && wraps_in_column(fi, sp, col_x, col_w, text_width)
+                && wraps_in_column(fi, sp, col_x, col_w, text_width, state.pb.sheet())
                 // Only a float text can sit beside: Word wraps the
                 // preceding paragraph next to case41 p3's centred
                 // picture (64.8pt free on each side) but leaves
                 // brazilian p9's caption alone above a figure with
                 // 37.5pt beside it. ponytail: 48pt threshold, two
                 // calibration points.
-                && positioning::side_gaps(fi, sp, col_x, col_w, text_width)
+                && positioning::side_gaps(fi, sp, col_x, col_w, text_width, state.pb.sheet())
                     .is_some_and(|(left, right)| left.max(right) >= 48.0)
         };
         // Find the anchor first: the paragraphs between are only measured when
@@ -616,8 +640,10 @@ pub(super) fn render_paragraph_block(
                 let Some(Block::Paragraph(np)) = section_blocks.get(block_idx + j) else {
                     unreachable!("the scan above only passes paragraphs");
                 };
-                between +=
-                    gaps[j - 1] + line_count(np, ctx, col_w).max(1) as f32 * plain_line_h(np, ctx);
+                let at = block_idx + j;
+                between += gaps[j - 1]
+                    + line_count(np, ctx, col_w).max(1) as f32 * plain_line_h(np, ctx)
+                    + helpers::border_bands(np, adjacent_para(at - 1), adjacent_para(at + 1));
             }
             (fi, between + gaps[k - 1], block_idx + k)
         });
@@ -634,8 +660,14 @@ pub(super) fn render_paragraph_block(
                     ..Default::default()
                 },
             );
-            let anchor_top = state.pb.slot_top - inter_gap - full_lines.len() as f32 * line_h - gap;
-            let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+            // Borders above the anchor push it down like any other height
+            // (Word examples: a picture 35.75pt below its anchor, which follows
+            // paragraphs with an 8.75pt top border band, keeps its distance to
+            // the anchor's text whether one or two such bands precede it).
+            let own_bands = helpers::border_bands(para, prev_para, next_para);
+            let anchor_top =
+                state.pb.slot_top - inter_gap - full_lines.len() as f32 * line_h - own_bands - gap;
+            let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, state.pb.sheet());
             let fi_y_top = match fi.v_position {
                 VerticalPosition::Offset(o) => anchor_top - o,
                 _ => anchor_top,
@@ -652,8 +684,9 @@ pub(super) fn render_paragraph_block(
                 // Word treats the last line's space-after as part of that line
                 // when testing overlap, so the zone reaches up through the gap
                 // for this paragraph's geometry (restored after the lines are
-                // built).
-                zone.top_y += first_gap;
+                // built), and through its borders, which that geometry leaves
+                // out.
+                zone.top_y += first_gap + own_bands;
                 state.pb.float_zone = Some(zone);
                 lookahead = Some((anchor_top, true_top, anchor_block));
             }
@@ -668,10 +701,10 @@ pub(super) fn render_paragraph_block(
         para.floating_images
             .iter()
             .filter(|fi| fi.wrap_type.wraps_beside() && wraps_here(fi))
-            .filter(|fi| !image_blocks_band(fi, sp, col_x, col_w, text_width))
+            .filter(|fi| !image_blocks_band(fi, sp, col_x, col_w, text_width, state.pb.sheet()))
             .skip(usize::from(own_picture.is_some()))
             .map(|fi| {
-                let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+                let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, state.pb.sheet());
                 let fi_y_top = pre_anchor.fi_y_top(fi, sp);
                 FloatZone::for_float(fi, fi_x, fi_y_top)
             })
@@ -695,6 +728,15 @@ pub(super) fn render_paragraph_block(
         Option<Vec<DualRegion>>,
     ) = if let Some(fz) = state.pb.float_zone.as_ref() {
         let eff_top = state.pb.slot_top - inter_gap;
+        // ponytail: only multiple spacing is probed; exact, at-least and grid
+        // lines count whole.
+        let leading = match effective_ls {
+            LineSpacing::Auto(_) if !grid_snapped => {
+                helpers::spacing_leading(line_h, font_size, tallest_lhr)
+            }
+            _ => 0.0,
+        };
+        let box_h = positioning::float_overlap_h(line_h, leading, ctx.compat_mode);
         if !extra_float_zones.is_empty() {
             // Multiple wrapping floats on one paragraph: subtract every
             // float's exclusion span per line, keep to the sides each
@@ -728,17 +770,10 @@ pub(super) fn render_paragraph_block(
                     let mut float_edges: Vec<f32> = Vec::new();
                     let mut overlapped = false;
                     for z in &zones {
-                        let partial_overlap = z.para_relative || z.polygon_pts.is_some();
-                        // Require the line to dip >20% of its height below
-                        // the zone top before counting as in-zone, matching
-                        // the symmetric bottom_threshold. Without this, a
-                        // caption line directly above a float offset down by
-                        // ~a line height got flagged in-zone and wrapped to
-                        // one word per line (annotation #120).
-                        let in_zone = if partial_overlap {
-                            line_bottom < z.top_y - line_h * 0.2
-                        } else {
+                        let in_zone = if z.from_table {
                             line_top <= z.top_y
+                        } else {
+                            z.reached_by(line_top, line_h, box_h)
                         };
                         let bottom_threshold = if z.from_table {
                             z.bottom_y + line_h * 0.2
@@ -843,16 +878,10 @@ pub(super) fn render_paragraph_block(
                 fz.bottom_y
             };
             // A line starting just above a float can still intersect it.
-            // Apply the same overlap threshold to rectangular table zones
-            // as to paragraph-relative images and polygon zones.
             for i in 0..max_lines {
                 let line_top = eff_top - i as f32 * line_h;
                 let line_bottom = line_top - line_h;
-                // See annotation #120: require >20% line-height overlap
-                // (symmetric with bottom_threshold) so a caption line
-                // directly above a downward-offset float is not wrongly
-                // squeezed into the float's side margin.
-                let in_zone = line_bottom < fz.top_y - line_h * 0.2;
+                let in_zone = fz.reached_by(line_top, line_h, box_h);
                 if in_zone && line_top > bottom_threshold {
                     let (ex_left, ex_right) =
                         fz.exclusion_in_band(line_top.min(fz.top_y), line_bottom);
@@ -888,13 +917,14 @@ pub(super) fn render_paragraph_block(
                         // BothSides: provide both regions
                         let (rx, rw) = right_of_float;
                         let rw = if narrow(sr) { 0.0 } else { rw };
+                        let (line, regions) = both_sides_regions((lx, lw), (rx, rw));
                         if let Some(ref mut d) = dual {
-                            d.push((lx, lw, rx, rw));
+                            d.push(regions);
                         }
                         // Single-region geometry always stores the
                         // LEFT region — render_paragraph_lines uses
                         // this for left-chunk x positioning.
-                        geom.push((lx, lw));
+                        geom.push(line);
                     } else {
                         match wrap_side(fz.wrap_text, sl, sr) {
                             Some(true) => {
@@ -916,7 +946,15 @@ pub(super) fn render_paragraph_block(
                     }
                 }
             }
-            (Some(geom), dual)
+            // Lines that each kept one region (`both_sides_regions` dropped
+            // the empty strip left of the float) break as single-region lines
+            // do, a word too wide for the strip moving below it whole
+            // (greensboro_partnership_brochure's no-break spaces).
+            let one_region = |d: &Vec<DualRegion>| {
+                d.iter().all(|&(_, _, _, rw)| rw <= 0.0)
+                    && d.iter().any(|&(x, ..)| x > col_x + para.indent_left)
+            };
+            (Some(geom), dual.filter(|d| !one_region(d)))
         }
     } else {
         (None, None)
@@ -1021,7 +1059,7 @@ pub(super) fn render_paragraph_block(
                 if fi_y_bottom > slot_top + 2.0 || fi_y_top < slot_top - 40.0 {
                     return None;
                 }
-                let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+                let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, state.pb.sheet());
                 Some((fi_x - col_x, fi_x + fi.image.display_width - col_x))
             })
             .collect()
@@ -1252,7 +1290,8 @@ pub(super) fn render_paragraph_block(
                 geom: Option<&[(f32, f32)]>,
                 total: usize,
                 tag: usize,
-                grid: Option<layout::LineGrid>| {
+                grid: Option<layout::LineGrid>,
+                band: Option<(f32, f32, f32, f32)>| {
         render_paragraph_lines(
             &mut pb.content,
             lines,
@@ -1268,6 +1307,7 @@ pub(super) fn render_paragraph_block(
             text_hanging,
             ctx.fonts,
             &mut pb.gradient_specs,
+            &mut pb.change_bars,
             RenderOpts {
                 first_line_index: first_idx,
                 line_geometry: geom,
@@ -1279,10 +1319,15 @@ pub(super) fn render_paragraph_block(
                     right_x,
                     font: ln_font.clone(),
                     color: ln_color,
+                    text_left: col_x + para.indent_left,
                 }),
                 link_tags: Some(LinkTagger::new(&mut pb.tags, pb.all_contents.len(), tag)),
+                // ponytail: body and cell paragraphs; text boxes and headers keep the text box
+                exact_line: matches!(effective_ls, LineSpacing::Exact(_)).then_some(line_h),
                 picture_clip: None,
+                effects_band: band,
                 line_grid: grid,
+                page_width: sp.page_width,
             },
         );
     };
@@ -1315,9 +1360,10 @@ pub(super) fn render_paragraph_block(
     // A shorter one sits on the baseline of a full line of the mark's
     // font (indigenous_innovation's 2.25pt rule under the title). Taller
     // than a natural line is enough for the leading: a 30pt picture under
-    // 3 × 13.8pt lines is 57.6pt in Word, not 41.4. Charts and an inline
-    // shape alone on its line are pictures too (torture_test: Word's next
-    // line is 2.09pt lower than the chart's bottom).
+    // 3 × 13.8pt lines is 57.6pt in Word, not 41.4. Charts, inline SmartArt
+    // and an inline shape alone on its line are pictures too (torture_test:
+    // Word's next line is 2.09pt lower than the chart's bottom;
+    // vaccines_history_chapter's timeline keeps 0.2 × its 10pt mark's line).
     // Markup view: an inserted picture keeps its run's descent below it like
     // the underlined text it is; a short one then sits on the text baseline
     // instead of the line's foot (Word for Mac probe p22d). An at-least
@@ -1331,10 +1377,11 @@ pub(super) fn render_paragraph_block(
     // Modern Word swaps the inline layout axes in the nearest quarter-turn
     // quadrant; it does not reserve the exact oblique bounding rectangle.
     let swap_axes = ctx.compat_mode >= 15
-        && para.image.as_ref().is_some_and(|img| {
-            (img.rotation_deg.rem_euclid(360.0) + 45.0).rem_euclid(180.0) >= 90.0
-        });
-    let mut content_h = if para.inline_chart.is_some() {
+        && para
+            .image
+            .as_ref()
+            .is_some_and(|img| crate::model::quarter_turn(img.rotation_deg));
+    let mut content_h = if para.inline_chart.is_some() || !para.smartart.is_empty() {
         picture_line_h(para.content_height)
     } else if let Some(img) = &para.image {
         let image_height = if swap_axes {
@@ -1347,7 +1394,7 @@ pub(super) fn render_paragraph_block(
         // logo in a Times New Roman 16 run (an 18.4pt line, two 18pt cells)
         // takes one cell in Word.
         let picture_h = if grid_snapped {
-            layout::picture_grid_cells(image_height + inserted_descent, sp.line_pitch)
+            layout::grid_cells(image_height + inserted_descent, sp.line_pitch)
         } else {
             picture_line_h(image_height)
         };
@@ -1467,11 +1514,9 @@ pub(super) fn render_paragraph_block(
     content_h += float_drop;
 
     // A band keeps the lines out by itself (`step_below_bands`).
-    for fi in para
-        .floating_images
-        .iter()
-        .filter(|fi| wraps_here(fi) && !image_blocks_band(fi, sp, col_x, col_w, text_width))
-    {
+    for fi in para.floating_images.iter().filter(|fi| {
+        wraps_here(fi) && !image_blocks_band(fi, sp, col_x, col_w, text_width, state.pb.sheet())
+    }) {
         let reserve = match fi.wrap_type {
             WrapType::TopAndBottom => true,
             // wrapSquare/Tight with a usable side strip: content (even empty
@@ -1480,7 +1525,9 @@ pub(super) fn render_paragraph_block(
             // strips). With no usable strip (sample500kB: image width ==
             // column width) Word stacks everything below the float, which
             // reserving the image height in the anchor reproduces.
-            WrapType::Square | WrapType::Tight => no_strip_beside(fi, sp, col_x, col_w, text_width),
+            WrapType::Square | WrapType::Tight => {
+                no_strip_beside(fi, sp, col_x, col_w, text_width, state.pb.sheet())
+            }
             WrapType::Through => false,
             WrapType::None => false,
         };
@@ -1490,7 +1537,10 @@ pub(super) fn render_paragraph_block(
             }
             _ => fi.dist_top + fi.image.display_height + fi.dist_bottom,
         };
-        if reserve && !text_empty && leading_full_width_picture(fi, sp, col_x, col_w, text_width) {
+        if reserve
+            && !text_empty
+            && leading_full_width_picture(fi, sp, col_x, col_w, text_width, state.pb.sheet())
+        {
             float_overflow_h = float_overflow_h.max(fi_h);
         } else if reserve {
             // Wide images block all text — add to content_h. An empty anchor
@@ -1502,7 +1552,7 @@ pub(super) fn render_paragraph_block(
             let content_top = state.pb.slot_top - inter_gap;
             let zone = FloatZone::for_float(
                 fi,
-                resolve_fi_x(fi, sp, col_x, col_w, text_width),
+                resolve_fi_x(fi, sp, col_x, col_w, text_width, state.pb.sheet()),
                 pre_anchor.fi_y_top(fi, sp),
             );
             // ponytail: only a float that starts at or below the paragraph top,
@@ -1559,8 +1609,10 @@ pub(super) fn render_paragraph_block(
             && !hangs_below_anchor(tb, para, col_w, ctx)
             && match tb.wrap_type {
                 WrapType::TopAndBottom => true,
-                WrapType::Square => textbox_room_beside(tb, para, sp, (col_x, col_w), text_width)
-                    .is_some_and(|room| room < MIN_EMPTY_STRIP),
+                WrapType::Square => {
+                    textbox_room_beside(tb, para, sp, (col_x, col_w), text_width, state.pb.sheet())
+                        .is_some_and(|room| room < MIN_EMPTY_STRIP)
+                }
                 _ => false,
             };
         if reserve {
@@ -1609,7 +1661,7 @@ pub(super) fn render_paragraph_block(
                 }
             }
         } else if tb.v_relative_from == VRelativeFrom::Paragraph
-            && textbox_wraps_beside(tb, para, sp, (col_x, col_w), text_width)
+            && textbox_wraps_beside(tb, para, sp, (col_x, col_w), text_width, state.pb.sheet())
         {
             // Like a picture text wraps beside: only the page break counts
             // it (Word example: an empty anchor 40pt above the bottom margin
@@ -1653,11 +1705,7 @@ pub(super) fn render_paragraph_block(
     // The top border's band sits inside the paragraph, like the bottom one
     // (`bdr_bottom_extent`): case17's 0.5pt and 1pt boxes start their band at
     // the paragraph top and their text `space` below its lower edge.
-    let bdr_top_pad = if prev_borders_match {
-        0.0
-    } else {
-        border_band(para.borders.top.as_ref())
-    };
+    let bdr_top_pad = helpers::top_border_band(para, prev_borders_match);
     let bdr_top_half_band = if prev_borders_match {
         0.0
     } else {
@@ -1667,6 +1715,19 @@ pub(super) fn render_paragraph_block(
     let bdr_bottom_pad = bottom_band.0 + bottom_bdr.map_or(0.0, |b| b.extent() / 2.0);
     // Full extent of bottom border below content (to border bottom edge)
     let bdr_bottom_extent = bottom_band.1;
+    // A part that ends a page leaves room for the paragraph's bottom band
+    // there, though nothing is drawn in it; in a group going on, down to the
+    // between border, the space below it being the next paragraph's (Word
+    // probes 2026-12-05: a 12pt bottom space or a between band moves the
+    // page's last line on, a 1pt space does not). Compat 15 reserves none
+    // (the same probes in compat 15, split15/ps_b and ps_c).
+    let split_bottom_reserve = if ctx.compat_mode >= 15 {
+        0.0
+    } else if bottom_collapses {
+        bdr_bottom_pad + bottom_bdr.map_or(0.0, |b| b.extent() / 2.0)
+    } else {
+        bdr_bottom_extent
+    };
 
     // Word measures the bottom border `space` attribute from
     // the full line-height content bottom, not from the text
@@ -1718,7 +1779,7 @@ pub(super) fn render_paragraph_block(
         let single_h = tallest_lhr
             .map(|r| font_size * r)
             .unwrap_or(font_size * 1.2);
-        (line_h - single_h).max(0.0)
+        hanging_lead(line_h, single_h, grid_snapped)
     } else {
         0.0
     };
@@ -1847,19 +1908,19 @@ pub(super) fn render_paragraph_block(
             &[],
             &chain_notes,
             &state.pb.footnote_ids_set,
-            if opens_note_area {
+            if opens_note_area && state.pb.note_flow.is_none() {
                 ctx.note_separator.height
             } else {
                 0.0
             },
-            |id| footnote_height(id, &doc.footnotes, ctx, col_geometry[state.current_col].1),
+            |id| super::note_charge(state, doc, ctx, col_geometry, id),
         );
         // A chain no page can hold starts on a new page and flows from
         // there: its later paragraphs keep only their own link to the next,
         // or each would strand on a page of its own (a bibliography of
         // Heading 3 entries opens page 3 in Word, the rest follows, each
         // entry still with its successor's first lines).
-        let page_h = effective_slot_top(sp, false, state.pb.page_num(ctx.sections), ctx)
+        let page_h = effective_slot_top(sp, false, state.pb.hf_page(ctx.sections), ctx)
             - state.effective_margin_bottom;
         let inside_chain = block_idx
             .checked_sub(1)
@@ -1947,6 +2008,7 @@ pub(super) fn render_paragraph_block(
         fit >= if para.widow_control { 2 } else { 1 }
     };
     let split_note = if para_fn_extra > 0.0
+        && state.pb.note_flow.is_none()
         && !fits_with_notes(para_fn_extra)
         && (keep_next_extra > 0.0 || !body_splits())
     {
@@ -2027,7 +2089,12 @@ pub(super) fn render_paragraph_block(
             lines_h += gaps - planned_gaps;
             planned_gaps = gaps;
         }
-        let available = state.pb.slot_top - inter_gap - text_drop - state.effective_margin_bottom;
+        let available = state.pb.slot_top
+            - inter_gap
+            - text_drop
+            - bdr_top_pad
+            - split_bottom_reserve
+            - state.effective_margin_bottom;
         let mut lines_that_fit = fit_in(
             &lines,
             &line_fn_extra,
@@ -2060,10 +2127,9 @@ pub(super) fn render_paragraph_block(
         let leading_picture_keeps_text = content_h
             <= sp.page_height - sp.margin_top - sp.margin_bottom
             && text_would_split
-            && para
-                .floating_images
-                .iter()
-                .any(|fi| leading_full_width_picture(fi, sp, col_x, col_w, text_width));
+            && para.floating_images.iter().any(|fi| {
+                leading_full_width_picture(fi, sp, col_x, col_w, text_width, state.pb.sheet())
+            });
         if para.keep_lines || leading_picture_keeps_text {
             lines_that_fit = 0;
         }
@@ -2073,7 +2139,7 @@ pub(super) fn render_paragraph_block(
             let first_part = &lines[..lines_that_fit];
             state.pb.slot_top -= inter_gap;
             let bookmark_top = state.pb.slot_top;
-            layout::set_change_bar_extension(
+            state.pb.change_bars.set_extension(
                 own_space_before(inter_gap, state.prev_space_after),
                 effective_space_after,
             );
@@ -2089,7 +2155,58 @@ pub(super) fn render_paragraph_block(
             } else {
                 first_baseline_offset
             };
-            let baseline_y = state.pb.slot_top - baseline_offset - text_drop;
+            let baseline_y = state.pb.slot_top - bdr_top_pad - baseline_offset - text_drop;
+            let rule_page_top = |pb: &super::PageBuilder| {
+                sp.page_height
+                    + ctx
+                        .valign_offsets
+                        .get(pb.all_contents.len())
+                        .copied()
+                        .unwrap_or(0.0)
+            };
+            {
+                let part_top = state.pb.slot_top;
+                let lines_bottom = part_top
+                    - bdr_top_pad
+                    - text_drop
+                    - lines_height(first_part, line_h, para_metrics);
+                let joins_above = if prev_borders_match { inter_gap } else { 0.0 };
+                let shade_joins =
+                    prev_borders_match && prev_para.is_some_and(|pp| pp.shading == para.shading);
+                let page_top = rule_page_top(&state.pb);
+                let mut y = part_top - bdr_top_pad - text_drop;
+                let part_lines: Vec<(f32, f32, f32, f32)> = poly_line_geom
+                    .as_deref()
+                    .map(|g| {
+                        first_part
+                            .iter()
+                            .zip(g)
+                            .map(|(l, &(x, w))| {
+                                let adv =
+                                    lines_height(std::slice::from_ref(l), line_h, para_metrics);
+                                y -= adv;
+                                (x, w, y + adv, y)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                paint_split_part(
+                    &mut state.pb.content,
+                    para,
+                    (col_x, col_w),
+                    page_top,
+                    SplitPart {
+                        lines: part_lines,
+                        shade: (
+                            part_top + if shade_joins { inter_gap } else { 0.0 },
+                            lines_bottom,
+                        ),
+                        top_rule: (!prev_borders_match).then_some(part_top - bdr_top_half_band),
+                        bottom_rule: None,
+                        sides: (part_top - bdr_top_half_band + joins_above, lines_bottom),
+                    },
+                );
+            }
 
             // Its text boxes hang from its top on this page, as an unsplit
             // paragraph's do.
@@ -2113,7 +2230,15 @@ pub(super) fn render_paragraph_block(
             let label_y =
                 layout::first_drawn_baseline(baseline_y, first_part, para_ascent, grid, false);
             state.pb.begin_para_tags(tags, |content| {
-                render_list_label(content, para, ctx.fonts, label_x, label_y, font_size)
+                render_list_label(
+                    content,
+                    para,
+                    ctx.fonts,
+                    label_x,
+                    label_y,
+                    font_size,
+                    sp.page_width,
+                )
             });
 
             draw(
@@ -2127,26 +2252,31 @@ pub(super) fn render_paragraph_block(
                 lines.len(),
                 tag,
                 grid,
+                Some(line_render::effects_band(
+                    sp.page_width,
+                    bookmark_top + own_space_before(inter_gap, state.prev_space_after),
+                    bookmark_top
+                        - bdr_top_pad
+                        - text_drop
+                        - lines_height(first_part, line_h, para_metrics),
+                )),
             );
             state.pb.end_tag();
 
             // Floats anchored before the paragraph's last text hang from its
             // top on this page, like an unsplit paragraph's (the split path
             // returns before the ordinary float rendering below).
-            let (leading, leading_names, leading_effects) = float_subset(
-                &para.floating_images,
-                &images.floating_image_pdf_names,
-                &images.effect_floating_names,
-                state.global_block_idx,
-                |fi| !blank_after(&para.runs, fi.anchor_run),
-            );
-            if !leading.is_empty() {
+            let leading =
+                |fi: &crate::model::FloatingImage| !blank_after(&para.runs, fi.anchor_run);
+            if para.floating_images.iter().any(leading) {
                 let page = state.pb.all_contents.len();
+                let sheet = state.pb.sheet();
                 render_floating_images(
-                    &leading,
+                    &para.floating_images,
+                    leading,
                     state.global_block_idx,
-                    &leading_names,
-                    &leading_effects,
+                    &images.floating_image_pdf_names,
+                    &images.effect_floating_names,
                     sp,
                     col_x,
                     col_w,
@@ -2156,6 +2286,7 @@ pub(super) fn render_paragraph_block(
                     &mut state.pb.deferred_shapes,
                     &mut state.pb.tags,
                     page,
+                    sheet,
                 );
             }
 
@@ -2167,7 +2298,8 @@ pub(super) fn render_paragraph_block(
             }
 
             // The column ends below the lines that stay (its separator reaches them).
-            state.pb.slot_top -= text_drop + lines_height(first_part, line_h, para_metrics);
+            state.pb.slot_top -=
+                bdr_top_pad + text_drop + lines_height(first_part, line_h, para_metrics);
             bookmarks::mark(
                 &mut state.pb.links,
                 &para.bookmarks,
@@ -2192,13 +2324,13 @@ pub(super) fn render_paragraph_block(
             // fifth page). Full-width pictures also keep following visible
             // text below them, while intervening empty marks may occupy
             // the space above.
-            let (trailing, trailing_names, trailing_effects) = float_subset(
-                &para.floating_images,
-                &images.floating_image_pdf_names,
-                &images.effect_floating_names,
-                state.global_block_idx,
-                |fi| blank_after(&para.runs, fi.anchor_run),
-            );
+            let is_trailing =
+                |fi: &crate::model::FloatingImage| blank_after(&para.runs, fi.anchor_run);
+            let trailing: Vec<&crate::model::FloatingImage> = para
+                .floating_images
+                .iter()
+                .filter(|fi| is_trailing(fi))
+                .collect();
             let unlined_refs: Vec<u32> = run_refs
                 .iter()
                 .copied()
@@ -2240,7 +2372,7 @@ pub(super) fn render_paragraph_block(
                 let mut fit = fit_in(
                     remaining,
                     &fn_extra,
-                    state.pb.slot_top - state.effective_margin_bottom,
+                    state.pb.slot_top - state.effective_margin_bottom - split_bottom_reserve,
                     state.pb.col_fn_reserved > 0.0,
                 );
                 if para.widow_control && fit < remaining.len() {
@@ -2279,7 +2411,8 @@ pub(super) fn render_paragraph_block(
                 if last_fragment
                     && let Some(fi) = trailing.iter().find(|fi| fi.wrap_type.wraps_beside())
                 {
-                    let fi_x = resolve_fi_x(fi, sp, rest_col_x, rest_col_w, text_width);
+                    let fi_x =
+                        resolve_fi_x(fi, sp, rest_col_x, rest_col_w, text_width, state.pb.sheet());
                     let zone = FloatZone::for_float(fi, fi_x, anchor.fi_y_top(fi, sp));
                     let mut y = state.pb.slot_top;
                     let mut first_in = None;
@@ -2337,11 +2470,13 @@ pub(super) fn render_paragraph_block(
                 let last_fragment = last_fragment && fit >= remaining.len();
                 if last_fragment {
                     let page = state.pb.all_contents.len();
+                    let sheet = state.pb.sheet();
                     render_floating_images(
-                        &trailing,
+                        &para.floating_images,
+                        is_trailing,
                         state.global_block_idx,
-                        &trailing_names,
-                        &trailing_effects,
+                        &images.floating_image_pdf_names,
+                        &images.effect_floating_names,
                         sp,
                         rest_col_x,
                         rest_col_w,
@@ -2351,6 +2486,7 @@ pub(super) fn render_paragraph_block(
                         &mut state.pb.deferred_shapes,
                         &mut state.pb.tags,
                         page,
+                        sheet,
                     );
                 }
                 // Full-width pictures keep following visible text below them,
@@ -2359,7 +2495,12 @@ pub(super) fn render_paragraph_block(
                     && trailing.iter().all(|fi| {
                         fi.wrap_type.wraps_beside()
                             && offset_picture_without_strip(
-                                fi, sp, rest_col_x, rest_col_w, text_width,
+                                fi,
+                                sp,
+                                rest_col_x,
+                                rest_col_w,
+                                text_width,
+                                state.pb.sheet(),
                             )
                             && resolve_fi_y_top(fi, sp, state.pb.slot_top)
                                 - fi.image.display_height
@@ -2367,8 +2508,15 @@ pub(super) fn render_paragraph_block(
                                 >= state.effective_margin_bottom
                     });
                 if trailing_images_fit {
-                    for fi in &trailing {
-                        let x = resolve_fi_x(fi, sp, rest_col_x, rest_col_w, text_width);
+                    for &fi in &trailing {
+                        let x = resolve_fi_x(
+                            fi,
+                            sp,
+                            rest_col_x,
+                            rest_col_w,
+                            text_width,
+                            state.pb.sheet(),
+                        );
                         let top = resolve_fi_y_top(
                             fi,
                             sp,
@@ -2435,6 +2583,81 @@ pub(super) fn render_paragraph_block(
                     }
                     _ => segments.push((0, chunk.len(), rest_text_x, rest_text_width, baseline_y2)),
                 }
+                {
+                    let part_top = state.pb.slot_top;
+                    let lines_bottom =
+                        part_top - lines_height(chunk, line_h, para_metrics) - extra_drop;
+                    let ends = start + chunk.len() >= lines.len();
+                    let box_bottom = lines_bottom - bdr_bottom_pad;
+                    let part = if ends {
+                        SplitPart {
+                            lines: Vec::new(),
+                            shade: (
+                                part_top,
+                                lines_bottom
+                                    - if bottom_collapses {
+                                        bottom_band.0
+                                    } else {
+                                        bdr_bottom_pad
+                                    },
+                            ),
+                            top_rule: None,
+                            bottom_rule: bottom_bdr.map(|b| (b, box_bottom)),
+                            sides: (
+                                part_top,
+                                box_bottom
+                                    - if bottom_collapses {
+                                        bdr_bottom_extent - bdr_bottom_pad
+                                    } else {
+                                        0.0
+                                    },
+                            ),
+                        }
+                    } else {
+                        SplitPart {
+                            lines: Vec::new(),
+                            shade: (part_top, lines_bottom),
+                            top_rule: None,
+                            bottom_rule: None,
+                            sides: (part_top, lines_bottom),
+                        }
+                    };
+                    let mut part = part;
+                    part.lines = segments
+                        .iter()
+                        .filter(|s| s.1 > s.0)
+                        .flat_map(|&(from, to, seg_x, seg_w, seg_baseline)| {
+                            let mut y = seg_baseline + baseline_offset2;
+                            chunk[from..to]
+                                .iter()
+                                .map(move |l| {
+                                    let adv =
+                                        lines_height(std::slice::from_ref(l), line_h, para_metrics);
+                                    y -= adv;
+                                    (seg_x, seg_w, y + adv, y)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let page_top = rule_page_top(&state.pb);
+                    paint_split_part(
+                        &mut state.pb.content,
+                        para,
+                        (rest_col_x, rest_col_w),
+                        page_top,
+                        part,
+                    );
+                }
+                // Each page's part clips its pictures' effects; the last part's
+                // box reaches the foot of its own space after.
+                let part_band = {
+                    let top = state.pb.slot_top;
+                    let mut bottom = top - lines_height(chunk, line_h, para_metrics) - extra_drop;
+                    if start + chunk.len() >= lines.len() {
+                        bottom -= bdr_bottom_pad + effective_space_after;
+                    }
+                    line_render::effects_band(sp.page_width, top, bottom)
+                };
                 state.pb.begin_tag(tag);
                 for &(from, to, seg_x, seg_w, seg_baseline) in segments.iter().filter(|s| s.1 > s.0)
                 {
@@ -2450,6 +2673,7 @@ pub(super) fn render_paragraph_block(
                         lines.len(),
                         tag,
                         grid,
+                        Some(part_band),
                     );
                     let top = seg_baseline + baseline_offset2;
                     bookmarks::mark(
@@ -2476,8 +2700,14 @@ pub(super) fn render_paragraph_block(
                 }
                 state.advance_column_or_page(col_count, sect_idx, sp, ctx);
             }
+            state.pb.slot_top -= bdr_bottom_extent;
+            state.prev_between_below = if bottom_collapses {
+                between_space(para)
+            } else {
+                0.0
+            };
             state.prev_space_after = effective_space_after;
-            layout::set_change_bar_extension(0.0, 0.0);
+            state.pb.change_bars.set_extension(0.0, 0.0);
 
             for id in para.runs.iter().filter_map(|r| r.endnote_id) {
                 state.pb.track_endnote(id);
@@ -2645,8 +2875,7 @@ pub(super) fn render_paragraph_block(
     // same rule for cells. ponytail: left-to-right paragraphs only.
     if !para.bidi {
         let first_width = lines.first().map_or(0.0, |l| l.left_content_width());
-        let slack = (para_text_width + text_hanging - first_width).max(0.0);
-        label_x += align_offset(para.alignment, slack);
+        label_x += text_align_offset(para.alignment, para_text_width + text_hanging, first_width);
     }
 
     // A floating table pushed onto a fresh page hands its anchor paragraph the
@@ -2691,9 +2920,11 @@ pub(super) fn render_paragraph_block(
             if fi.h_relative_from == crate::model::HRelativeFrom::Margin
                 && fi.wrap_type == WrapType::None
             {
-                let x = fi
-                    .h_position
-                    .place(page_sp.margin_left, page_sp.text_width(), fi.h_span());
+                let x = fi.h_position.on_page(state.pb.sheet()).place(
+                    page_sp.margin_left,
+                    page_sp.text_width(),
+                    fi.h_span(),
+                );
                 fi.h_relative_from = crate::model::HRelativeFrom::Page;
                 fi.h_position = crate::model::HorizontalPosition::Offset(x);
             }
@@ -2710,8 +2941,10 @@ pub(super) fn render_paragraph_block(
     // painting beneath them (annotation #191), and Word's z-order for
     // floating shapes spans paragraphs.
     let page = state.pb.all_contents.len();
+    let sheet = state.pb.sheet();
     render_floating_images(
         &render_images,
+        |_| true,
         state.global_block_idx,
         &images.floating_image_pdf_names,
         &images.effect_floating_names,
@@ -2724,6 +2957,7 @@ pub(super) fn render_paragraph_block(
         &mut state.pb.deferred_shapes,
         &mut state.pb.tags,
         page,
+        sheet,
     );
     for tb in &para.textboxes {
         render_para_textbox(
@@ -2763,14 +2997,60 @@ pub(super) fn render_paragraph_block(
             bdr_bottom_pad
         };
         let shd_bottom = state.pb.slot_top - bdr_top_pad - content_h.min(lines_h) - shd_bottom_pad;
+        // Word shades a line beside a float only over the strip the line
+        // takes, so a picture behind the text stays visible
+        // (russian_school_uniform_requirements: x 332.65–554.48 beside its
+        // picture, one line high each, 83.53–554.48 below it: the outsets of
+        // the full-width shading). ponytail: single-region lines only; a
+        // line with text on both sides, a hanging indent or a line moved
+        // below a float keeps the one rectangle.
+        let regions: Vec<(f32, f32)> = poly_line_geom
+            .as_deref()
+            .filter(|_| {
+                text_hanging <= 0.0
+                    && text_drop == 0.0
+                    && !blocked_lines.contains(&true)
+                    && lines.iter().all(|l| !l.float_skip && l.gap_after == 0.0)
+                    && poly_dual_geom
+                        .as_deref()
+                        .is_none_or(|d| d.iter().all(|&(_, _, _, rw)| rw <= 0.0))
+            })
+            .map(|g| g.iter().copied().take(lines.len().max(1)).collect())
+            .unwrap_or_default();
+        let para_box = (col_x + para.indent_left, col_x + col_w - para.indent_right);
+        let strips = shading_strips(
+            (shd_left, shd_right),
+            para_box,
+            (shd_left_outset, shd_right_outset),
+            &regions,
+        );
+        let rects: Vec<_> = if strips.iter().any(|&s| s != (shd_left, shd_right)) {
+            let advances: Vec<f32> = lines
+                .iter()
+                .skip(1)
+                .map(|l| l.pitch.unwrap_or(line_h))
+                .collect();
+            let first_h = (content_h.min(lines_h) - advances.iter().sum::<f32>()).max(0.0);
+            let (mut top, mut y) = (shd_top, state.pb.slot_top - bdr_top_pad - first_h);
+            let last = strips.len() - 1;
+            strips
+                .iter()
+                .enumerate()
+                .map(|(k, &(l, r))| {
+                    let rect = (l, r, top, if k == last { shd_bottom } else { y });
+                    top = y;
+                    y -= advances.get(k).copied().unwrap_or(0.0);
+                    rect
+                })
+                .collect()
+        } else {
+            vec![(shd_left, shd_right, shd_top, shd_bottom)]
+        };
         state.pb.content.save_state();
         fill_rgb(&mut state.pb.content, shd_color);
-        state.pb.content.rect(
-            shd_left,
-            shd_bottom,
-            shd_right - shd_left,
-            shd_top - shd_bottom,
-        );
+        for (l, r, t, b) in rects {
+            state.pb.content.rect(l, b, r - l, t - b);
+        }
         state.pb.content.fill_nonzero();
         state.pb.content.restore_state();
     }
@@ -2782,15 +3062,16 @@ pub(super) fn render_paragraph_block(
     // margin) never narrows text — installing its zone would only clobber a
     // still-active in-column zone from an earlier paragraph's float.
     let mut zones = Vec::new();
+    let sheet = state.pb.sheet();
     for fi in para
         .floating_images
         .iter()
-        .filter(|fi| wraps_in_column(fi, sp, col_x, col_w, text_width))
+        .filter(|fi| wraps_in_column(fi, sp, col_x, col_w, text_width, sheet))
     {
-        let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width);
+        let fi_x = resolve_fi_x(fi, sp, col_x, col_w, text_width, sheet);
         let fi_y_top = anchor.fi_y_top(fi, sp);
         zones.push(FloatZone::for_float(fi, fi_x, fi_y_top));
-        if !text_empty && leading_full_width_picture(fi, sp, col_x, col_w, text_width) {
+        if !text_empty && leading_full_width_picture(fi, sp, col_x, col_w, text_width, sheet) {
             let bottom = fi_y_top - fi.image.display_height - fi.dist_bottom;
             state.pb.lower_next_text_to(bottom);
         }
@@ -2802,6 +3083,7 @@ pub(super) fn render_paragraph_block(
         text_width,
         anchor,
         ctx,
+        state.pb.sheet(),
     ));
     state.pb.set_float_zones(zones);
 
@@ -2822,7 +3104,15 @@ pub(super) fn render_paragraph_block(
                 anchor.drawing_top(conn.on_line, conn.v_from_line),
                 |(_, top)| top,
             );
-        let (x, y) = positioning::connector_top_left(conn, sp, col_x, col_w, text_width, top);
+        let (x, y) = positioning::connector_top_left(
+            conn,
+            sp,
+            col_x,
+            col_w,
+            text_width,
+            top,
+            state.pb.sheet(),
+        );
         render_connector(conn, &mut shape_content, x, y);
         state.pb.deferred_shapes.push((conn.z_index, shape_content));
     }
@@ -2839,6 +3129,7 @@ pub(super) fn render_paragraph_block(
             col_x,
             col_w,
             text_width,
+            state.pb.sheet(),
         );
         let y = header_footer::resolve_tb_y_top(
             anchor.v_relative_from,
@@ -2866,6 +3157,11 @@ pub(super) fn render_paragraph_block(
             .push((anchor.z_index, shape_content));
     }
 
+    let effects_band = line_render::effects_band(
+        sp.page_width,
+        state.pb.slot_top + own_space_before(applied_inter_gap, state.prev_space_after),
+        state.pb.slot_top - bdr_top_pad - content_h - bdr_bottom_pad - effective_space_after,
+    );
     if let Some(ref ic) = para.inline_chart {
         let chart_x = col_x + align_offset(para.alignment, (col_w - ic.display_width).max(0.0));
         state.pb.figure_without_content(para, doc, None);
@@ -2913,18 +3209,16 @@ pub(super) fn render_paragraph_block(
             // spacing (Word probe: 2.25-12pt pictures under Arial 12 at single
             // and 1.5 lines).
             let turned = img.rotation_deg.abs() > 0.01;
-            let trim = if swap_axes { 0.0 } else { img.trimmed_width };
             let (box_w, box_h) = if swap_axes {
-                (img.display_height, img.display_width)
+                img.layout_size()
             } else {
-                (img.display_width + trim, img.display_height)
+                (img.box_width(), img.display_height)
             };
             let image_height = box_h + img.layout_extra_height;
             let bottom_depth = if grid_snapped && image_height + inserted_descent > line_h {
                 // Centred in its cells, whatever the text alignment (online
                 // probes: 31.65pt and 60pt pictures in 15.6pt cells).
-                let cells =
-                    layout::picture_grid_cells(image_height + inserted_descent, sp.line_pitch);
+                let cells = layout::grid_cells(image_height + inserted_descent, sp.line_pitch);
                 (cells - image_height - inserted_descent) / 2.0 + img.layout_extra_top + box_h
             } else if image_height + inserted_descent > line_h {
                 img.layout_extra_top + box_h
@@ -2947,10 +3241,9 @@ pub(super) fn render_paragraph_block(
             let start = para.indent_left + first;
             let room = col_w - start - para.indent_right - box_w;
             let box_x = col_x + start + align_offset(para.alignment, room.max(0.0));
-            let x = box_x
-                + (box_w - trim - img.display_width) / 2.0
-                + if swap_axes { 0.0 } else { img.effect_left };
+            let x = box_x + (box_w - img.trimmed_width - img.display_width) / 2.0 + img.effect_left;
             let y_bottom = box_bottom + (box_h - img.display_height) / 2.0;
+            let banded = line_render::push_clip(&mut state.pb.content, Some(effects_band));
             if turned {
                 state.pb.content.save_state();
                 // Legacy inline layout clips a turned picture to its original
@@ -2962,10 +3255,10 @@ pub(super) fn render_paragraph_block(
                 }
                 positioning::push_center_rotation(
                     &mut state.pb.content,
-                    box_x,
-                    box_bottom,
-                    box_w,
-                    box_h,
+                    x,
+                    y_bottom,
+                    img.display_width,
+                    img.display_height,
                     img.rotation_deg,
                 );
             }
@@ -2987,15 +3280,14 @@ pub(super) fn render_paragraph_block(
                 img.display_height,
                 img.clip_geometry.as_ref(),
             );
-            if let Some(sc) = img.stroke_color {
+            if let Some(outline) = img.outline {
                 shape_path::stroke_image_border(
                     &mut state.pb.content,
                     x,
                     y_bottom,
                     img.display_width,
                     img.display_height,
-                    sc,
-                    img.stroke_width,
+                    outline,
                     img.clip_geometry.as_ref(),
                 );
             }
@@ -3008,6 +3300,9 @@ pub(super) fn render_paragraph_block(
                 img_fx,
             );
             if turned {
+                state.pb.content.restore_state();
+            }
+            if banded {
                 state.pb.content.restore_state();
             }
             // Markup view: the inserted picture's revision underline, the run's
@@ -3043,17 +3338,19 @@ pub(super) fn render_paragraph_block(
         && para.mark_revised
         && !para.paragraph_mark_vanish
     {
-        layout::set_change_bar_extension(
+        state.pb.change_bars.set_extension(
             own_space_before(applied_inter_gap, state.prev_space_after),
             effective_space_after,
         );
         // Markup view: an empty paragraph with a revised mark gets its bar
         // (Word's bar runs unbroken over a decree's empty inserted paragraphs).
         let top = state.pb.slot_top - bdr_top_pad;
-        layout::record_change_bar(top - content_h, top);
-    } else if !lines.is_empty() || !para.list_label.is_empty() {
+        state.pb.change_bars.record(top - content_h, top);
+    } else if !lines.is_empty() || (!para.list_label.is_empty() && !para.paragraph_mark_vanish) {
         // An empty numbered paragraph still shows its label: uk_commercial's
         // "SCHEDULE 1" headings are empty paragraphs whose style numbers them.
+        // One whose mark is hidden shows nothing (slovak_public_procurement's
+        // vanished list items before "Článok V.").
         // When the document grid snaps line heights, align the first
         // baseline one linePitch below the slot top so text sits on
         // the grid rather than at a font-metric-dependent offset.
@@ -3063,7 +3360,7 @@ pub(super) fn render_paragraph_block(
             first_baseline_offset
         };
         let baseline_y = state.pb.slot_top - bdr_top_pad - baseline_offset - text_drop;
-        layout::set_change_bar_extension(
+        state.pb.change_bars.set_extension(
             own_space_before(applied_inter_gap, state.prev_space_after),
             effective_space_after,
         );
@@ -3073,7 +3370,15 @@ pub(super) fn render_paragraph_block(
         let label_y =
             layout::first_drawn_baseline(baseline_y, &lines, para_ascent, grid, lines.len() <= 1);
         state.pb.begin_para_tags(tags, |content| {
-            render_list_label(content, para, ctx.fonts, label_x, label_y, font_size)
+            render_list_label(
+                content,
+                para,
+                ctx.fonts,
+                label_x,
+                label_y,
+                font_size,
+                sp.page_width,
+            )
         });
 
         if !lines.is_empty() {
@@ -3088,6 +3393,7 @@ pub(super) fn render_paragraph_block(
                 lines.len(),
                 tags.1,
                 grid,
+                Some(effects_band),
             );
         }
         state.pb.end_tag();
@@ -3195,11 +3501,13 @@ pub(super) fn render_paragraph_block(
             right_x,
             font: ln_font.clone(),
             color: ln_color,
+            text_left: col_x + para.indent_left,
         }
         .number(
             &mut state.pb.content,
             0.0,
             mark_baseline,
+            sp.page_width,
             || None,
             &fonts,
             None,
@@ -3228,7 +3536,7 @@ pub(super) fn render_paragraph_block(
     }
     if !(text_empty && para.paragraph_mark_vanish) {
         state.prev_space_after = effective_space_after;
-        layout::set_change_bar_extension(0.0, 0.0);
+        state.pb.change_bars.set_extension(0.0, 0.0);
     }
 
     // Track footnotes referenced on this page
@@ -3292,9 +3600,112 @@ pub(super) fn render_paragraph_block(
     false
 }
 
+/// Where a paragraph splits across pages, each page's part is shaded and
+/// boxed on its own: down to its last line's box, the top border on the first
+/// part only, the bottom one (or the group's band below) on the last (Word
+/// online probes 2026-12-05: a 90-line boxed, shaded paragraph; no rule
+/// at the break, the side rules and fill end at the last line).
+struct SplitPart<'a> {
+    /// Fill from `shade.0` down to `shade.1`.
+    shade: (f32, f32),
+    /// Each line's text region and vertical span `(x, width, top, bottom)`:
+    /// a line beside a float is shaded over its strip only, as an unsplit
+    /// paragraph's (`shading_strips`); empty for one rectangle.
+    lines: Vec<(f32, f32, f32, f32)>,
+    /// The first part's top border, centred at this y.
+    top_rule: Option<f32>,
+    /// The last part's bottom border and the y it is centred at.
+    bottom_rule: Option<(&'a ParagraphBorder, f32)>,
+    /// The side borders' span.
+    sides: (f32, f32),
+}
+
+fn paint_split_part(
+    content: &mut Content,
+    para: &Paragraph,
+    (col_x, col_w): (f32, f32),
+    page_top: f32,
+    part: SplitPart<'_>,
+) {
+    let (box_left_in, box_right_in) = border_box_indents(para);
+    if let Some(shd_color) = para.shading {
+        let (l_out, r_out) = super::helpers::shading_outsets(&para.borders);
+        let (left, right) = (
+            col_x + box_left_in - l_out,
+            col_x + col_w - box_right_in + r_out,
+        );
+        let (top, bottom) = part.shade;
+        let para_box = (col_x + para.indent_left, col_x + col_w - para.indent_right);
+        let regions: Vec<(f32, f32)> = part.lines.iter().map(|l| (l.0, l.1)).collect();
+        let strips = shading_strips((left, right), para_box, (l_out, r_out), &regions);
+        content.save_state();
+        fill_rgb(content, shd_color);
+        if strips.iter().all(|&s| s == (left, right)) {
+            content.rect(left, bottom, right - left, top - bottom);
+        } else {
+            let last = strips.len() - 1;
+            for (k, (&(l, r), line)) in strips.iter().zip(&part.lines).enumerate() {
+                let t = if k == 0 { top } else { line.2 };
+                let b = if k == last { bottom } else { line.3 };
+                content.rect(l, b, r - l, t - b);
+            }
+        }
+        content.fill_nonzero();
+        content.restore_state();
+    }
+    let bdr = &para.borders;
+    let (l_out, r_out) = side_border_outsets(bdr, true);
+    let box_left = col_x + box_left_in - l_out;
+    let box_right = col_x + col_w - box_right_in + r_out;
+    let (h_left_ext, h_right_ext) = horizontal_border_ext(bdr);
+    let h_rule = |content: &mut Content, b: &ParagraphBorder, y: f32, inward: f32| {
+        let y = layout::rule_on_grid(y, page_top, b.extent());
+        stroke_border(
+            content,
+            b,
+            (box_left - h_left_ext, y),
+            (box_right + h_right_ext, y),
+            inward,
+        );
+    };
+    if let (Some(y), Some(b)) = (part.top_rule, &bdr.top) {
+        h_rule(content, b, y, -1.0);
+    }
+    if let Some((b, y)) = part.bottom_rule {
+        h_rule(content, b, y, 1.0);
+    }
+    let (top, bottom) = (
+        layout::rule_on_grid(part.sides.0, page_top, 0.0),
+        layout::rule_on_grid(part.sides.1, page_top, 0.0),
+    );
+    if let Some(b) = &bdr.left {
+        stroke_border(content, b, (box_left, top), (box_left, bottom), 1.0);
+    }
+    if let Some(b) = &bdr.right {
+        stroke_border(content, b, (box_right, top), (box_right, bottom), -1.0);
+    }
+}
+
+/// The leading a paragraph's last line may hang below the bottom margin: what
+/// lies below its text. A grid line centres the text in its cells, so only half
+/// its padding is below (Word: tokushima_judo's 10.5pt line in a 15.35pt cell
+/// keeps 0.1pt over the margin on the page; ningbo_tech_center's 16pt empty
+/// paragraph, 19.5pt in 31.2, is 6.9pt over and moves).
+fn hanging_lead(line_h: f32, text_h: f32, grid_snapped: bool) -> f32 {
+    let lead = (line_h - text_h).max(0.0);
+    if grid_snapped { lead / 2.0 } else { lead }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grid_line_hangs_only_the_padding_below_its_text() {
+        assert!((hanging_lead(15.35, 13.62, true) - 0.865).abs() < 1e-3);
+        assert!((hanging_lead(31.2, 19.53, true) - 5.835).abs() < 1e-3);
+        assert!((hanging_lead(15.87, 13.8, false) - 2.07).abs() < 1e-3);
+    }
 
     #[test]
     fn a_trailing_anchor_has_only_blank_runs_after_it() {
@@ -3315,5 +3726,39 @@ mod tests {
         );
         assert!(!blank_after(&runs, 2), "a break after the anchor is a line");
         assert!(!blank_after(&runs, 0));
+    }
+
+    #[test]
+    fn a_both_sides_line_without_a_left_strip_has_one_region() {
+        assert_eq!(
+            both_sides_regions((85.0, 0.0), (334.0, 218.75)),
+            ((334.0, 218.75), (334.0, 218.75, 0.0, 0.0))
+        );
+        assert_eq!(
+            both_sides_regions((72.0, 100.0), (334.0, 218.75)),
+            ((72.0, 100.0), (72.0, 100.0, 334.0, 218.75)),
+            "strips on both sides stay two regions"
+        );
+        assert_eq!(
+            both_sides_regions((72.0, 100.0), (334.0, 0.0)),
+            ((72.0, 100.0), (72.0, 100.0, 334.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn shading_beside_a_float_covers_the_line_strip() {
+        // russian_school_uniform_requirements: column 85.05–552.75, outsets
+        // 1.5 and 1.73; lines right of a picture start at 334.15.
+        let strips = shading_strips(
+            (83.55, 554.48),
+            (85.05, 552.75),
+            (1.5, 1.73),
+            &[(334.15, 218.6), (85.05, 467.7), (85.05, 300.0)],
+        );
+        let want = [(332.65, 554.48), (83.55, 554.48), (83.55, 386.78)];
+        assert_eq!(strips.len(), want.len());
+        for ((l, r), (wl, wr)) in strips.into_iter().zip(want) {
+            assert!((l - wl).abs() < 0.01 && (r - wr).abs() < 0.01, "{l} {r}");
+        }
     }
 }

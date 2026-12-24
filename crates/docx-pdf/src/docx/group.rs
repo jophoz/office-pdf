@@ -9,8 +9,9 @@
 use std::io::{Read, Seek};
 
 use crate::model::{
-    ConnectorShape, ConnectorType, EmbeddedImage, FloatingImage, GroupAlign, HRelativeFrom,
-    HorizontalPosition, Textbox, VRelativeFrom, VerticalPosition, WrapText, WrapType,
+    ConnectorShape, ConnectorType, EmbeddedImage, FloatingImage, GroupAlign, GroupVAlign,
+    HRelativeFrom, HorizontalPosition, Textbox, VRelativeFrom, VerticalPosition, WrapText,
+    WrapType,
 };
 
 use super::images::{
@@ -19,7 +20,7 @@ use super::images::{
 };
 use super::media::read_image_from_zip;
 use super::textbox::{find_sp_pr, is_connector_wsp, parse_connector_shape_node, parse_wsp_shape};
-use super::vml_object::{vml_frame_fill_image, vml_imagedata_props, vml_z_order};
+use super::vml_object::{vml_frame_fill_image, vml_imagedata_props, vml_off, vml_z_order};
 use super::vml_shape::{parse_vml_box_style, parse_vml_line, vml_style_prop};
 use super::{
     PIC_NS, ParseContext, REL_NS, VML_NS, WPC_NS, WPG_NS, WPS_NS, dml, emu_attr, parse_pt,
@@ -135,6 +136,8 @@ struct BaseAnchor {
     /// from the group's left edge wherever the alignment puts it.
     h_align: Option<(GroupAlign, f32)>,
     y: f32,
+    /// An aligned group's vertical alignment and height, as `h_align`.
+    v_align: Option<(GroupVAlign, f32)>,
     h_rel: HRelativeFrom,
     v_rel: VRelativeFrom,
     behind_doc: bool,
@@ -151,6 +154,13 @@ impl BaseAnchor {
         match self.h_align {
             Some((align, group_w)) => HorizontalPosition::InGroup { align, group_w, x },
             None => HorizontalPosition::Offset(self.x + x),
+        }
+    }
+
+    fn v_position(&self, y: f32) -> VerticalPosition {
+        match self.v_align {
+            Some((align, group_h)) => VerticalPosition::InGroup { align, group_h, y },
+            None => VerticalPosition::Offset(self.y + y),
         }
     }
 }
@@ -181,6 +191,12 @@ pub(super) fn parse_canvas_or_group<R: Read + Seek>(
             x: h_pos.offset_or_zero(),
             h_align: h_align.map(|a| (a, display_w)),
             y: v_pos.offset_or_zero(),
+            v_align: match v_pos {
+                VerticalPosition::AlignTop => Some((GroupVAlign::Top, display_h)),
+                VerticalPosition::AlignCenter => Some((GroupVAlign::Center, display_h)),
+                VerticalPosition::AlignBottom => Some((GroupVAlign::Bottom, display_h)),
+                _ => None,
+            },
             h_rel,
             v_rel,
             behind_doc,
@@ -207,7 +223,10 @@ pub(super) fn parse_canvas_or_group<R: Read + Seek>(
 
     let mut shapes = Vec::new();
     walk_group(root, root_transform, &base, ctx, &mut shapes);
-    if shapes.is_empty() {
+    // An empty inline canvas still takes its extent's line in Word
+    // (hertfordshire_schools_cross_country: an empty 243pt canvas pushes a table
+    // to the next page).
+    if shapes.is_empty() && is_anchor {
         return None;
     }
 
@@ -340,21 +359,11 @@ fn emit_wsp<R: Read + Seek>(
         return;
     }
     if let Some(shape) = parse_wsp_shape(wsp, ctx, (w, h)) {
-        out.push(RunDrawingResult::TextBox(Textbox {
-            width_pt: w,
-            height_pt: h,
-            h_position: base.h_position(x),
-            h_relative_from: base.h_rel,
-            v_offset_pt: base.y + y,
-            v_position: VerticalPosition::Offset(base.y + y),
-            v_relative_from: base.v_rel,
-            behind_doc: base.behind_doc,
-            z_index: base.z_index,
-            on_line: base.on_line,
-            in_group: true,
-            v_from_line: base.v_from_line,
-            ..shape
-        }));
+        out.push(RunDrawingResult::TextBox(group_textbox(
+            shape,
+            (x, y, w, h),
+            base,
+        )));
     }
 }
 
@@ -382,12 +391,30 @@ fn emit_pic<R: Read + Seek>(
     }
 }
 
+fn group_textbox(shape: Textbox, (x, y, w, h): (f32, f32, f32, f32), base: &BaseAnchor) -> Textbox {
+    Textbox {
+        width_pt: w,
+        height_pt: h,
+        h_position: base.h_position(x),
+        h_relative_from: base.h_rel,
+        v_offset_pt: base.y + y,
+        v_position: base.v_position(y),
+        v_relative_from: base.v_rel,
+        behind_doc: base.behind_doc,
+        z_index: base.z_index,
+        on_line: base.on_line,
+        in_group: true,
+        v_from_line: base.v_from_line,
+        ..shape
+    }
+}
+
 fn group_image(image: EmbeddedImage, x: f32, y: f32, base: &BaseAnchor) -> FloatingImage {
     FloatingImage {
         image,
         h_position: base.h_position(x),
         h_relative_from: base.h_rel,
-        v_position: VerticalPosition::Offset(base.y + y),
+        v_position: base.v_position(y),
         v_relative_from: base.v_rel,
         wrap_type: WrapType::None,
         wrap_text: WrapText::BothSides,
@@ -410,7 +437,7 @@ fn group_image(image: EmbeddedImage, x: f32, y: f32, base: &BaseAnchor) -> Float
 fn place_connector(conn: &mut ConnectorShape, x: f32, y: f32, base: &BaseAnchor) {
     conn.h_position = base.h_position(x);
     conn.h_relative_from = base.h_rel;
-    conn.v_position = VerticalPosition::Offset(base.y + y);
+    conn.v_position = base.v_position(y);
     conn.v_relative_from = base.v_rel;
     conn.behind_doc = base.behind_doc;
     conn.z_index = base.z_index;
@@ -439,7 +466,37 @@ pub(super) fn parse_vml_group<R: Read + Seek>(
     };
     let mut out = Vec::new();
     walk_vml_group(group, GroupTransform::IDENTITY, &base, 0, ctx, &mut out);
-    (!out.is_empty()).then_some(RunDrawingResult::Group(out))
+    if out.is_empty() {
+        return None;
+    }
+    // A wrapping group moves text as one box over its extent, as an anchored
+    // DrawingML group does (italian_school_exit_authorization's topAndBottom
+    // box pushes the next paragraphs below it).
+    if let Some(wrap_type) = super::vml_object::vml_wrap_type(group) {
+        let [dist_top, dist_bottom, dist_left, dist_right] =
+            super::vml_object::vml_wrap_dists(style);
+        out.insert(
+            0,
+            RunDrawingResult::TextBox(Textbox {
+                width_pt: box_style.width,
+                height_pt: box_style.height,
+                h_position: HorizontalPosition::Offset(box_style.margin_left),
+                h_relative_from: box_style.h_relative,
+                v_offset_pt: box_style.margin_top,
+                v_position: VerticalPosition::Offset(box_style.margin_top),
+                v_relative_from: box_style.v_relative,
+                wrap_type,
+                dist_top,
+                dist_bottom,
+                dist_left,
+                dist_right,
+                no_text_wrap: true,
+                behind_doc,
+                ..Textbox::default()
+            }),
+        );
+    }
+    Some(RunDrawingResult::Group(out))
 }
 
 fn walk_vml_group<R: Read + Seek>(
@@ -512,11 +569,61 @@ fn walk_vml_group<R: Read + Seek>(
                 .and_then(|id| read_image_from_zip(id, ctx.rels, ctx.zip, ctx.media, w, h))
         {
             (img.src_rect, img.lum) = vml_imagedata_props(data);
+            img.outline = super::vml_object::vml_picture_outline(node);
             out.push(RunDrawingResult::Floating(group_image(img, x, y, base)));
         } else if let Some(img) = vml_frame_fill_image(node, ctx, w, h) {
             out.push(RunDrawingResult::Floating(group_image(img, x, y, base)));
+        } else if let Some(shape) = node
+            .children()
+            .any(|n| n.has_tag_name((VML_NS, "textbox")) || n.has_tag_name((VML_NS, "textpath")))
+            .then(|| super::vml_shape::vml_shape_textbox(node, ctx))
+            .flatten()
+            .filter(|tb| !tb.paragraphs.is_empty())
+            .or_else(|| vml_path_shape(node))
+        {
+            out.push(RunDrawingResult::TextBox(group_textbox(
+                shape,
+                (x, y, w, h),
+                base,
+            )));
         }
     }
+}
+
+/// A freeform VML shape (`path` in its `coordsize` space) drawn with its fill
+/// and stroke, e.g. italian_school_exit_authorization's box outline built
+/// from thin filled strips.
+fn vml_path_shape(node: roxmltree::Node) -> Option<Textbox> {
+    let size = node
+        .attribute("coordsize")
+        .and_then(pair)
+        .unwrap_or((1000.0, 1000.0));
+    let origin = node
+        .attribute("coordorigin")
+        .and_then(pair)
+        .unwrap_or((0.0, 0.0));
+    let custom = super::vml_shape::parse_vml_path(node.attribute("path")?, origin, size)?;
+    let fill = (!vml_off(node.attribute("filled")))
+        .then(|| {
+            node.attribute("fillcolor")
+                .map_or(Some([255, 255, 255]), super::vml_shape::parse_vml_color)
+        })
+        .flatten()
+        .map(crate::model::ShapeFill::Solid);
+    let stroked = !vml_off(node.attribute("stroked"));
+    let (stroke_color, stroke_width) = super::vml_shape::vml_stroke(node);
+    Some(Textbox {
+        shape_type: crate::model::ShapeGeometry {
+            preset: None,
+            adjustments: Vec::new(),
+            custom: Some(custom),
+        },
+        fill,
+        stroke_color: stroked.then_some(stroke_color),
+        stroke_width: if stroked { stroke_width } else { 0.0 },
+        stroke_compound: super::vml_shape::vml_compound(node),
+        ..Textbox::default()
+    })
 }
 
 fn pair(value: &str) -> Option<(f32, f32)> {
@@ -600,6 +707,20 @@ mod tests {
         assert!((x - 5.0).abs() < 1e-3 && (y - 10.0).abs() < 1e-3);
         let (w, h) = inner.scale(30.0, 30.0);
         assert!((w - 15.0).abs() < 1e-3 && (h - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn empty_inline_canvas_keeps_its_line() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wpc="{WPC_NS}"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="5257800" cy="3086100"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"><wpc:wpc><wpc:bg/></wpc:wpc></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#,
+            crate::docx::WML_NS
+        );
+        let doc = crate::docx::parse_document_xml(&xml);
+        let crate::model::Block::Paragraph(p) = &doc.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        let heights: Vec<f32> = p.textboxes.iter().map(|t| t.height_pt).collect();
+        assert_eq!(heights, [243.0]);
     }
 
     #[test]

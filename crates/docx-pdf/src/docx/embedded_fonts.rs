@@ -105,6 +105,14 @@ pub(super) fn parse_font_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> 
                     alt_name,
                     family,
                     charset,
+                    latin_code_page: wml(font_node, "sig")
+                        .and_then(|sig| sig.attribute((WML_NS, "csb0")))
+                        .and_then(|v| u32::from_str_radix(v, 16).ok())
+                        .is_none_or(|csb0| csb0 & 1 != 0),
+                    thaana: wml(font_node, "sig")
+                        .and_then(|sig| sig.attribute((WML_NS, "usb2")))
+                        .and_then(|v| u32::from_str_radix(v, 16).ok())
+                        .is_some_and(|usb2| usb2 & 0x100 != 0),
                 },
             );
 

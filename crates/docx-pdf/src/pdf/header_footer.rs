@@ -68,15 +68,48 @@ fn blocking_frame_bands(hf: &HeaderFooter, sp: &SectionProperties) -> Vec<(f32, 
         .collect()
 }
 
-fn blocking_table_bands(
+/// A page- or margin-anchored floating header table: its rows' content, down
+/// from the page top, and the width it takes with its text distances.
+struct HfTableBand {
+    span: (f32, f32),
+    x: (f32, f32),
+}
+
+impl HfTableBand {
+    /// Whether the table and the wrapping pictures (`zones`) beside a line
+    /// spanning `line` (down from the page top) leave the line no room in the
+    /// column. spanish_secondary: a table 8.6pt short of the logo beside it.
+    fn blocks(&self, zones: &[HfFloatZone], line: (f32, f32), sp: &SectionProperties) -> bool {
+        let mut taken = vec![self.x];
+        taken.extend(
+            zones
+                .iter()
+                .filter(|z| sp.page_height - z.top < line.1 && sp.page_height - z.bottom > line.0)
+                .map(|z| (z.left - z.dist_left, z.right + z.dist_right)),
+        );
+        taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let column_right = sp.margin_left + sp.text_width();
+        let mut free_from = sp.margin_left;
+        for (left, right) in taken {
+            if left.min(column_right) - free_from >= MIN_WRAP_ROOM {
+                return false;
+            }
+            free_from = free_from.max(right);
+        }
+        column_right - free_from < MIN_WRAP_ROOM
+    }
+}
+
+fn header_table_bands(
     hf: &HeaderFooter,
     sp: &SectionProperties,
     ctx: &RenderContext,
-) -> Vec<(f32, f32)> {
+    sheet: usize,
+) -> Vec<HfTableBand> {
     hf.blocks
         .iter()
         .filter_map(|b| match b {
-            Block::Table(t) => blocking_table_band(t, sp, ctx),
+            Block::Table(t) => header_table_band(t, sp, ctx, sheet),
             _ => None,
         })
         .collect()
@@ -86,42 +119,53 @@ fn blocking_table_bands(
 /// space before) once blocking floating tables have pushed it: the whole
 /// paragraph, its space before and its first line or picture, moves below
 /// (Word probes: 20pt before lands 20pt under the table, a 59pt logo below a
-/// table that starts 13pt down still moves).
+/// table that starts 13pt down still moves). `zones` are the wrapping pictures
+/// of the paragraphs before it.
 fn below_blocking_tables(
     top: f32,
     gap: f32,
     para: &Paragraph,
     line_h: f32,
-    bands: &[(f32, f32)],
+    tables: &[HfTableBand],
+    zones: &[HfFloatZone],
+    sp: &SectionProperties,
 ) -> f32 {
-    below_blocking_frames(top, gap + line_h.max(runs_max_image_h(&para.runs)), bands)
+    let height = gap + line_h.max(runs_max_image_h(&para.runs));
+    let bands: Vec<_> = tables
+        .iter()
+        .filter(|t| t.blocks(zones, (top, top + height), sp))
+        .map(|t| t.span)
+        .collect();
+    below_blocking_frames(top, height, &bands)
 }
 
-/// A page- or margin-anchored floating table that leaves no room beside it
-/// across the text column: the header lines after it start below its rows'
-/// content. Word probes on a letterhead table over a logo paragraph: the
+/// The header lines a page- or margin-anchored floating table leaves no room
+/// beside (`HfTableBand::blocks`) start below its rows' content. Word probes on a letterhead table over a logo paragraph: the
 /// logo drops by the row's text lines (one line 12.65, three lines 37.95),
 /// moves with tblpY, ignores the cells' space after, and stays at the
 /// header top when the table is narrow or lower than the logo.
-fn blocking_table_band(
+fn header_table_band(
     table: &crate::model::Table,
     sp: &SectionProperties,
     ctx: &RenderContext,
-) -> Option<(f32, f32)> {
+    sheet: usize,
+) -> Option<HfTableBand> {
     let pos = table.position.as_ref()?;
     if pos.v_anchor == "text" {
         return None;
     }
     let text_width = sp.text_width();
-    let fp = super::FloatingTablePos::resolve(table, pos, sp, sp.margin_left, text_width, 0.0, ctx);
+    let fp = super::FloatingTablePos::resolve(
+        table,
+        pos,
+        sp,
+        sp.margin_left,
+        text_width,
+        0.0,
+        ctx,
+        sheet,
+    );
     let width: f32 = table.col_widths.iter().sum();
-    // ponytail: "no room" = covers the column; measure the side gaps if a
-    // partly covering header table turns up.
-    if fp.x - fp.left_from_text > sp.margin_left + 1.0
-        || fp.x + width + fp.right_from_text < sp.margin_left + text_width - 1.0
-    {
-        return None;
-    }
     let trailing_after = table
         .rows
         .last()
@@ -132,11 +176,16 @@ fn blocking_table_band(
             _ => None,
         })
         .fold(0.0f32, f32::max);
-    let (top_band, bottom_band) = super::table_layout::outer_half_bands(table);
-    let height = top_band + table::compute_hf_table_height(table, ctx, text_width) + bottom_band
-        - trailing_after;
+    // Down to the bottom border's top edge, where the content ends
+    // (spanish_secondary: the line after its 1pt-ruled table starts 0.5pt
+    // above the rule's centre).
+    let (top_band, _) = super::table_layout::outer_half_bands(table);
+    let height = top_band + table::compute_hf_table_height(table, ctx, text_width) - trailing_after;
     let top = sp.page_height - fp.y;
-    Some((top, top + height.max(0.0)))
+    Some(HfTableBand {
+        span: (top, top + height.max(0.0)),
+        x: (fp.x - fp.left_from_text, fp.x + width + fp.right_from_text),
+    })
 }
 
 /// A page- or margin-anchored frame's top, down from the page top; None for a
@@ -191,11 +240,7 @@ impl BorderGroup {
         Self {
             prev: prev.is_some(),
             next: next.is_some(),
-            top: if prev.is_some() {
-                0.0
-            } else {
-                super::helpers::border_band(para.borders.top.as_ref())
-            },
+            top: super::helpers::top_border_band(para, prev.is_some()),
             bottom: super::helpers::bottom_border(para, next).1,
             below_prev: prev.map_or(0.0, super::helpers::between_space),
             shade_gap: prev.is_some_and(|p| p.shading == para.shading),
@@ -309,15 +354,6 @@ fn wrapped_header_picture_height(para: &Paragraph, ctx: &RenderContext, width: f
     if lines.len() < 2 {
         return None;
     }
-    for (chunk, image) in lines
-        .iter_mut()
-        .flat_map(|l| &mut l.chunks)
-        .filter(|c| c.inline_image_name.is_some())
-        .zip(para.runs.iter().filter_map(|r| r.inline_image.as_ref()))
-    {
-        chunk.inline_image_height += image.layout_extra_height;
-        chunk.y_offset = image.layout_extra_height - image.layout_extra_top;
-    }
     let metrics = (
         font_size * ar.unwrap_or(0.75),
         font_size * super::layout::descender_ratio(lhr, ar),
@@ -379,7 +415,7 @@ fn inline_canvas_tab_height(para: &Paragraph, width: f32, line_h: f32) -> Option
 
 /// A header/footer (by address, it lives as long as the document) and the
 /// section geometry its measured height depends on.
-pub(super) type HfHeightKey = (usize, [u32; 8], bool, bool);
+pub(super) type HfHeightKey = (usize, [u32; 8], bool, bool, bool);
 
 /// The header's height, cached per section geometry; without the floats, the
 /// extent of the header's own text flow.
@@ -389,6 +425,7 @@ fn header_height(
     sp: &SectionProperties,
     is_header: bool,
     with_floats: bool,
+    sheet: usize,
 ) -> f32 {
     let geometry = [
         sp.page_width,
@@ -406,11 +443,12 @@ fn header_height(
         geometry,
         is_header,
         with_floats,
+        sheet % 2 == 1,
     );
     if let Some(&h) = ctx.hf_heights.borrow().get(&key) {
         return h;
     }
-    let h = measure_header_height(hf, ctx, sp, is_header, with_floats);
+    let h = measure_header_height(hf, ctx, sp, is_header, with_floats, sheet);
     ctx.hf_heights.borrow_mut().insert(key, h);
     h
 }
@@ -421,6 +459,7 @@ fn measure_header_height(
     sp: &SectionProperties,
     is_header: bool,
     with_floats: bool,
+    sheet: usize,
 ) -> f32 {
     let text_width = sp.text_width();
     let mut height = 0.0f32;
@@ -432,7 +471,7 @@ fn measure_header_height(
     let (bands, table_bands) = if is_header {
         (
             blocking_frame_bands(hf, sp),
-            blocking_table_bands(hf, sp, ctx),
+            header_table_bands(hf, sp, ctx, sheet),
         )
     } else {
         Default::default()
@@ -453,12 +492,17 @@ fn measure_header_height(
                     hf_run_metrics(&para.runs, para, ctx.fonts);
                 let effective_ls = para.line_spacing.unwrap_or(ctx.doc_line_spacing);
                 let line_h = resolve_line_h(effective_ls, font_size, tallest_lhr);
+                // Drawings hang from where the paragraph was before a table
+                // pushed its text down (spanish_secondary's cartoon).
+                let unpushed = height + gap;
                 height = below_blocking_tables(
                     sp.header_margin + height,
                     gap,
                     para,
                     line_h,
                     &table_bands,
+                    wrapping(&float_zones, ctx),
+                    sp,
                 ) - sp.header_margin
                     + gap;
                 height = below_blocking_frames(sp.header_margin + height, line_h, &bands)
@@ -518,7 +562,10 @@ fn measure_header_height(
                         para.floating_images
                             .iter()
                             .filter(|fi| fi.wrap_type.wraps_beside())
-                            .map(|fi| hf_float_zone(fi, sp, slot_top, own_before)),
+                            .map(|fi| {
+                                let top = sp.page_height - sp.header_margin - unpushed;
+                                hf_float_zone(fi, sp, top, own_before, sheet)
+                            }),
                     );
                     let zones = hf_float_zones(
                         hf,
@@ -530,6 +577,7 @@ fn measure_header_height(
                         line_h,
                         sp,
                         ctx,
+                        sheet,
                     );
                     // ponytail: Word fills both sides of a float with room
                     // on each (ut_koer's centred logo between two
@@ -615,6 +663,22 @@ fn measure_header_height(
                             } else {
                                 sp.page_height - sp.footer_margin - top
                             });
+                            // Word measures a footer laid out down from the
+                            // bottom margin: a wide wrapping float there pushes
+                            // the paragraph below itself, and the footer grows
+                            // by that much (Word probes 2026-12-12, trnava's
+                            // full-width picture with each of its position,
+                            // height, distB, footer distance, bottom margin and
+                            // mark size varied: the body ends at footer
+                            // distance + this height in all nine).
+                            if !is_header {
+                                content_h += footer_float_push(
+                                    sp.page_height - sp.margin_bottom + height + group.top,
+                                    content_h,
+                                    top - fi.dist_top,
+                                    top + fi.image.display_height + fi.dist_bottom,
+                                );
+                            }
                             continue;
                         }
                         _ => fi.image.display_height,
@@ -667,8 +731,14 @@ fn measure_header_height(
                 } else {
                     (0.0, 0.0)
                 };
-                height +=
-                    top_band + table::compute_hf_table_height(table, ctx, content_w) + bottom_band;
+                // The paragraph above keeps its space after (Word online probe
+                // 2026-12-15: w:after 20pt moves a header table and the body 20pt
+                // down, and a footer's paragraph 20pt up; bench #188 e4a3a561ca,
+                // b7e67597aa).
+                height += prev_space_after
+                    + top_band
+                    + table::compute_hf_table_height(table, ctx, content_w)
+                    + bottom_band;
                 prev_space_after = 0.0;
                 prev_para = None;
             }
@@ -677,21 +747,51 @@ fn measure_header_height(
     (height + prev_space_after).max(placed_extent)
 }
 
-/// The body top of a section's page; `page_num`, the number the page shows,
+/// How far a footer paragraph laid out from `flow_top` (`para_h` tall)
+/// moves down to clear a float spanning `float_top..float_bottom`, text
+/// distances included (page coordinates, down from the top).
+fn footer_float_push(flow_top: f32, para_h: f32, float_top: f32, float_bottom: f32) -> f32 {
+    if float_top < flow_top + para_h && float_bottom > flow_top {
+        float_bottom - flow_top
+    } else {
+        0.0
+    }
+}
+
+/// A page as the header and footer see it: the number it shows picks the
+/// even or odd header, the sheet (`PageBuilder::sheet`) the side inside and
+/// outside floats take, which can change the header's height.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HfPage {
+    pub(super) shown: usize,
+    pub(super) sheet: usize,
+}
+
+impl HfPage {
+    /// The page `n` pages on, numbered on without a restart.
+    pub(super) fn after(self, n: usize) -> Self {
+        Self {
+            shown: self.shown + n,
+            sheet: self.sheet + n,
+        }
+    }
+}
+
+/// The body top of a section's page; `page.shown`, the number the page shows,
 /// picks the even header where the document has them.
 pub(super) fn effective_slot_top(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
 ) -> f32 {
-    let header = layout_hf(sp, is_first, page_num, true, ctx);
+    let header = layout_hf(sp, is_first, page.shown, true, ctx);
     let base = sp.page_height - sp.margin_top;
     match header {
         Some(_) if sp.margin_top_fixed => base,
-        Some(hf) => {
-            base.min(sp.page_height - sp.header_margin - header_height(hf, ctx, sp, true, true))
-        }
+        Some(hf) => base.min(
+            sp.page_height - sp.header_margin - header_height(hf, ctx, sp, true, true, page.sheet),
+        ),
         None => base,
     }
 }
@@ -702,14 +802,14 @@ pub(super) fn effective_slot_top(
 pub(super) fn flow_slot_top(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
 ) -> f32 {
     let base = sp.page_height - sp.margin_top;
-    match layout_hf(sp, is_first, page_num, true, ctx) {
-        Some(hf) if !sp.margin_top_fixed => {
-            base.min(sp.page_height - sp.header_margin - header_height(hf, ctx, sp, true, false))
-        }
+    match layout_hf(sp, is_first, page.shown, true, ctx) {
+        Some(hf) if !sp.margin_top_fixed => base.min(
+            sp.page_height - sp.header_margin - header_height(hf, ctx, sp, true, false, page.sheet),
+        ),
         _ => base,
     }
 }
@@ -724,12 +824,12 @@ pub(super) fn flow_slot_top(
 pub(super) fn header_float_floor(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
     left: f32,
     right: f32,
 ) -> Option<f32> {
-    let hf = layout_hf(sp, is_first, page_num, true, ctx)?;
+    let hf = layout_hf(sp, is_first, page.shown, true, ctx)?;
     let text_width = sp.text_width();
     let slot_top = sp.page_height - sp.header_margin;
     hf.blocks
@@ -749,6 +849,7 @@ pub(super) fn header_float_floor(
                 sp.margin_left,
                 text_width,
                 text_width,
+                page.sheet,
             );
             let overlaps =
                 fi_x - fi.dist_left < right && fi_x + fi.image.display_width + fi.dist_right > left;
@@ -762,18 +863,20 @@ pub(super) fn header_float_floor(
 pub(super) fn compute_effective_margin_bottom(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
 ) -> f32 {
-    let footer = layout_hf(sp, is_first, page_num, false, ctx);
+    let footer = layout_hf(sp, is_first, page.shown, false, ctx);
     let base = sp.margin_bottom;
     let mut bottom = match footer {
         Some(_) if sp.margin_bottom_fixed => base,
-        Some(hf) => base.max(sp.footer_margin + header_height(hf, ctx, sp, false, true)),
+        Some(hf) => {
+            base.max(sp.footer_margin + header_height(hf, ctx, sp, false, true, page.sheet))
+        }
         None => base,
     };
     let cols = super::column_geometry(sp);
-    let bands: Vec<_> = hf_table_bands(sp, is_first, page_num, ctx)
+    let bands: Vec<_> = hf_table_bands(sp, is_first, page, ctx)
         .into_iter()
         .filter(|b| cols.iter().all(|&col| b.in_column(col)))
         .collect();
@@ -807,13 +910,13 @@ pub(super) fn compute_effective_margin_bottom(
 pub(super) fn hf_table_bands(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
 ) -> Vec<super::Band> {
     let col = (sp.margin_left, sp.text_width());
     [true, false]
         .into_iter()
-        .filter_map(|is_header| layout_hf(sp, is_first, page_num, is_header, ctx))
+        .filter_map(|is_header| layout_hf(sp, is_first, page.shown, is_header, ctx))
         .flat_map(|hf| &hf.blocks)
         .filter_map(|block| match block {
             Block::Table(t) => Some(t),
@@ -821,7 +924,8 @@ pub(super) fn hf_table_bands(
         })
         .filter_map(|t| {
             let pos = super::page_anchored(t)?;
-            let fp = super::FloatingTablePos::resolve(t, pos, sp, col.0, col.1, 0.0, ctx);
+            let fp =
+                super::FloatingTablePos::resolve(t, pos, sp, col.0, col.1, 0.0, ctx, page.sheet);
             let widths = table::hf_col_widths(t, ctx, col.1);
             let width: f32 = widths.iter().sum();
             let top = sp.page_height - fp.y;
@@ -842,11 +946,11 @@ pub(super) fn hf_table_bands(
 pub(super) fn footer_top(
     sp: &SectionProperties,
     is_first: bool,
-    page_num: usize,
+    page: HfPage,
     ctx: &RenderContext,
 ) -> f32 {
-    match layout_hf(sp, is_first, page_num, false, ctx) {
-        Some(hf) => sp.footer_margin + header_height(hf, ctx, sp, false, true),
+    match layout_hf(sp, is_first, page.shown, false, ctx) {
+        Some(hf) => sp.footer_margin + header_height(hf, ctx, sp, false, true, page.sheet),
         None => sp.footer_margin,
     }
 }
@@ -905,6 +1009,14 @@ pub(super) fn resolve_tb_y_top(
         VerticalPosition::AlignCenter => {
             region_top - ((region_top - region_bottom) - obj.outer()) / 2.0 - obj.before
         }
+        VerticalPosition::InGroup { align, group_h, y } => {
+            let group = match align {
+                crate::model::GroupVAlign::Top => VerticalPosition::AlignTop,
+                crate::model::GroupVAlign::Center => VerticalPosition::AlignCenter,
+                crate::model::GroupVAlign::Bottom => VerticalPosition::AlignBottom,
+            };
+            resolve_tb_y_top(v_relative_from, &group, (*group_h).into(), sp, slot_top) - y
+        }
     }
 }
 
@@ -953,6 +1065,12 @@ fn shifted_tab_stops(para: &Paragraph, shift: f32) -> Vec<crate::model::TabStop>
         .collect()
 }
 
+/// `zones` as far as header text heeds them: not in compat mode 14 and older
+/// (see `hf_float_zones`).
+fn wrapping<'a>(zones: &'a [HfFloatZone], ctx: &RenderContext) -> &'a [HfFloatZone] {
+    if ctx.compat_mode < 15 { &[] } else { zones }
+}
+
 /// The wrapping floats a header (footer) paragraph's lines flow beside: its
 /// own and those of the paragraphs before it (`earlier`), and those the next
 /// paragraph raises above its own top. `cursor_y` is the top of the
@@ -967,6 +1085,7 @@ fn hf_float_zones(
     line_h: f32,
     sp: &SectionProperties,
     ctx: &RenderContext,
+    sheet: usize,
 ) -> Vec<HfFloatZone> {
     // Word probes on ut_koer's letterhead logo: in compat mode 14
     // and older, header and footer text runs straight through a
@@ -1010,7 +1129,7 @@ fn hf_float_zones(
             zones.extend(
                 raised
                     .into_iter()
-                    .map(|fi| hf_float_zone(fi, sp, next_top, next_own_before)),
+                    .map(|fi| hf_float_zone(fi, sp, next_top, next_own_before, sheet)),
             );
         }
     }
@@ -1028,6 +1147,7 @@ fn hf_float_zone(
     sp: &SectionProperties,
     slot_top: f32,
     own_before: f32,
+    sheet: usize,
 ) -> HfFloatZone {
     let text_width = sp.text_width();
     let fi_x = resolve_h_position(
@@ -1038,6 +1158,7 @@ fn hf_float_zone(
         sp.margin_left,
         text_width,
         text_width,
+        sheet,
     );
     let top = hf_anchor_top(slot_top, own_before, fi.on_line);
     HfFloatZone::for_float(fi, fi_x, super::resolve_fi_y_top(fi, sp, top))
@@ -1101,6 +1222,8 @@ fn hf_line_geometry(
 /// and image name mappings resolved by the caller.
 pub(super) struct HfPageContext<'a> {
     pub(super) page_num: usize,
+    /// The page's place in the document, from 1 (`PageBuilder::sheet`).
+    pub(super) sheet: usize,
     pub(super) total_pages: usize,
     pub(super) section_pages: usize,
     pub(super) para_image_names: &'a HashMap<usize, String>,
@@ -1195,10 +1318,13 @@ pub(super) fn render_header_footer(
     is_header: bool,
     pc: &HfPageContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     // The page's header/footer links; the text stays an artifact.
     links: &mut Vec<LinkAnnotation>,
 ) {
+    let sheet = pc.sheet;
     let sub = HfSubstitution {
+        sheet,
         page_num: pc.page_num,
         total_pages: pc.total_pages,
         section_pages: pc.section_pages,
@@ -1209,7 +1335,7 @@ pub(super) fn render_header_footer(
     let mut cursor_y = if is_header {
         sp.page_height - sp.header_margin
     } else {
-        sp.footer_margin + header_height(hf, ctx, sp, false, true)
+        sp.footer_margin + header_height(hf, ctx, sp, false, true, sheet)
     };
 
     let mut pi = 0usize;
@@ -1221,7 +1347,7 @@ pub(super) fn render_header_footer(
     let (bands, table_bands) = if is_header {
         (
             blocking_frame_bands(hf, sp),
-            blocking_table_bands(hf, sp, ctx),
+            header_table_bands(hf, sp, ctx, sheet),
         )
     } else {
         Default::default()
@@ -1229,18 +1355,18 @@ pub(super) fn render_header_footer(
     for (bi, block) in hf.blocks.iter().enumerate() {
         match block {
             Block::Table(table) => {
+                if table.position.is_none() {
+                    cursor_y -= prev_space_after;
+                }
                 table::render_header_footer_table(
                     table,
                     sp,
                     ctx,
                     content,
                     &mut cursor_y,
-                    sub.page_num,
-                    sub.total_pages,
-                    sub.section_pages,
-                    sub.styleref_values,
-                    sub.page_num_format,
+                    &sub,
                     gradient_specs,
+                    change_bars,
                     links,
                     is_header,
                 );
@@ -1256,7 +1382,9 @@ pub(super) fn render_header_footer(
                     &sub,
                     cursor_y,
                     gradient_specs,
+                    change_bars,
                     links,
+                    sheet,
                 );
                 // Frame paragraphs are out-of-flow: do not advance cursor_y
                 pi += 1;
@@ -1277,6 +1405,7 @@ pub(super) fn render_header_footer(
                 let ascender_ratio = tallest_ar.unwrap_or(0.75);
                 let effective_ls = para.line_spacing.unwrap_or(ctx.doc_line_spacing);
                 let line_h = resolve_line_h(effective_ls, font_size, tallest_lhr);
+                let anchor_slot = cursor_y - gap;
                 cursor_y = sp.page_height
                     - below_blocking_tables(
                         sp.page_height - cursor_y,
@@ -1284,6 +1413,8 @@ pub(super) fn render_header_footer(
                         para,
                         line_h,
                         &table_bands,
+                        wrapping(&hdr_fz, ctx),
+                        sp,
                     )
                     - gap;
                 // Mirrors header_height: a line overlapping a frame the
@@ -1294,7 +1425,7 @@ pub(super) fn render_header_footer(
                 let group = BorderGroup::of(&hf.blocks, bi);
                 // Drawings hang from above the paragraph's own space before,
                 // those on the line from the line top.
-                let anchor_top = |on_line: bool| hf_anchor_top(slot_top, own_before, on_line);
+                let anchor_top = |on_line: bool| hf_anchor_top(anchor_slot, own_before, on_line);
                 cursor_y -= group.top + float_text_push(para, text_width);
 
                 // Foreground anchored lines must cover an inline picture's white
@@ -1317,6 +1448,7 @@ pub(super) fn render_header_footer(
                             text_width,
                             text_width,
                             anchor_top(false),
+                            sheet,
                         );
                         super::positioning::render_connector(connector, content, x, y);
                     }
@@ -1428,7 +1560,7 @@ pub(super) fn render_header_footer(
                         let fi = &para.floating_images[fi_idx];
                         if let Some(pdf_name) = pc.floating_image_names.get(&(pi, fi_idx)) {
                             let img = &fi.image;
-                            let zone = hf_float_zone(fi, sp, slot_top, own_before);
+                            let zone = hf_float_zone(fi, sp, anchor_slot, own_before, sheet);
                             super::shape_path::render_image_with_clip(
                                 content,
                                 pdf_name,
@@ -1438,15 +1570,14 @@ pub(super) fn render_header_footer(
                                 img.display_height,
                                 img.clip_geometry.as_ref(),
                             );
-                            if let Some(sc) = img.stroke_color {
+                            if let Some(outline) = img.outline {
                                 super::shape_path::stroke_image_border(
                                     content,
                                     zone.left,
                                     zone.bottom,
                                     img.display_width,
                                     img.display_height,
-                                    sc,
-                                    img.stroke_width,
+                                    outline,
                                     img.clip_geometry.as_ref(),
                                 );
                             }
@@ -1464,7 +1595,9 @@ pub(super) fn render_header_footer(
                             anchor_top(tb.on_line),
                             &sub,
                             gradient_specs,
+                            change_bars,
                             links,
+                            sheet,
                         );
                     }
                 }
@@ -1486,12 +1619,28 @@ pub(super) fn render_header_footer(
                         let x = sp.margin_left
                             + align_offset(para.alignment, (text_width - img.box_width()).max(0.0))
                             + img.effect_left;
+                        let has_effects = img.shadow.is_some()
+                            || img.glow.is_some()
+                            || img.inner_shadow.is_some()
+                            || img.reflection.is_some();
+                        let banded = super::line_render::push_clip(
+                            content,
+                            has_effects.then(|| {
+                                super::line_render::effects_band(
+                                    sp.page_width,
+                                    slot_top + own_before,
+                                    cursor_y - line_h - group.bottom.1 - para.space_after,
+                                )
+                            }),
+                        );
+                        let rect = (x, y_bottom, img.display_width, img.display_height);
+                        let img_fx = pc.effect_para_names.get(&pi);
                         super::color::draw_image_halo(
                             content,
                             img.shadow.as_ref(),
                             img.glow.as_ref(),
-                            (x, y_bottom, img.display_width, img.display_height),
-                            pc.effect_para_names.get(&pi),
+                            rect,
+                            img_fx,
                         );
                         super::shape_path::render_image_with_clip(
                             content,
@@ -1502,17 +1651,26 @@ pub(super) fn render_header_footer(
                             img.display_height,
                             img.clip_geometry.as_ref(),
                         );
-                        if let Some(sc) = img.stroke_color {
+                        if let Some(outline) = img.outline {
                             super::shape_path::stroke_image_border(
                                 content,
                                 x,
                                 y_bottom,
                                 img.display_width,
                                 img.display_height,
-                                sc,
-                                img.stroke_width,
+                                outline,
                                 img.clip_geometry.as_ref(),
                             );
+                        }
+                        super::color::draw_image_afterglow(
+                            content,
+                            img.inner_shadow.as_ref(),
+                            img.reflection.as_ref(),
+                            rect,
+                            img_fx,
+                        );
+                        if banded {
+                            content.restore_state();
                         }
                     }
                     draw_connectors(content, true);
@@ -1613,6 +1771,7 @@ pub(super) fn render_header_footer(
                     line_h,
                     sp,
                     ctx,
+                    sheet,
                 );
                 let hdr_line_geom =
                     hf_line_geometry(&zones, para, sp, (cursor_y, baseline_y), line_h).map(
@@ -1650,10 +1809,10 @@ pub(super) fn render_header_footer(
                     },
                 );
 
-                // A single short picture sits on the paragraph mark's natural
-                // line baseline, like the body path, with its bottom effect
-                // extent below that baseline. An empty tab can keep the picture
-                // in runs instead of Paragraph.image, so handle that slot too.
+                // A single short picture sits, effect extents included, on the
+                // paragraph mark's natural line baseline, like the body path.
+                // An empty tab can keep the picture in runs instead of
+                // Paragraph.image, so handle that slot too.
                 // The picture then hangs from that baseline as it is: it lowers
                 // the line no further (Word examples: 10.5pt at single spacing
                 // and 40pt under a 40pt minimum end at the line foot).
@@ -1670,9 +1829,8 @@ pub(super) fn render_header_footer(
                             LineSpacing::AtLeast(_) => line_h,
                             _ => font_size * tallest_lhr.unwrap_or(1.2),
                         };
-                        baseline_y =
-                            cursor_y - foot + image.layout_extra_height - image.layout_extra_top;
-                        picture_ascent = Some(cursor_y - baseline_y);
+                        baseline_y = cursor_y - foot;
+                        picture_ascent = Some(foot);
                     }
                 }
                 let wrapped_pictures = lines.len() > 1
@@ -1683,26 +1841,7 @@ pub(super) fn render_header_footer(
                         > 1
                     && substituted_runs.iter().all(|r| r.text.trim().is_empty());
                 // A wrapped image-only running head retains the paragraph
-                // mark's descent between its picture lines. effectExtent's
-                // bottom also sits below the baseline, rather than moving the
-                // visible picture down. Keep other picture-line paths intact.
-                if wrapped_pictures {
-                    let images = substituted_runs.iter().enumerate().filter_map(|(ri, r)| {
-                        block_inline_images
-                            .contains_key(&ri)
-                            .then_some(r.inline_image.as_ref())
-                            .flatten()
-                    });
-                    for (chunk, image) in lines
-                        .iter_mut()
-                        .flat_map(|l| &mut l.chunks)
-                        .filter(|c| c.inline_image_name.is_some())
-                        .zip(images)
-                    {
-                        chunk.inline_image_extra_height = image.layout_extra_height;
-                        chunk.y_offset = image.layout_extra_height - image.layout_extra_top;
-                    }
-                }
+                // mark's descent between its picture lines.
                 let wrapped_picture_bottom = if wrapped_pictures {
                     font_size * super::layout::descender_ratio(tallest_lhr, tallest_ar)
                 } else {
@@ -1732,6 +1871,14 @@ pub(super) fn render_header_footer(
                     );
                 }
                 draw_para_shading(content, cursor_y - lines_height(&lines, line_h, metrics));
+                let effects_band = super::line_render::effects_band(
+                    sp.page_width,
+                    slot_top + own_before,
+                    cursor_y
+                        - lines_height(&lines, line_h, metrics)
+                        - group.bottom.1
+                        - para.space_after,
+                );
                 render_paragraph_lines(
                     content,
                     &lines,
@@ -1747,8 +1894,11 @@ pub(super) fn render_header_footer(
                     text_hanging,
                     ctx.fonts,
                     gradient_specs,
+                    change_bars,
                     RenderOpts {
                         line_geometry: hdr_line_geom.as_deref(),
+                        effects_band: Some(effects_band),
+                        page_width: sp.page_width,
                         line_grid: Some(super::layout::LineGrid::new(
                             sp.page_height,
                             cursor_y - baseline_y,
@@ -1798,7 +1948,9 @@ fn render_hf_frame_paragraph(
     sub: &HfSubstitution,
     cursor_y: f32,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
+    sheet: usize,
 ) {
     let text_width = sp.text_width();
     let fp = para.frame_props.as_ref().unwrap();
@@ -1838,7 +1990,10 @@ fn render_hf_frame_paragraph(
             HRelativeFrom::Page => (0.0, sp.page_width),
             HRelativeFrom::Margin | HRelativeFrom::Column => (sp.margin_left, text_width),
         };
-        fp.h_position.place(origin, area_width, fp.width.into()) + para.indent_left
+        fp.h_position
+            .on_page(sheet)
+            .place(origin, area_width, fp.width.into())
+            + para.indent_left
     } else {
         resolve_h_position(
             fp.h_relative_from,
@@ -1848,6 +2003,7 @@ fn render_hf_frame_paragraph(
             sp.margin_left,
             text_width,
             text_width,
+            sheet,
         )
     };
     // vAnchor + w:y pin the frame top to the page/margin, independent
@@ -1882,7 +2038,11 @@ fn render_hf_frame_paragraph(
         0.0,
         ctx.fonts,
         gradient_specs,
-        RenderOpts::default(),
+        change_bars,
+        RenderOpts {
+            page_width: sp.page_width,
+            ..Default::default()
+        },
     );
 }
 
@@ -1896,18 +2056,46 @@ fn render_hf_textbox(
     anchor_top: f32,
     sub: &HfSubstitution,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
+    sheet: usize,
 ) {
     let text_width = sp.text_width();
     let tb_height = super::textbox_render::textbox_height(tb, ctx);
+    // An unwrapped box that fits its shape to its text is as wide as its
+    // longest line (Word: ningbo_tech_center's 144pt page-number box ends
+    // its "- 1 -" on the right margin), and keeps the width its first page
+    // gave it: section 4's plain "7" sits as far in as the "- 1 -" box would.
+    let fitted_w = if tb.no_text_wrap && matches!(tb.auto_fit, crate::model::AutoFit::Shape) {
+        *ctx.hf_box_widths
+            .borrow_mut()
+            .entry(std::ptr::from_ref(tb) as usize)
+            .or_insert_with(|| {
+                tb.paragraphs
+                    .iter()
+                    .map(|tp| {
+                        let laid = hf_box_paragraph(tp, f32::MAX, sub, ctx);
+                        let line_w = laid.lines.iter().map(|l| l.total_width).fold(0.0, f32::max);
+                        tp.indent_left + line_w + tp.indent_right
+                    })
+                    .reduce(f32::max)
+                    .map_or(tb.width_pt, |w| w + tb.margin_left + tb.margin_right)
+            })
+    } else {
+        super::textbox_render::textbox_width(tb, ctx)
+    };
     let tb_x = resolve_h_position(
         tb.h_relative_from,
         &tb.h_position,
-        tb.h_span(),
+        crate::model::Span {
+            size: fitted_w,
+            ..tb.h_span()
+        },
         sp,
         sp.margin_left,
         text_width,
         text_width,
+        sheet,
     );
     let tb_y_top = resolve_tb_y_top(
         tb.v_relative_from,
@@ -1921,17 +2109,23 @@ fn render_hf_textbox(
         tb.rotation_deg,
         tb_x,
         tb_y_top,
-        tb.width_pt,
+        fitted_w,
         tb_height,
     );
 
+    super::textbox_render::draw_shape_shadow(
+        content,
+        tb,
+        (tb_x, tb_y_top - tb_height, fitted_w, tb_height),
+        ctx,
+    );
     if let Some(ref fill) = tb.fill {
         super::render_shape_fill(
             content,
             fill,
             tb_x,
             tb_y_top - tb_height,
-            tb.width_pt,
+            fitted_w,
             tb_height,
             &tb.shape_type,
             gradient_specs,
@@ -1940,12 +2134,25 @@ fn render_hf_textbox(
     super::textbox_render::render_picture_fill(
         content,
         tb,
-        (tb_x, tb_y_top - tb_height, tb.width_pt, tb_height),
+        (tb_x, tb_y_top - tb_height, fitted_w, tb_height),
         ctx,
     );
+    super::textbox_render::stroke_textbox_outline(
+        content,
+        tb,
+        tb_x,
+        tb_y_top - tb_height,
+        fitted_w,
+        tb_height,
+    );
 
-    let content_x = tb_x + tb.margin_left;
-    let content_w = (tb.width_pt - tb.margin_left - tb.margin_right).max(0.0);
+    // Vertical text lays out in the box turned about its centre, as the
+    // body draws it.
+    let turn = tb.text_turn_deg();
+    let (tx, ty_top, tw, th) = tb.text_frame(tb_x, tb_y_top, fitted_w, tb_height);
+    let [ml, mr, mt, mb] = tb.insets();
+    let content_x = tx + ml;
+    let content_w = (tw - ml - mr).max(0.0);
     let hf_table = |t| super::table::TextboxTable::layout(t, content_w, ctx, Some(sub));
 
     // WordArt (a header watermark) draws its glyphs as warped
@@ -1954,7 +2161,27 @@ fn render_hf_textbox(
         .text_warp
         .as_ref()
         .is_some_and(|w| w.preset != "textNoShape")
-        && super::wordart::render_warped_textbox(tb, content, ctx.fonts, tb_x, tb_y_top, content_w)
+        && super::wordart::render_wordart(
+            tb,
+            content,
+            ctx.fonts,
+            super::wordart::WarpRect::of(
+                tb,
+                super::wordart::WarpRect {
+                    x: content_x,
+                    top: tb_y_top - tb.margin_top,
+                    w: content_w,
+                    h: (tb_height - tb.margin_top - tb.margin_bottom).max(0.0),
+                },
+                tb_x,
+                tb_y_top,
+            ),
+            super::wordart::WarpPaint {
+                gradient_specs,
+                alpha_states: None,
+            },
+            None,
+        )
     {
         if rotated {
             content.restore_state();
@@ -1964,9 +2191,11 @@ fn render_hf_textbox(
 
     // Match Word and body textboxes: fixed boxes clip overflow.
     let needs_clip = !matches!(tb.auto_fit, crate::model::AutoFit::Shape);
+    let turned = super::textbox_render::rotate_about_center(content, turn, tx, ty_top, tw, th);
+    let _frame = (rotated || turned).then(|| ctx.turned_frame());
     if needs_clip {
         content.save_state();
-        content.rect(tb_x, tb_y_top - tb_height, tb.width_pt, tb_height);
+        content.rect(tx, ty_top - th, tw, th);
         content.clip_nonzero();
         content.end_path();
     }
@@ -1990,7 +2219,7 @@ fn render_hf_textbox(
             };
             let tables: f32 = tb.tables.iter().map(|(_, t)| hf_table(t).height()).sum();
             let total_h: f32 = tb.paragraphs.iter().map(tp_height).sum::<f32>() + tables;
-            let available = (tb_height - tb.margin_top - tb.margin_bottom).max(0.0);
+            let available = (th - mt - mb).max(0.0);
             let gap = (available - total_h).max(0.0);
             match tb.text_anchor {
                 TextAnchor::Middle => gap / 2.0,
@@ -1999,7 +2228,7 @@ fn render_hf_textbox(
             }
         }
     };
-    let mut tb_cursor = tb_y_top - tb.margin_top - anchor_offset;
+    let mut tb_cursor = ty_top - mt - anchor_offset;
     for (tp_idx, tp) in tb.paragraphs.iter().enumerate() {
         for (_, table) in tb.tables.iter().filter(|(at, _)| *at == tp_idx) {
             hf_table(table).render(
@@ -2008,6 +2237,7 @@ fn render_hf_textbox(
                 content,
                 ctx,
                 gradient_specs,
+                change_bars,
                 links,
                 None,
                 Some(sub),
@@ -2019,9 +2249,10 @@ fn render_hf_textbox(
                     + tp.indent_left
                     + align_offset(
                         tp.alignment,
-                        (hf_box_text_w(tp, content_w) - img.display_width).max(0.0),
-                    );
-                let img_y = tb_cursor - tp.space_before - img.display_height;
+                        (hf_box_text_w(tp, content_w) - img.box_width()).max(0.0),
+                    )
+                    + img.effect_left;
+                let img_y = tb_cursor - tp.space_before - img.layout_extra_top - img.display_height;
                 super::shape_path::render_image_with_clip(
                     content,
                     pdf_name,
@@ -2054,7 +2285,7 @@ fn render_hf_textbox(
         );
         // On the page's baseline grid, as the body's boxes
         // (victorian_universal_design_policy's footer).
-        let line_grid = (!rotated).then(|| {
+        let line_grid = (!rotated && !turned).then(|| {
             super::layout::LineGrid::new(
                 sp.page_height,
                 tb_metrics.0,
@@ -2065,6 +2296,7 @@ fn render_hf_textbox(
                 tp.space_after,
             )
         });
+        let page_width = ctx.page_width.get();
         super::render_list_label(
             content,
             tp,
@@ -2078,6 +2310,7 @@ fn render_hf_textbox(
                 bp.lines.len() <= 1,
             ),
             bp.fs,
+            page_width,
         );
         render_paragraph_lines(
             content,
@@ -2094,14 +2327,19 @@ fn render_hf_textbox(
             0.0,
             ctx.fonts,
             gradient_specs,
+            change_bars,
             RenderOpts {
                 line_grid,
+                page_width,
                 ..Default::default()
             },
         );
         tb_cursor -= bp.height(tp);
     }
     if needs_clip {
+        content.restore_state();
+    }
+    if turned {
         content.restore_state();
     }
     if rotated {
@@ -2215,4 +2453,20 @@ fn hf_spacing(prev: Option<&Paragraph>, prev_space_after: f32, para: &Paragraph)
         prev_space_after
     };
     (after, super::helpers::effective_space_before(para, prev))
+}
+
+#[cfg(test)]
+mod footer_float_tests {
+    use super::footer_float_push;
+
+    #[test]
+    fn a_wide_footer_float_pushes_the_footer_paragraph_below_itself() {
+        // trnava: Letter page, bottom margin 35.45pt, 14.65pt footer
+        // paragraph, picture 767.65..790.85pt down; Word ends the body 60.9pt
+        // above the page bottom, footer distance 11.95 + 14.65 + 34.3.
+        let push = footer_float_push(792.0 - 35.45, 14.65, 767.65, 790.85);
+        assert!((push - 34.3).abs() < 1e-3);
+        // A 70pt bottom margin starts the paragraph clear of the picture.
+        assert_eq!(footer_float_push(792.0 - 70.0, 14.65, 767.65, 790.85), 0.0);
+    }
 }

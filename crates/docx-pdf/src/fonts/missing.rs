@@ -63,6 +63,9 @@ mod tests {
             used_chars: &FastSet::default(),
             word_text: true,
             extra_glyphs: None,
+            ligature_text: "",
+            figure_text: &[],
+            composition_text: "",
             font_index: &FontIndex::default(),
             font_files: &FontFiles::default(),
         };

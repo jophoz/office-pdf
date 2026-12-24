@@ -207,10 +207,9 @@ fn apply_pic_props(img: &mut EmbeddedImage, container: roxmltree::Node, theme: &
             .and_then(super::textbox::find_sp_pr)
     });
     img.rotation_deg = parse_image_rotation(sp_pr);
-    let (stroke_color, stroke_width) = parse_pic_outline(sp_pr, theme);
-    img.stroke_color = stroke_color;
-    img.stroke_width = stroke_width;
-    let effects = parse_pic_effects(sp_pr);
+    let outside = find_pic_sp_pr(container).is_some_and(|s| !is_drawn_in_3d(s));
+    img.outline = parse_pic_outline(sp_pr, theme, outside);
+    let effects = parse_pic_effects(sp_pr, theme);
     img.shadow = effects.shadow;
     img.soft_edge = effects.soft_edge;
     img.glow = effects.glow;
@@ -290,27 +289,52 @@ fn parse_image_rotation(sp_pr: Option<roxmltree::Node>) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// A picture Word renders as a 3-D object: a scene with a bevel, contour or
+/// extrusion to light. Its outline is centred on the edge as a shape's is;
+/// a scene or an `a:sp3d` alone, or an empty `a:sp3d` in a scene, leaves
+/// it outside (picture-connector-outline-compound page 2, case57).
+fn is_drawn_in_3d(sp_pr: roxmltree::Node) -> bool {
+    let Some(sp3d) = dml(sp_pr, "sp3d") else {
+        return false;
+    };
+    let positive = |attr| {
+        sp3d.attribute(attr)
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|v| v > 0)
+    };
+    dml(sp_pr, "scene3d").is_some()
+        && (dml(sp3d, "bevelT").is_some()
+            || dml(sp3d, "bevelB").is_some()
+            || positive("contourW")
+            || positive("extrusionH"))
+}
+
 /// Parse outline stroke from `pic:spPr/a:ln` (or a picture-filled shape's).
-fn parse_pic_outline(sp_pr: Option<roxmltree::Node>, theme: &ThemeFonts) -> (Option<[u8; 3]>, f32) {
-    sp_pr
-        .and_then(|s| dml(s, "ln"))
-        .and_then(|ln| super::color::parse_line_stroke(ln, theme))
-        .map_or((None, 0.0), |(color, width)| (Some(color), width))
+fn parse_pic_outline(
+    sp_pr: Option<roxmltree::Node>,
+    theme: &ThemeFonts,
+    outside: bool,
+) -> Option<crate::model::PictureOutline> {
+    let ln = sp_pr.and_then(|s| dml(s, "ln"))?;
+    let (color, width) = super::color::parse_line_stroke(ln, theme)?;
+    Some(crate::model::PictureOutline {
+        color,
+        width,
+        compound: ln
+            .attribute("cmpd")
+            .map_or_else(Default::default, crate::model::CompoundLine::from_dml),
+        outside,
+    })
 }
 
 /// Parse color + alpha from a DML element that has `a:srgbClr` or `a:schemeClr`
 /// with optional `a:alpha` child.
-fn parse_dml_color_alpha(node: roxmltree::Node) -> ([u8; 3], f32) {
-    // Try srgbClr first, fall back to schemeClr (theme color — use black as fallback)
-    let color_node = node.descendants().find(|n| {
+fn parse_dml_color_alpha(node: roxmltree::Node, theme: &ThemeFonts) -> ([u8; 3], f32) {
+    let color_node = node.children().find(|n| {
         n.tag_name().namespace() == Some(DML_NS)
-            && (n.tag_name().name() == "srgbClr" || n.tag_name().name() == "schemeClr")
+            && matches!(n.tag_name().name(), "srgbClr" | "schemeClr" | "prstClr")
     });
-    let rgb = color_node
-        .filter(|n| n.tag_name().name() == "srgbClr")
-        .and_then(|n| n.attribute("val"))
-        .and_then(parse_hex_color)
-        .unwrap_or([0, 0, 0]);
+    let rgb = super::color::resolve_dml_color(node, theme).unwrap_or([0, 0, 0]);
     let alpha = color_node
         .and_then(|n| n.children().find(|c| c.has_tag_name((DML_NS, "alpha"))))
         .and_then(|a| frac_attr(a, "val"))
@@ -334,16 +358,22 @@ struct PicEffects {
     reflection: Option<ImageReflection>,
 }
 
-/// A shape's `a:effectLst` glow, reflection and soft edge.
+/// A shape's `a:effectLst` glow, reflection, soft edge and outer shadow.
 pub(super) fn parse_shape_effects(
     sp_pr: Option<roxmltree::Node>,
-) -> (Option<ImageGlow>, Option<ImageReflection>, Option<SoftEdge>) {
-    let fx = parse_pic_effects(sp_pr);
-    (fx.glow, fx.reflection, fx.soft_edge)
+    theme: &ThemeFonts,
+) -> (
+    Option<ImageGlow>,
+    Option<ImageReflection>,
+    Option<SoftEdge>,
+    Option<ImageShadow>,
+) {
+    let fx = parse_pic_effects(sp_pr, theme);
+    (fx.glow, fx.reflection, fx.soft_edge, fx.shadow)
 }
 
 /// Parse all picture effects from `pic:spPr/a:effectLst`.
-fn parse_pic_effects(sp_pr: Option<roxmltree::Node>) -> PicEffects {
+fn parse_pic_effects(sp_pr: Option<roxmltree::Node>, theme: &ThemeFonts) -> PicEffects {
     let mut fx = PicEffects {
         shadow: None,
         soft_edge: None,
@@ -369,7 +399,7 @@ fn parse_pic_effects(sp_pr: Option<roxmltree::Node>) -> PicEffects {
             "outerShdw" => {
                 let blur_radius = emu_attr_opt(child, "blurRad").unwrap_or(0.0);
                 let (offset_x, offset_y) = parse_dist_dir(child);
-                let (color, alpha) = parse_dml_color_alpha(child);
+                let (color, alpha) = parse_dml_color_alpha(child, theme);
                 fx.shadow = Some(ImageShadow {
                     offset_x,
                     offset_y,
@@ -386,7 +416,7 @@ fn parse_pic_effects(sp_pr: Option<roxmltree::Node>) -> PicEffects {
             }
             "glow" => {
                 let radius = emu_attr_opt(child, "rad").unwrap_or(0.0);
-                let (color, alpha) = parse_dml_color_alpha(child);
+                let (color, alpha) = parse_dml_color_alpha(child, theme);
                 if radius > 0.0 {
                     fx.glow = Some(ImageGlow {
                         radius,
@@ -398,7 +428,7 @@ fn parse_pic_effects(sp_pr: Option<roxmltree::Node>) -> PicEffects {
             "innerShdw" => {
                 let blur_radius = emu_attr_opt(child, "blurRad").unwrap_or(0.0);
                 let (offset_x, offset_y) = parse_dist_dir(child);
-                let (color, alpha) = parse_dml_color_alpha(child);
+                let (color, alpha) = parse_dml_color_alpha(child, theme);
                 fx.inner_shadow = Some(InnerShadow {
                     offset_x,
                     offset_y,
@@ -480,6 +510,8 @@ pub(super) fn parse_anchor_position(
         match text {
             "center" => HorizontalPosition::AlignCenter,
             "right" => HorizontalPosition::AlignRight,
+            "inside" => HorizontalPosition::AlignInside,
+            "outside" => HorizontalPosition::AlignOutside,
             _ => HorizontalPosition::AlignLeft,
         }
     } else if let Some(text) = wpd_child_text(pos_h, "posOffset") {
@@ -785,7 +817,20 @@ fn parse_placed_drawing<R: Read + Seek>(
         }
 
         if display_h > 0.0 && has_diagram_ref(container) {
-            let diagram = parse_smartart_drawing(container, ctx, display_h);
+            let mut diagram = parse_smartart_drawing(container, ctx, display_h);
+            // Like an inline picture, an inline diagram's effect extents grow
+            // its line and inset the drawing (case60's l/t of 1/3pt put Word's
+            // shapes 1pt right of and 3pt below the line top).
+            let ee = effect_extent(container);
+            diagram.display_height += ee.top + ee.bottom;
+            for shape in &mut diagram.shapes {
+                shape.x += ee.left;
+                shape.y += ee.top;
+                if let Some((x, y, _, _)) = &mut shape.text_rect {
+                    *x += ee.left;
+                    *y += ee.top;
+                }
+            }
             return Some(RunDrawingResult::SmartArt(diagram));
         }
     }
@@ -964,5 +1009,137 @@ mod inline_shape_height_tests {
         let xml = r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:r><mc:AlternateContent><mc:Choice Requires="wp"><w:drawing><wp:inline><wp:extent cx="127000" cy="254000"/></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:drawing><wp:inline><wp:extent cx="127000" cy="1270000"/></wp:inline></w:drawing></mc:Fallback></mc:AlternateContent></w:r></w:p>"#;
         let doc = roxmltree::Document::parse(xml).unwrap();
         assert!((inline_drawing_height(doc.root_element()) - 20.0).abs() < 0.001);
+    }
+}
+
+#[cfg(test)]
+mod vertical_text_tests {
+    use crate::model::{Block, HorizontalPosition, TextDirection, Textbox, VerticalPosition};
+
+    fn textboxes(body: &str) -> Vec<Textbox> {
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:v="urn:schemas-microsoft-com:vml"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        crate::docx::parse_document_xml(&xml).sections[0]
+            .blocks
+            .drain(..)
+            .flat_map(|b| match b {
+                Block::Paragraph(p) => p.textboxes,
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    fn drawing(vert: &str, h_pos: &str) -> String {
+        drawing_text(vert, h_pos, "Vertical")
+    }
+
+    fn drawing_text(vert: &str, h_pos: &str, text: &str) -> String {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:anchor>
+            <wp:positionH relativeFrom="page">{h_pos}</wp:positionH>
+            <wp:positionV relativeFrom="page"><wp:posOffset>254000</wp:posOffset></wp:positionV>
+            <wp:extent cx="254000" cy="1270000"/>
+            <a:graphic><a:graphicData><wps:wsp><wps:spPr/>
+              <wps:txbx><w:txbxContent><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+              <wps:bodyPr vert="{vert}" lIns="12700" rIns="25400" tIns="38100" bIns="50800"/>
+            </wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+        )
+    }
+
+    fn vml(flow: &str) -> String {
+        format!(
+            r#"<w:p><w:r><w:pict><v:shape stroked="f" style="position:absolute;margin-left:100pt;margin-top:20pt;width:20pt;height:100pt">
+            <v:textbox style="{flow}" inset="1pt,3pt,2pt,4pt">
+            <w:txbxContent><w:p><w:r><w:t>Legacy</w:t></w:r></w:p></w:txbxContent></v:textbox>
+            </v:shape></w:pict></w:r></w:p>"#
+        )
+    }
+
+    #[test]
+    fn vertical_text_turns_inside_the_unmoved_box() {
+        let offset = "<wp:posOffset>1270000</wp:posOffset>";
+        let boxes = textboxes(
+            &[
+                drawing("vert", offset),
+                drawing("vert270", offset),
+                drawing("eaVert", offset),
+                drawing("horz", offset),
+                drawing("vert", "<wp:align>right</wp:align>"),
+                vml("layout-flow:vertical"),
+                vml("layout-flow: vertical; mso-layout-flow-alt: bottom-to-top"),
+                vml("mso-layout-flow-alt:bottom-to-top"),
+                drawing_text("eaVert", offset, "縦書き"),
+            ]
+            .concat(),
+        );
+        let directions: Vec<_> = boxes.iter().map(|tb| tb.text_direction).collect();
+        use TextDirection::{BtLr, LrTb, TbRl};
+        // eaVert's upright East Asian columns are not built: that box stays flat.
+        assert_eq!(
+            directions,
+            [TbRl, BtLr, TbRl, LrTb, TbRl, TbRl, BtLr, LrTb, LrTb]
+        );
+        for tb in &boxes {
+            // The box keeps its size and place; only its text turns.
+            assert_eq!(
+                (tb.width_pt, tb.height_pt, tb.rotation_deg),
+                (20.0, 100.0, 0.0)
+            );
+            assert!(matches!(tb.v_position, VerticalPosition::Offset(20.0)));
+        }
+        assert!(matches!(
+            boxes[0].h_position,
+            HorizontalPosition::Offset(100.0)
+        ));
+        assert!(matches!(
+            boxes[4].h_position,
+            HorizontalPosition::AlignRight
+        ));
+        // Insets (left, right, top, bottom) in the turned text's own frame.
+        let insets = |tb: &Textbox| tb.insets();
+        assert_eq!(insets(&boxes[0]), [3.0, 4.0, 2.0, 1.0]);
+        assert_eq!(insets(&boxes[1]), [4.0, 3.0, 1.0, 2.0]);
+        assert_eq!(insets(&boxes[3]), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(insets(&boxes[6]), [4.0, 3.0, 1.0, 2.0]);
+        // The text wraps at the box's width and runs along its height.
+        assert_eq!(boxes[0].text_area(100.0), (93.0, 17.0));
+        assert_eq!(boxes[3].text_area(100.0), (17.0, 93.0));
+    }
+}
+
+#[cfg(test)]
+mod picture_outline_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_lit_bevel_or_contour_centres_the_outline() {
+        let sp_pr = |body: &str| {
+            format!(
+                r#"<pic:spPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:a="{DML_NS}">{body}</pic:spPr>"#
+            )
+        };
+        let scene = r#"<a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="twoPt" dir="t"/></a:scene3d>"#;
+        for (body, centred) in [
+            (
+                r#"<a:sp3d><a:bevelT w="25400" h="19050"/></a:sp3d>"#.to_string(),
+                false,
+            ),
+            (scene.to_string(), false),
+            (format!("{scene}<a:sp3d/>"), false),
+            (
+                format!(r#"{scene}<a:sp3d><a:bevelT w="25400" h="19050"/></a:sp3d>"#),
+                true,
+            ),
+            (format!(r#"{scene}<a:sp3d contourW="7620"/>"#), true),
+        ] {
+            let xml = sp_pr(&body);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            assert_eq!(is_drawn_in_3d(doc.root_element()), centred, "{body}");
+        }
     }
 }

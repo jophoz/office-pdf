@@ -47,6 +47,9 @@ pub(super) struct StyleDefaults {
     /// `doNotUseHTMLParagraphAutoSpacing` (settings): auto spacing flags off.
     pub(super) no_html_auto_spacing: bool,
     pub(super) no_indent_as_num_tab: bool,
+    /// Before compatibilityMode 15 a wrapping frame without `w:vAnchor` is
+    /// anchored to its paragraph (`parse_frame_props`).
+    pub(super) frames_default_to_text: bool,
     pub(super) font_size: f32,
     pub(super) font_name: String,
     pub(super) east_asia_font: Option<String>,
@@ -57,6 +60,18 @@ pub(super) struct StyleDefaults {
     pub(super) after_autospacing: bool,
     pub(super) line_spacing: LineSpacing,
     pub(super) kern_threshold: Option<f32>,
+    /// `w14:ligatures` with standard ligatures on.
+    pub(super) ligatures: bool,
+    pub(super) number_forms: crate::model::NumberForms,
+    /// Whether Word draws `w14:ligatures` at all: in Word 2013+ layout
+    /// (compatibilityMode 15) or with `enableOpenTypeFeatures`, not in modes
+    /// 12 and 14 alone nor without a settings part (Word online probes
+    /// 2026-12-03: Calibri "fi ti" draws its liga glyphs only then).
+    pub(super) ligatures_allowed: bool,
+    /// fontTable fonts whose `w:sig` declares no Latin-1 code page
+    /// (`FontTableEntry::latin_code_page`), each with the face Word draws
+    /// it in when missing: its altName, else `family_fallback`.
+    pub(super) latinless_fonts: std::sync::Arc<HashMap<String, String>>,
     pub(super) position: Option<f32>,
     pub(super) bold: bool,
     pub(super) italic: bool,
@@ -68,7 +83,7 @@ pub(super) struct StyleDefaults {
     pub(super) underline: bool,
     pub(super) underline_style: crate::model::UnderlineStyle,
     pub(super) underline_color: Option<[u8; 3]>,
-    pub(super) color: Option<[u8; 3]>,
+    pub(super) color: Option<Option<[u8; 3]>>,
     pub(super) char_spacing: f32,
     pub(super) lang: Option<String>,
     pub(super) lang_east_asia: Option<String>,
@@ -167,7 +182,7 @@ pub(super) struct RunProps {
     pub(super) lang_east_asia: Option<String>,
     pub(super) lang_bidi: Option<String>,
     pub(super) vanish: Option<bool>,
-    pub(super) color: Option<[u8; 3]>,
+    pub(super) color: Option<Option<[u8; 3]>>,
     pub(super) highlight: Option<[u8; 3]>,
     /// Run-level shading from `w:rPr/w:shd`. `None` means "no explicit color
     /// here"; callers inherit from basedOn. Word treats `w:val="nil"` and
@@ -176,6 +191,11 @@ pub(super) struct RunProps {
     pub(super) border: Option<crate::model::ParagraphBorder>,
     pub(super) char_spacing: Option<f32>,
     pub(super) kern_threshold: Option<f32>,
+    /// `w14:ligatures`: whether its value includes standard ligatures.
+    pub(super) ligatures: Option<bool>,
+    /// `w14:numSpacing` and `w14:numForm` (`parse_number_feature`).
+    pub(super) num_spacing: Option<Option<[u8; 4]>>,
+    pub(super) num_form: Option<Option<[u8; 4]>>,
     /// `w:position`: points the run is raised (negative: lowered).
     pub(super) position: Option<f32>,
     pub(super) text_outline: Option<TextOutline>,
@@ -260,6 +280,17 @@ pub(super) fn parse_run_props(rpr: roxmltree::Node, theme: &ThemeFonts) -> RunPr
         border: wml(rpr, "bdr").and_then(parse_one_border),
         char_spacing: parse_char_spacing(rpr),
         kern_threshold: parse_kern(rpr),
+        ligatures: parse_ligatures(rpr),
+        num_spacing: parse_number_feature(
+            rpr,
+            "numSpacing",
+            [("proportional", *b"pnum"), ("tabular", *b"tnum")],
+        ),
+        num_form: parse_number_feature(
+            rpr,
+            "numForm",
+            [("lining", *b"lnum"), ("oldStyle", *b"onum")],
+        ),
         position: half_points(rpr, "position"),
         text_outline: parse_text_outline(rpr, theme),
         text_fill: parse_text_fill(rpr, theme),
@@ -305,6 +336,9 @@ impl RunProps {
             border,
             char_spacing,
             kern_threshold,
+            ligatures,
+            num_spacing,
+            num_form,
             position,
             text_outline,
             text_fill,
@@ -342,7 +376,7 @@ pub(super) struct TableConditionalFormat {
     pub(super) shading: Option<[u8; 3]>,
     pub(super) bold: Option<bool>,
     pub(super) italic: Option<bool>,
-    pub(super) color: Option<[u8; 3]>,
+    pub(super) color: Option<Option<[u8; 3]>>,
     pub(super) font_size: Option<f32>,
     pub(super) font_name: Option<String>,
 }
@@ -458,6 +492,34 @@ pub(super) fn parse_font_size(rpr: roxmltree::Node) -> Option<f32> {
 
 fn parse_kern(rpr: roxmltree::Node) -> Option<f32> {
     half_points(rpr, "kern")
+}
+
+/// `w14:ligatures`: whether the value includes standard ligatures (the
+/// OpenType `liga` feature). The contextual, historical and discretional
+/// parts are left out: Word online drew Calibri "fi ti" alike with
+/// `contextual`, `historicalDiscretional` and `none` (probes 2026-12-03).
+fn parse_ligatures(rpr: roxmltree::Node) -> Option<bool> {
+    let node = super::xml::find_child(rpr, "ligatures", super::xml::W14_NS)?;
+    let val = node.attribute((super::xml::W14_NS, "val"))?;
+    Some(val.starts_with("standard") || val == "all")
+}
+
+/// `w14:numSpacing` / `w14:numForm`: the OpenType feature its value turns
+/// on, `Some(None)` for `default` (the font's own figures), which a style
+/// below can set to undo one inherited.
+fn parse_number_feature(
+    rpr: roxmltree::Node,
+    name: &str,
+    features: [(&str, [u8; 4]); 2],
+) -> Option<Option<[u8; 4]>> {
+    let node = super::xml::find_child(rpr, name, super::xml::W14_NS)?;
+    let val = node.attribute((super::xml::W14_NS, "val"))?;
+    Some(
+        features
+            .iter()
+            .find(|(v, _)| *v == val)
+            .map(|&(_, tag)| tag),
+    )
 }
 
 /// rFonts ascii (falling back to hAnsi) typeface name. Deliberately ignores
@@ -661,6 +723,11 @@ pub(super) fn parse_styles<R: Read + Seek>(
             defaults.east_asia_font = r.east_asia_font;
             defaults.cs_font = r.cs_font;
             defaults.kern_threshold = r.kern_threshold;
+            defaults.ligatures = r.ligatures.unwrap_or(false);
+            defaults.number_forms = crate::model::NumberForms {
+                spacing: r.num_spacing.flatten(),
+                form: r.num_form.flatten(),
+            };
             defaults.position = r.position;
             defaults.bold = r.bold.unwrap_or(false);
             defaults.italic = r.italic.unwrap_or(false);
@@ -1117,6 +1184,15 @@ fn resolve_based_on(styles: &mut HashMap<String, ParagraphStyle>) {
 
         for ancestor_id in chain.iter().rev() {
             if let Some(s) = styles.get(ancestor_id) {
+                // numId 0 on a style drops the left, hanging and first-line
+                // indents its ancestors set, numbered or not; its own and its
+                // descendants' stay, the right indent too (Word probes).
+                if s.num_id.as_deref() == Some("0") {
+                    inh.indent_left = None;
+                    inh.indent_hanging = None;
+                    inh.indent_first_line = None;
+                    inh.indent_chars = inh.indent_chars.right_only();
+                }
                 inherit!(inh, s);
                 // The closer style wins, so it fills its gaps from what the
                 // farther ancestors accumulated.
@@ -1202,6 +1278,26 @@ mod tests {
         assert!(out.contains(r#"<w:sz w:val="24"/>"#) && out.contains(r#"w:line="278""#));
         assert!(!out.contains(r#"w:val="20""#) && !out.contains(r#"w:val="22""#));
         assert!(!out.contains(r#"w:line="259""#) && out.contains(r#"<w:sz w:val="56"/>"#));
+    }
+
+    #[test]
+    fn number_features_parse_with_default_as_an_explicit_reset() {
+        let parse = |val: &str| {
+            let xml = format!(
+                r#"<w:rPr xmlns:w="{WML_NS}" xmlns:w14="{}"><w14:numSpacing w14:val="{val}"/></w:rPr>"#,
+                super::super::xml::W14_NS
+            );
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let rpr = doc.root_element();
+            let features = [("proportional", *b"pnum"), ("tabular", *b"tnum")];
+            (
+                parse_number_feature(rpr, "numSpacing", features),
+                parse_number_feature(rpr, "numForm", features),
+            )
+        };
+        assert_eq!(parse("proportional"), (Some(Some(*b"pnum")), None));
+        assert_eq!(parse("tabular"), (Some(Some(*b"tnum")), None));
+        assert_eq!(parse("default"), (Some(None), None));
     }
 
     #[test]

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::geometry::PathFill;
 
 use super::{
-    EffectExtent, HRelativeFrom, HorizontalPosition, Paragraph, Span, Table, VRelativeFrom,
-    VerticalPosition, WrapText, WrapType,
+    EffectExtent, HRelativeFrom, HorizontalPosition, Paragraph, Span, Table, TextDirection,
+    VRelativeFrom, VerticalPosition, WrapText, WrapType,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,12 +40,11 @@ pub struct EmbeddedImage {
     /// effectExtent's left side: the picture sits this far into its box.
     pub effect_left: f32,
     pub jpeg_components: u8,
-    /// effectExtent + distT/distB combined (points)
+    /// effectExtent's top + bottom (points)
     pub layout_extra_height: f32,
-    /// effectExtent.t + distT (points)
+    /// effectExtent's top (points)
     pub layout_extra_top: f32,
-    pub stroke_color: Option<[u8; 3]>,
-    pub stroke_width: f32,
+    pub outline: Option<PictureOutline>,
     pub shadow: Option<ImageShadow>,
     pub soft_edge: Option<SoftEdge>,
     pub glow: Option<ImageGlow>,
@@ -85,17 +84,20 @@ impl EmbeddedImage {
         self.display_width + self.trimmed_width
     }
 
-    /// Size of the box an inline picture occupies in the line: the bounding box of
-    /// the rotated frame. Word gives the 56×108pt signature turned -90° on
-    /// italian_evaluation_minutes p7 a 56pt line, not 108pt.
+    /// Size of the box an inline picture occupies in the line, its effectExtent
+    /// at the sides included and at top and bottom not (`layout_extra_height`).
+    /// Word swaps the frame's sides from the nearest quarter turn on and adds
+    /// the extent as it stands: it already holds what an oblique turn reaches
+    /// past the frame, so the turned bounding box would count that twice (a
+    /// 352.5×146.5pt picture at 48.9° with t=5 b=5.5 makes a 363pt line, a
+    /// 363×193.5pt one at 163.4° starts 48pt down, its t). Without an extent
+    /// the turned corners overhang the box (standalone-picture-compat15-angle45).
     pub fn layout_size(&self) -> (f32, f32) {
-        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
-        let (s, c) = (sin.abs(), cos.abs());
-        let w = self.box_width();
-        (
-            w * c + self.display_height * s,
-            w * s + self.display_height * c,
-        )
+        if super::quarter_turn(self.rotation_deg) {
+            (self.display_height + self.trimmed_width, self.display_width)
+        } else {
+            (self.box_width(), self.display_height)
+        }
     }
 }
 
@@ -180,8 +182,47 @@ pub struct FloatingImage {
 
 impl FloatingImage {
     pub fn h_span(&self) -> Span {
-        self.effect_extent.horizontal(self.image.display_width)
+        self.spans().0
     }
+
+    pub fn v_span(&self) -> Span {
+        self.spans().1
+    }
+
+    fn spans(&self) -> (Span, Span) {
+        let img = &self.image;
+        aligned_spans(
+            self.effect_extent,
+            img.display_width,
+            img.display_height,
+            img.rotation_deg,
+        )
+    }
+}
+
+/// The horizontal and vertical spans a picture `w`×`h` turned
+/// `rotation_deg` is aligned with. Word aligns a quarter-turned picture by
+/// its turned box and places it by offset as the unturned frame (probes on
+/// japanese_summer_memories_lesson_report's 90° photo: left, centre, right,
+/// top and bottom put the turned box's edges at the margins, offset 0 the
+/// frame's). The frame sits half the size difference inside the turned box,
+/// which the spans carry as extra effect extent.
+/// ponytail: pictures only; a turned text box aligns by its frame still.
+pub(crate) fn aligned_spans(
+    extent: EffectExtent,
+    w: f32,
+    h: f32,
+    rotation_deg: f32,
+) -> (Span, Span) {
+    let (mut x, mut y) = (extent.horizontal(w), extent.vertical(h));
+    if super::quarter_turn(rotation_deg) {
+        let d = (h - w) / 2.0;
+        x.before += d;
+        x.after += d;
+        y.before -= d;
+        y.after -= d;
+    }
+    (x, y)
 }
 
 /// Covers all 187 OOXML preset shapes and arbitrary custom geometry (a:custGeom).
@@ -258,6 +299,26 @@ pub struct SmartArtPara {
     pub align: SmartArtTextAlign,
     /// Line spacing as a multiplier (e.g. 0.9 for 90%). 0.0 = use default 1.2.
     pub line_spacing_pct: f32,
+    /// `a:spcBef` / `a:spcAft`.
+    pub space_before: Option<TextSpacing>,
+    pub space_after: Option<TextSpacing>,
+}
+
+/// DrawingML paragraph spacing: `spcPct` (a fraction of a single line of
+/// the paragraph's font) or `spcPts` (points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextSpacing {
+    Lines(f32),
+    Points(f32),
+}
+
+impl TextSpacing {
+    pub fn resolve(self, single_line: f32) -> f32 {
+        match self {
+            TextSpacing::Lines(f) => f * single_line,
+            TextSpacing::Points(p) => p,
+        }
+    }
 }
 
 pub struct SmartArtShape {
@@ -321,6 +382,33 @@ pub enum ArrowEnd {
     Oval,
 }
 
+/// `ST_LineEndWidth` / `ST_LineEndLength`: sm, med (the default), lg.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineEndSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl LineEndSize {
+    pub fn from_attr(s: &str) -> Self {
+        match s {
+            "sm" => Self::Small,
+            "lg" => Self::Large,
+            _ => Self::Medium,
+        }
+    }
+}
+
+/// An `a:headEnd` / `a:tailEnd`: the decoration and its `w` and `len`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineEnd {
+    pub kind: ArrowEnd,
+    pub width: LineEndSize,
+    pub length: LineEndSize,
+}
+
 impl ArrowEnd {
     pub fn from_attr(s: &str) -> Self {
         match s {
@@ -348,9 +436,10 @@ pub struct ConnectorShape {
     pub height: f32,
     pub stroke_color: [u8; 3],
     pub stroke_width: f32,
+    pub stroke_compound: CompoundLine,
     pub connector_type: ConnectorType,
-    pub head_end: ArrowEnd,
-    pub tail_end: ArrowEnd,
+    pub head_end: LineEnd,
+    pub tail_end: LineEnd,
     /// wp:anchor relativeHeight — stacking order among overlapping anchored
     /// shapes within a page (higher draws on top). 0 when unspecified.
     pub z_index: u32,
@@ -374,6 +463,20 @@ pub enum ShapeFill {
         stops: Vec<([u8; 3], f32)>,
         angle_deg: f32,
     },
+    /// `a:path path="rect"` or `"shape"`: the first stop on the focus
+    /// rectangle `fillToRect` (left, top, right, bottom insets as fractions
+    /// of the box), the last on the box's edges.
+    PathGradient {
+        stops: Vec<([u8; 3], f32)>,
+        focus: [f32; 4],
+    },
+    /// `a:path path="circle"`: the first stop at the box's centre, the last
+    /// on the circle through its corners. Word's export ignores `fillToRect`
+    /// here (path-gradient-circle: corner, off-box and inset foci all draw
+    /// the same centred radial shading).
+    CircleGradient {
+        stops: Vec<([u8; 3], f32)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -388,6 +491,84 @@ pub enum AutoFit {
     None,
     Normal,
     Shape,
+}
+
+/// A picture's outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PictureOutline {
+    pub color: [u8; 3],
+    pub width: f32,
+    pub compound: CompoundLine,
+    /// A DrawingML picture's (`pic:spPr`) outline lies wholly outside the
+    /// picture; a 3-D rendered picture's, a picture-filled shape's and a VML picture's
+    /// straddle its edge (brazilian_logistics_study, case57,
+    /// picture-fill-shape-with-outline, picture-connector-outline-compound).
+    pub outside: bool,
+}
+
+impl PictureOutline {
+    /// Each line as (offset outward from the picture's edge, thickness), in
+    /// points.
+    pub fn lines(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let base = if self.outside { 0.5 } else { 0.0 };
+        self.compound
+            .lines()
+            .iter()
+            .map(move |&(offset, thickness)| ((base + offset) * self.width, thickness * self.width))
+    }
+}
+
+/// A compound outline (`a:ln@cmpd`, VML `v:stroke@linestyle`): parallel
+/// lines sharing the outline width.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CompoundLine {
+    #[default]
+    Single,
+    Double,
+    ThickThin,
+    ThinThick,
+    Triple,
+}
+
+impl CompoundLine {
+    pub fn from_dml(cmpd: &str) -> Self {
+        match cmpd {
+            "dbl" => Self::Double,
+            "thickThin" => Self::ThickThin,
+            "thinThick" => Self::ThinThick,
+            "tri" => Self::Triple,
+            _ => Self::Single,
+        }
+    }
+
+    pub fn from_vml(linestyle: &str) -> Self {
+        match linestyle {
+            "thinThin" => Self::Double,
+            "thickThin" => Self::ThickThin,
+            "thinThick" => Self::ThinThick,
+            "thickBetweenThin" => Self::Triple,
+            _ => Self::Single,
+        }
+    }
+
+    /// Each line as (centre offset outward from the geometry, thickness), in
+    /// outline widths. Measured from Word's export (shape-outline-compound,
+    /// 3pt and 8pt, DrawingML and VML alike): dbl splits the width in
+    /// thirds; thickThin is 0.6 outer line, 0.2 gap, 0.2 inner line
+    /// (thinThick mirrored); tri is 1:1:2:1:1 sixths.
+    pub fn lines(self) -> &'static [(f32, f32)] {
+        match self {
+            Self::Single => &[(0.0, 1.0)],
+            Self::Double => &[(1.0 / 3.0, 1.0 / 3.0), (-1.0 / 3.0, 1.0 / 3.0)],
+            Self::ThickThin => &[(0.2, 0.6), (-0.4, 0.2)],
+            Self::ThinThick => &[(0.4, 0.2), (-0.2, 0.6)],
+            Self::Triple => &[
+                (5.0 / 12.0, 1.0 / 6.0),
+                (0.0, 1.0 / 3.0),
+                (-5.0 / 12.0, 1.0 / 6.0),
+            ],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -415,6 +596,8 @@ pub struct Textbox {
     pub v_position: VerticalPosition,
     pub v_relative_from: VRelativeFrom,
     pub fill: Option<ShapeFill>,
+    /// The solid fill colour's `a:alpha` below 1: the fill's opacity.
+    pub fill_alpha: Option<f32>,
     /// `a:blipFill`: the picture stretched over the shape, under its text.
     pub picture_fill: Option<EmbeddedImage>,
     pub shape_type: ShapeGeometry,
@@ -422,6 +605,7 @@ pub struct Textbox {
     pub stroke_width: f32,
     /// `a:prstDash` as dash/gap lengths in line widths; empty for a solid line.
     pub stroke_dash: &'static [f32],
+    pub stroke_compound: CompoundLine,
     pub text_anchor: TextAnchor,
     pub margin_left: f32,
     pub margin_right: f32,
@@ -459,15 +643,19 @@ pub struct Textbox {
     /// In-plane rotation in degrees, clockwise (OOXML / VML `rotation:`),
     /// applied about the box centre at render time.
     pub rotation_deg: f32,
+    /// Vertical text (`wps:bodyPr@vert`, `v:textbox` `layout-flow`): the
+    /// lines run down (TbRl) or up (BtLr) the box and wrap at its width.
+    pub text_direction: TextDirection,
     /// VML `fitshape`: the warped glyphs stretch to the box width as well as
     /// its height (a DrawingML warp keeps the text's natural width, centred).
     pub fit_shape: bool,
     /// A box in a linked chain (`wps:txbx id` / `wps:linkedTxbx id seq`).
     pub link: Option<TextboxLink>,
-    /// `a:effectLst` glow, reflection and soft edge on the shape.
+    /// `a:effectLst` glow, reflection, soft edge and outer shadow on the shape.
     pub glow: Option<ImageGlow>,
     pub reflection: Option<ImageReflection>,
     pub soft_edge: Option<SoftEdge>,
+    pub shadow: Option<ImageShadow>,
     /// A shape of a DrawingML group or drawing canvas: Word clips its pictures
     /// to the box's left and right edges, not to the text area inside the
     /// insets as for a standalone box.
@@ -522,12 +710,51 @@ impl Textbox {
         self.v_offset_pt + self.height_pt + self.dist_bottom
     }
 
-    /// The (width, height) inside the body margins of a box `height` tall.
+    /// The (width, height) inside the body margins of a box `height` tall,
+    /// in the text's own frame.
     pub fn text_area(&self, height: f32) -> (f32, f32) {
-        (
-            self.width_pt - self.margin_left - self.margin_right,
-            height - self.margin_top - self.margin_bottom,
-        )
+        let (_, _, w, h) = self.text_frame(0.0, 0.0, self.width_pt, height);
+        let [l, r, t, b] = self.insets();
+        (w - l - r, h - t - b)
+    }
+
+    /// How far vertical text turns, clockwise: it lays out in the box turned
+    /// a quarter about its centre (online probe textbox-vertical-text).
+    pub fn text_turn_deg(&self) -> f32 {
+        match self.text_direction {
+            TextDirection::LrTb => 0.0,
+            TextDirection::TbRl => 90.0,
+            TextDirection::BtLr => 270.0,
+        }
+    }
+
+    /// The body insets (left, right, top, bottom) in the text's own frame:
+    /// each stays on the box side it names (textbox-vertical-text: a `vert`
+    /// box's first line sits rIns from its right edge, `vert270`'s lIns from
+    /// its left).
+    pub fn insets(&self) -> [f32; 4] {
+        let (l, r, t, b) = (
+            self.margin_left,
+            self.margin_right,
+            self.margin_top,
+            self.margin_bottom,
+        );
+        match self.text_direction {
+            TextDirection::LrTb => [l, r, t, b],
+            TextDirection::TbRl => [t, b, r, l],
+            TextDirection::BtLr => [b, t, l, r],
+        }
+    }
+
+    /// Where the text of the box at `x`, `y_top` (`w` × `h`, y from the page
+    /// bottom) lays out, as (x, top, width, height): the box itself, or the box
+    /// turned a quarter about its centre for vertical text.
+    pub fn text_frame(&self, x: f32, y_top: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        if self.text_direction == TextDirection::LrTb {
+            return (x, y_top, w, h);
+        }
+        let (cx, cy) = (x + w / 2.0, y_top - h / 2.0);
+        (cx - h / 2.0, cy + w / 2.0, h, w)
     }
 }
 

@@ -3,9 +3,10 @@ use std::io::{Read, Seek};
 use std::sync::Arc;
 
 use crate::model::{
-    ConnectorShape, EmbeddedImage, FieldCode, FitText, FloatingImage, FormCheckbox, HorizontalRule,
-    IfPart, InlineChart, Ruby, Run, SmartArtDiagram, TabAlignment, TextFill, TextGlow, TextOutline,
-    TextShadow, Textbox, VertAlign,
+    ConnectorShape, EmbeddedImage, FieldCode, FitText, FloatingImage, FormCheckbox,
+    HorizontalPosition, HorizontalRule, IfPart, InlineChart, Ruby, Run, SmartArtDiagram,
+    TabAlignment, TextFill, TextGlow, TextOutline, TextShadow, Textbox, VertAlign,
+    VerticalPosition,
 };
 
 use super::field_code::{
@@ -14,14 +15,13 @@ use super::field_code::{
 };
 use super::images::{RunDrawingResult, parse_run_drawing};
 use super::styles::{
-    ComplexProps, ParagraphStyle, RunProps, StyleDefaults, ThemeFonts, half_points,
-    parse_font_size, parse_run_props, resolve_font_from_node_opt,
+    ComplexProps, ParagraphStyle, RunProps, StyleDefaults, ThemeFonts, half_points, parse_run_props,
 };
 use super::vml_object::{is_vml_picture, parse_object_floating_image, parse_object_inline_image};
 use super::vml_shape::{parse_connector_from_vml, parse_textbox_from_vml};
 use super::{
     MATH_NS, MC_NS_TOP, OFFICE_NS, ParseContext, REL_NS, VML_NS, WML_NS, math_run_text, math_val,
-    parse_hex_color, parse_pt, revision_of, twips_attr, wml, wml_attr, wml_bool,
+    parse_hex_color, parse_pt, revision_of, twips_attr, wml, wml_attr, wml_bool, wml_text,
 };
 use super::{is_complex_script_char, is_east_asian_char};
 
@@ -84,6 +84,16 @@ fn fields_visible(stack: &[FieldFrame]) -> bool {
 /// Inside the cached result of a field that is re-evaluated at render time.
 fn dynamic_result(stack: &[FieldFrame]) -> bool {
     stack.last().is_some_and(|f| f.seen_sep && f.dynamic())
+}
+
+/// Text a run adds where it shows: a dynamic field's cached result, the
+/// visible text, or nothing inside a field instruction.
+fn push_field_text(stack: &mut [FieldFrame], pending: &mut String, text: &str) {
+    if dynamic_result(stack) {
+        stack.last_mut().unwrap().result.push_str(text);
+    } else if fields_visible(stack) {
+        pending.push_str(text);
+    }
 }
 
 impl FieldFrame {
@@ -181,9 +191,12 @@ impl Run {
 
     /// Build a minimal run that only carries font identity (for images, tabs, field codes).
     fn minimal_run(&self) -> Run {
+        // A hidden run's breaks and tabs are hidden with it (bench #188
+        // clean/52545bbf00: hidden notes' w:br lines pushed the body 96pt down).
         Run {
             font_size: self.font_size,
             font_name: self.font_name.clone(),
+            vanish: self.vanish,
             ..Run::default()
         }
     }
@@ -266,9 +279,13 @@ struct ParagraphRunDefaults {
     underline_color: Option<[u8; 3]>,
     strikethrough: bool,
     dstrike: bool,
-    color: Option<[u8; 3]>,
+    color: Option<Option<[u8; 3]>>,
     char_spacing: f32,
     kern_threshold: Option<f32>,
+    ligatures: bool,
+    number_forms: crate::model::NumberForms,
+    ligatures_allowed: bool,
+    latinless_fonts: std::sync::Arc<HashMap<String, String>>,
     position: Option<f32>,
     east_asia_font: Option<String>,
     cs_font: Option<String>,
@@ -293,8 +310,23 @@ pub(super) fn paragraph_mark_run<R: Read + Seek>(
     let char_style = rpr
         .and_then(|rpr| wml_attr(rpr, "rStyle"))
         .and_then(|id| ctx.styles.character_styles.get(id));
-    ParagraphRunDefaults::from_style(para_style, &ctx.styles.defaults)
-        .resolve_run_format(rpr, char_style, None, ctx.theme)
+    let defaults = ParagraphRunDefaults::from_style(para_style, &ctx.styles.defaults);
+    let mark = defaults.resolve_run_format(rpr, char_style, None, ctx.theme);
+    // A w:rtl mark is complex-script text like any run; the mark of a
+    // right-to-left paragraph without one keeps its Latin font but takes the
+    // complex-script size (mark-probe, Word online 2026-12-15: empty marks of
+    // Calibri/Times New Roman 40pt and Arial sz 20/szCs 40;
+    // arabic_morocco_consumer_price_index: sz 10/szCs 16 is an 18.25pt line).
+    if mark.rtl || !super::paragraph::paragraph_bidi(ppr, para_style, ctx) {
+        return mark;
+    }
+    let mut cs_defaults = ParagraphRunDefaults::from_style(para_style, &ctx.styles.defaults);
+    cs_defaults.complex.rtl = Some(true);
+    let cs = cs_defaults.resolve_run_format(rpr, char_style, None, ctx.theme);
+    Run {
+        font_size: cs.font_size,
+        ..mark
+    }
 }
 
 impl ParagraphRunDefaults {
@@ -337,6 +369,17 @@ impl ParagraphRunDefaults {
             kern_threshold: run
                 .and_then(|r| r.kern_threshold)
                 .or(defaults.kern_threshold),
+            ligatures: style_or(|r| r.ligatures, defaults.ligatures),
+            number_forms: crate::model::NumberForms {
+                spacing: run
+                    .and_then(|r| r.num_spacing)
+                    .unwrap_or(defaults.number_forms.spacing),
+                form: run
+                    .and_then(|r| r.num_form)
+                    .unwrap_or(defaults.number_forms.form),
+            },
+            ligatures_allowed: defaults.ligatures_allowed,
+            latinless_fonts: defaults.latinless_fonts.clone(),
             position: run.and_then(|r| r.position).or(defaults.position),
             east_asia_font: style_or_clone(|r| r.east_asia_font.as_ref(), &defaults.east_asia_font),
             cs_font: style_or_clone(|r| r.cs_font.as_ref(), &defaults.cs_font),
@@ -394,6 +437,11 @@ impl ParagraphRunDefaults {
             .cs_font
             .or_else(|| char_style.and_then(|cs| cs.cs_font.clone()))
             .or_else(|| self.cs_font.clone());
+        let latin_font = own
+            .font_name
+            .clone()
+            .or_else(|| char_style_font_name.clone())
+            .unwrap_or_else(|| self.font_name.clone());
         let (font_name, font_size, bold, italic) = if complex.applies() {
             (
                 cs_font_name
@@ -417,8 +465,21 @@ impl ParagraphRunDefaults {
             )
         };
 
+        // Persian "B Zar" / "B Nazanin" declare only the Arabic code page: Word
+        // draws a w:rtl run's Latin letters and digits in it in the Latin font
+        // (persian_watershed: "6014226" in Calibri Bold, Courier New once the
+        // theme's Latin font is; persian_thesis: "EEG", "29" in Calibri).
+        // Only when Word has the Latin font: persian_classroom's digits in
+        // "B Mitra" (altName Arial) runs whose Latin "IRANYekan" is missing
+        // stay Arial. The chain lets `register_font` pick the first installed.
+        let latin_font_name = self
+            .latinless_fonts
+            .get(&font_name)
+            .filter(|_| complex.applies())
+            .map(|stand_in| format!("{latin_font};{font_name};{stand_in}"));
         Run {
             font_size,
+            latin_font_name,
             font_name,
             east_asia_font_name: own
                 .east_asia_font
@@ -452,6 +513,32 @@ impl ParagraphRunDefaults {
                 .unwrap_or(self.strikethrough),
             dstrike: own.dstrike.unwrap_or(self.dstrike),
             char_spacing: own.char_spacing.unwrap_or(self.char_spacing),
+            // Letter spacing turns ligatures off: Word online drew Calibri
+            // "fi ti" unligated with 1pt and −0.2pt spacing, ligated with an
+            // explicit 0 (probes 2026-12-03).
+            ligatures: self.ligatures_allowed
+                && own.char_spacing.unwrap_or(self.char_spacing) == 0.0
+                && own
+                    .ligatures
+                    .or_else(|| cs(|c| c.ligatures))
+                    .unwrap_or(self.ligatures),
+            // ponytail: the number features take the ligatures' gate, both
+            // being OpenType features; only compatibility mode 15 with
+            // enableOpenTypeFeatures is measured (swedish_family_economic_security_bill).
+            number_forms: if self.ligatures_allowed {
+                crate::model::NumberForms {
+                    spacing: own
+                        .num_spacing
+                        .or_else(|| char_style.and_then(|c| c.num_spacing))
+                        .unwrap_or(self.number_forms.spacing),
+                    form: own
+                        .num_form
+                        .or_else(|| char_style.and_then(|c| c.num_form))
+                        .unwrap_or(self.number_forms.form),
+                }
+            } else {
+                Default::default()
+            },
             fit_text: rpr.and_then(|n| wml(n, "fitText")).and_then(|ft| {
                 Some(FitText {
                     width: Some(twips_attr(ft, "val")?),
@@ -470,7 +557,8 @@ impl ParagraphRunDefaults {
                 .vanish
                 .or_else(|| cs(|c| c.vanish))
                 .unwrap_or(self.vanish),
-            color,
+            color: color.map(|c| c.unwrap_or([0, 0, 0])),
+            auto_color: color == Some(None),
             underline_color: own
                 .underline_color
                 .or_else(|| char_style.and_then(|c| c.underline_color))
@@ -507,7 +595,8 @@ impl ParagraphRunDefaults {
                         // Thin hairline: Word's outline antialiases to light gray,
                         // which only happens with a sub-pixel stroke width.
                         width_pt: (font_size * 0.014).max(0.3),
-                        color: color.unwrap_or([0, 0, 0]),
+                        color: color.flatten().unwrap_or([0, 0, 0]),
+                        round_join: false,
                     })
                 })
                 .or_else(|| char_style.and_then(|cs| cs.text_outline.clone()))
@@ -574,8 +663,8 @@ fn legacy_text_shadow(
         color,
         offset_x: d,
         offset_y: -d,
-        alpha: 1.0,
         relief: emboss || imprint,
+        ..TextShadow::default()
     })
 }
 
@@ -623,51 +712,41 @@ fn drop_idle_soft_hyphens(runs: &mut Vec<Run>) {
 
 /// Create synthetic runs for empty paragraphs so the renderer computes the
 /// correct line height from the paragraph mark's formatting.
-fn ensure_nonempty_paragraph(
+fn ensure_nonempty_paragraph<R: Read + Seek>(
     runs: &mut Vec<Run>,
     ppr: Option<roxmltree::Node>,
-    defaults: &ParagraphRunDefaults,
-    theme: &ThemeFonts,
+    para_style: Option<&ParagraphStyle>,
+    ctx: &ParseContext<'_, R>,
     has_page_break_before: bool,
-    character_styles: &HashMap<String, RunProps>,
 ) {
     if !runs.is_empty() || has_page_break_before {
         return;
     }
-    // The mark's own font and size each override the style's on their own
-    // (a Calibri mark with no w:sz in a Times New Roman style).
-    // Like a real run, an unset size or font inherits and so takes a table
-    // style's (empty 10pt Table Grid cell paragraphs).
-    let mark_rpr = ppr.and_then(|ppr| wml(ppr, "rPr"));
-    let mark_style = mark_rpr
-        .and_then(|rpr| wml_attr(rpr, "rStyle"))
-        .and_then(|id| character_styles.get(id));
-    let mark_size = mark_rpr
-        .and_then(parse_font_size)
-        .or_else(|| mark_style.and_then(|s| s.font_size));
-    let mark_font = mark_rpr
-        .and_then(|n| wml(n, "rFonts"))
-        .and_then(|rfonts| resolve_font_from_node_opt(rfonts, theme))
-        .or_else(|| mark_style.and_then(|s| s.font_name.clone()));
-    runs.push(Run {
-        font_size: mark_size.unwrap_or(defaults.font_size),
-        font_size_from_default: mark_size.is_none() && defaults.font_size_is_doc_default,
-        font_name_from_default: mark_font.is_none() && defaults.font_name_is_doc_default,
-        font_name: mark_font.unwrap_or_else(|| defaults.font_name.clone()),
-        // The mark's w:b picks the bold face's metrics: nabl's 39 empty Arial
-        // Narrow Bold marks are 0.14pt taller each than regular ones.
-        bold: mark_rpr
-            .and_then(|r| wml_bool(r, "b"))
-            .unwrap_or(defaults.bold),
-        italic: mark_rpr
-            .and_then(|r| wml_bool(r, "i"))
-            .unwrap_or(defaults.italic),
-        ..Run::default()
-    });
+    runs.push(paragraph_mark_run(ppr, para_style, ctx));
 }
 
 /// The cs font of a document that names none (see `split_run_by_script`).
 const DEFAULT_CS_FONT: &str = "Arial";
+
+/// A Windows code-page variant name such as "Arial CYR" or "Courier New CE":
+/// Word online draws its Latin text in the core face but its other letters
+/// in Calibri, whatever the fontTable family (probe 2026-12-03: Cyrillic in
+/// Arial CYR, Times New Roman CYR, Courier New CE and Arial Baltic is all
+/// Calibri; "Arial Zqx" keeps Cyrillic in Arial).
+fn is_code_page_variant(name: &str) -> bool {
+    name.rsplit_once(' ').is_some_and(|(base, suffix)| {
+        ["cyr", "ce", "baltic", "greek", "tur"]
+            .iter()
+            .any(|s| suffix.eq_ignore_ascii_case(s))
+            && ["arial", "courier new", "times new roman"]
+                .iter()
+                .any(|b| base.eq_ignore_ascii_case(b))
+    })
+}
+
+fn is_non_latin_letter(ch: char) -> bool {
+    ch.is_alphabetic() && !matches!(ch, '\u{0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}')
+}
 
 fn split_run_by_script(run: Run) -> Vec<Run> {
     let ea_font = run
@@ -675,7 +754,13 @@ fn split_run_by_script(run: Run) -> Vec<Run> {
         .clone()
         .filter(|f| f != &run.font_name);
     let has_cs = run.text.chars().any(is_complex_script_char);
-    if run.text.is_empty() || (ea_font.is_none() && !has_cs) {
+    let code_page_fallback = (is_code_page_variant(&run.font_name)
+        && run.text.chars().any(is_non_latin_letter))
+    .then(|| "Calibri".to_string());
+    let latin_font = run.latin_font_name.clone();
+    if run.text.is_empty()
+        || (ea_font.is_none() && !has_cs && code_page_fallback.is_none() && latin_font.is_none())
+    {
         return vec![run];
     }
     // Word draws complex-script letters in the cs font, in Arial when the
@@ -690,6 +775,10 @@ fn split_run_by_script(run: Run) -> Vec<Run> {
             Some(&cs_font)
         } else if is_east_asian_char(ch) {
             ea_font.as_ref()
+        } else if code_page_fallback.is_some() && is_non_latin_letter(ch) {
+            code_page_fallback.as_ref()
+        } else if ch.is_ascii_digit() || (ch.is_alphabetic() && !is_non_latin_letter(ch)) {
+            latin_font.as_ref()
         } else {
             None
         }
@@ -971,15 +1060,107 @@ pub(super) fn push_textbox(fis: &[FloatingImage], tbs: &mut Vec<Textbox>, mut tb
     tbs.push(tb);
 }
 
+/// The inline drawings (text boxes, canvases) a paragraph's line holds so far:
+/// where the next one starts and the tallest one's height.
+#[derive(Default)]
+struct DrawingLine {
+    x: f32,
+    height: f32,
+}
+
+/// Inline drawings flow along the line like characters: each starts where the
+/// one before it ends, and all stand on the baseline, so a shorter one hangs
+/// below a taller one's top. Word example (anchor_meadow_health_centre_letter's
+/// letterhead): a 192 x 72pt address box after a 180.45 x 80.15pt name box
+/// starts 180.6pt right of it and 8.26pt lower (8.15pt plus the baseline grid).
+/// An inline drawing's first item is the box over its whole extent.
+/// ponytail: inline pictures and text on the line don't move the boxes, and
+/// boxes wider than the line together don't wrap; model both with a fixture
+/// that mixes them.
+fn place_on_line(
+    items: &mut [RunDrawingResult],
+    line: &mut DrawingLine,
+    textboxes: &mut [Textbox],
+    floating_images: &mut [FloatingImage],
+    connectors: &mut [ConnectorShape],
+) {
+    let Some(RunDrawingResult::TextBox(extent)) = items.first() else {
+        return;
+    };
+    if !extent.on_line {
+        return;
+    }
+    let (width, height) = (extent.width_pt, extent.height_pt);
+    let drop = line.height - height;
+    let down = drop.max(0.0);
+    for item in items.iter_mut() {
+        match item {
+            RunDrawingResult::TextBox(tb) => shift_textbox(tb, line.x, down),
+            RunDrawingResult::Floating(fi) => shift_floating(fi, line.x, down),
+            RunDrawingResult::Connector(c) => shift_connector(c, line.x, down),
+            _ => {}
+        }
+    }
+    // A taller drawing lowers the baseline under the ones already placed.
+    if drop < 0.0 {
+        textboxes
+            .iter_mut()
+            .for_each(|tb| shift_textbox(tb, 0.0, -drop));
+        floating_images
+            .iter_mut()
+            .for_each(|fi| shift_floating(fi, 0.0, -drop));
+        connectors
+            .iter_mut()
+            .for_each(|c| shift_connector(c, 0.0, -drop));
+    }
+    line.x += width;
+    line.height = line.height.max(height);
+}
+
+fn shift_offset(h: &mut HorizontalPosition, v: &mut VerticalPosition, dx: f32, dy: f32) {
+    if let HorizontalPosition::Offset(x) = h {
+        *x += dx;
+    }
+    if let VerticalPosition::Offset(y) = v {
+        *y += dy;
+    }
+}
+
+fn shift_textbox(tb: &mut Textbox, dx: f32, dy: f32) {
+    if tb.on_line {
+        shift_offset(&mut tb.h_position, &mut tb.v_position, dx, dy);
+        tb.v_offset_pt += dy;
+    }
+}
+
+fn shift_floating(fi: &mut FloatingImage, dx: f32, dy: f32) {
+    if fi.on_line {
+        shift_offset(&mut fi.h_position, &mut fi.v_position, dx, dy);
+    }
+}
+
+fn shift_connector(c: &mut ConnectorShape, dx: f32, dy: f32) {
+    if c.on_line {
+        shift_offset(&mut c.h_position, &mut c.v_position, dx, dy);
+    }
+}
+
 macro_rules! handle_drawing_result {
     ($result:expr, $fmt:expr, $runs:expr, $floating_images:expr, $textboxes:expr,
-     $inline_chart:expr, $smartart:expr, $connectors:expr, $pending:expr) => {
+     $inline_chart:expr, $smartart:expr, $connectors:expr, $pending:expr, $line:expr) => {
         // Flattened groups contain only leaf shapes, never nested Groups
-        let items = match $result {
+        let mut items = match $result {
             Some(RunDrawingResult::Group(items)) => items,
             Some(item) => vec![item],
             None => Vec::new(),
         };
+        place_on_line(
+            &mut items,
+            &mut $line,
+            &mut $textboxes,
+            &mut $floating_images,
+            &mut $connectors,
+        );
         for item in items {
             match item {
                 RunDrawingResult::Inline(img) => {
@@ -1021,7 +1202,7 @@ fn ruby_of(ruby: roxmltree::Node) -> Arc<Ruby> {
         .into_iter()
         .flat_map(|rt| rt.descendants())
         .filter(|n| n.has_tag_name((WML_NS, "t")))
-        .filter_map(|t| t.text())
+        .filter_map(wml_text)
         .collect();
     Arc::new(Ruby {
         text,
@@ -1079,6 +1260,7 @@ fn merge_compatible_runs(runs: Vec<Run>) -> Vec<Run> {
                 && run.checkbox.is_none()
                 && prev.math.is_none()
                 && run.math.is_none()
+                && prev.form_field == run.form_field
                 && prev.font_name == run.font_name
                 && prev.east_asia_font_name == run.east_asia_font_name
                 // The hint only tells the ambiguous characters apart; merging
@@ -1095,6 +1277,8 @@ fn merge_compatible_runs(runs: Vec<Run>) -> Vec<Run> {
                 && prev.strikethrough == run.strikethrough
                 && prev.dstrike == run.dstrike
                 && prev.char_spacing == run.char_spacing
+                && prev.ligatures == run.ligatures
+                && prev.number_forms == run.number_forms
                 && prev.text_scale == run.text_scale
                 && prev.caps == run.caps
                 && prev.small_caps == run.small_caps
@@ -1174,10 +1358,20 @@ pub(super) fn paragraph_kashida(
 /// own `m:oMathParaPr/m:jc`, centred by default (`centerGroup`), whatever the
 /// paragraph's `w:jc` says. A math paragraph has its own justification (ISO
 /// 29500 Annex L); Word centres a `w:jc="both"` cell's equation. `None` for
-/// paragraphs without one.
+/// paragraphs without one, and for one that also holds text: Word sets that
+/// line like the paragraph's other text (`mp33_runsize` row H: "H " then the
+/// equation, from the left margin).
 fn display_math_alignment(para: roxmltree::Node) -> Option<crate::model::Alignment> {
     use crate::model::Alignment;
     let omp = display_math(para)?;
+    let has_text = para
+        .children()
+        .filter(|n| n.has_tag_name((WML_NS, "r")))
+        .flat_map(|r| r.children())
+        .any(|t| t.has_tag_name((WML_NS, "t")) && t.text().is_some_and(|s| !s.is_empty()));
+    if has_text {
+        return None;
+    }
     let jc = math_val(omp, "oMathParaPr", "jc");
     Some(match jc {
         Some("left") => Alignment::Left,
@@ -1220,6 +1414,21 @@ fn math_zone_run(
         .find(|n| n.has_tag_name((MATH_NS, "r")))
         .and_then(super::math::run_rpr);
     let mut run = (parser.format)(first_rpr).text_run(text, None);
+    // A zone of bare runs has no structures to size otherwise.
+    let bare = root
+        .iter()
+        .all(|n| matches!(n, crate::model::MathNode::Run(_)));
+    // Structures take their size from their m:ctrlPr, which Word writes
+    // like the runs'; without one, the paragraph style's.
+    let structure_size = if bare {
+        run.font_size
+    } else {
+        let ctrl_rpr = omath
+            .descendants()
+            .find(|n| n.has_tag_name((MATH_NS, "ctrlPr")))
+            .and_then(super::math::run_rpr);
+        (parser.format)(ctrl_rpr).font_size
+    };
     let spoken = super::math_speech::speak(omath);
     run.formula = (!spoken.is_empty()).then(|| std::sync::Arc::<str>::from(spoken));
     run.math = Some(std::sync::Arc::new(crate::model::MathZone {
@@ -1227,6 +1436,7 @@ fn math_zone_run(
         display: omath
             .parent()
             .is_some_and(|p| p.has_tag_name((MATH_NS, "oMathPara"))),
+        structure_size,
     }));
     Some(run)
 }
@@ -1283,6 +1493,7 @@ pub(super) fn parse_runs<R: Read + Seek>(
     let mut floating_images: Vec<FloatingImage> = Vec::new();
     let mut textboxes: Vec<Textbox> = Vec::new();
     let mut connectors: Vec<ConnectorShape> = Vec::new();
+    let mut drawing_line = DrawingLine::default();
     let mut inline_chart: Option<InlineChart> = None;
     let mut smartart: Vec<SmartArtDiagram> = Vec::new();
     let mut horizontal_rule: Option<HorizontalRule> = None;
@@ -1351,6 +1562,16 @@ pub(super) fn parse_runs<R: Read + Seek>(
             let v = run_node.attribute((WML_NS, *a));
             acc << 32 | v.and_then(|v| u32::from_str_radix(v, 16).ok()).unwrap_or(0) as u64
         });
+        // Only a blank result: Word lays out a filled-in one like any text.
+        fmt.form_field = fields_visible(&field_stack)
+            && field_stack
+                .last()
+                .is_some_and(|f| f.seen_sep && f.instr.trim_start().starts_with("FORMTEXT"))
+            && run_node
+                .children()
+                .filter(|n| n.has_tag_name((WML_NS, "t")))
+                .filter_map(wml_text)
+                .all(|t| t.chars().all(char::is_whitespace));
 
         // Simple fields with a supported instruction use the same layout
         // evaluation as their complex counterparts.
@@ -1365,7 +1586,7 @@ pub(super) fn parse_runs<R: Read + Seek>(
                     .into_iter()
                     .flat_map(|fs| fs.descendants())
                     .filter(|n| n.has_tag_name((WML_NS, "t")))
-                    .filter_map(|n| n.text())
+                    .filter_map(wml_text)
                     .collect();
                 runs.push(Run {
                     field_code: Some(code),
@@ -1403,7 +1624,8 @@ pub(super) fn parse_runs<R: Read + Seek>(
                             inline_chart,
                             smartart,
                             connectors,
-                            pending_text
+                            pending_text,
+                            drawing_line
                         );
                     }
                 } else if let Some((branch, false)) = branch {
@@ -1543,14 +1765,14 @@ pub(super) fn parse_runs<R: Read + Seek>(
                     if dyn_result {
                         // Cached result of a dynamic field — keep it as the
                         // field run's placeholder text (re-evaluated at render).
-                        if let Some(t) = child.text() {
+                        if let Some(t) = wml_text(child) {
                             let f = field_stack.last_mut().unwrap();
                             if !t.is_empty() {
                                 f.result_fmt.get_or_insert_with(|| fmt.clone());
                             }
                             f.result.push_str(t);
                         }
-                    } else if visible && let Some(t) = child.text() {
+                    } else if visible && let Some(t) = wml_text(child) {
                         // Word lays out a TAB character in the text like a <w:tab/>.
                         // A literal U+00AD is no soft hyphen to Word: it draws
                         // it as a hyphen wherever it falls.
@@ -1559,16 +1781,34 @@ pub(super) fn parse_runs<R: Read + Seek>(
                                 flush_pending(&mut pending_text, &mut runs);
                                 runs.push(fmt.tab_run());
                             }
+                            // Zero-width no-break spaces around a form field's blank
+                            // result keep its spaces from trailing a line or starting
+                            // one: Word boxes and sizes them like text (form-field
+                            // probes 2026-12-18).
+                            let glue = fmt.form_field && !part.is_empty();
+                            if glue {
+                                pending_text.push('\u{FEFF}');
+                            }
                             pending_text.extend(part.chars().map(|c| match c {
                                 '\n' => ' ',
                                 '\u{AD}' => '-',
                                 c => c,
                             }));
+                            if glue {
+                                pending_text.push('\u{FEFF}');
+                            }
                         }
                     }
                 }
+                // A non-breaking hyphen in a field's instruction is code, not text
+                // (western_australia_mooring's TOC switch \n "2‑7" drew a stray
+                // "-" before the result), and no line ends after it
+                // (western_australia_foi_act keeps "non‑disclosure" whole).
+                // Word draws the run font's own hyphen ('-' in its text), so a
+                // zero-width no-break space after it keeps the line whole
+                // rather than U+2011, which goes to a fallback face.
                 "noBreakHyphen" => {
-                    pending_text.push('-');
+                    push_field_text(&mut field_stack, &mut pending_text, "-\u{FEFF}");
                 }
                 "softHyphen" => {
                     // Word draws one in a w:caps run right after capitals
@@ -1584,11 +1824,11 @@ pub(super) fn parse_runs<R: Read + Seek>(
                     } else {
                         '\u{AD}'
                     };
-                    if dynamic_result(&field_stack) {
-                        field_stack.last_mut().unwrap().result.push(c);
-                    } else if fields_visible(&field_stack) {
-                        pending_text.push(c);
-                    }
+                    push_field_text(
+                        &mut field_stack,
+                        &mut pending_text,
+                        c.encode_utf8(&mut [0; 4]),
+                    );
                 }
                 "tab" => {
                     let visible = fields_visible(&field_stack);
@@ -1682,7 +1922,8 @@ pub(super) fn parse_runs<R: Read + Seek>(
                         inline_chart,
                         smartart,
                         connectors,
-                        pending_text
+                        pending_text,
+                        drawing_line
                     );
                 }
                 "pict" if fields_visible(&field_stack) => {
@@ -1696,7 +1937,8 @@ pub(super) fn parse_runs<R: Read + Seek>(
                             inline_chart,
                             smartart,
                             connectors,
-                            pending_text
+                            pending_text,
+                            drawing_line
                         );
                     } else if let Some(hr) = parse_vml_horizontal_rule(child) {
                         flush_pending(&mut pending_text, &mut runs);
@@ -1819,14 +2061,7 @@ pub(super) fn parse_runs<R: Read + Seek>(
         || page_break_before_content;
 
     drop_idle_soft_hyphens(&mut runs);
-    ensure_nonempty_paragraph(
-        &mut runs,
-        ppr,
-        &defaults,
-        ctx.theme,
-        has_page_break_before,
-        &ctx.styles.character_styles,
-    );
+    ensure_nonempty_paragraph(&mut runs, ppr, para_style, ctx, has_page_break_before);
 
     // Merge each side of a mid-paragraph page break on its own so the split
     // index stays valid; a break with nothing visible after it stays a plain
@@ -1890,7 +2125,7 @@ pub(super) fn parse_runs<R: Read + Seek>(
                     .filter(|c| {
                         c.has_tag_name((WML_NS, "delText")) || c.has_tag_name((WML_NS, "t"))
                     })
-                    .filter_map(|c| c.text())
+                    .filter_map(wml_text)
                     .collect();
                 if text.is_empty() {
                     return None;
@@ -1987,6 +2222,94 @@ fn text_scale(val: &str) -> f32 {
 mod tests {
     use super::*;
 
+    fn inline_box(w: f32, h: f32) -> RunDrawingResult {
+        RunDrawingResult::TextBox(Textbox {
+            width_pt: w,
+            height_pt: h,
+            on_line: true,
+            ..Textbox::default()
+        })
+    }
+
+    #[test]
+    fn a_hidden_runs_breaks_tabs_and_fields_hide_with_it() {
+        let fmt = Run {
+            vanish: true,
+            ..Run::default()
+        };
+        assert!(fmt.minimal_run().vanish);
+        assert!(fmt.tab_run().vanish);
+        assert!(fmt.ptab_run(TabAlignment::Left).vanish);
+        assert!(fmt.styled_run().vanish);
+        assert!(!Run::default().minimal_run().vanish);
+    }
+
+    #[test]
+    fn inline_boxes_follow_each_other_on_the_baseline() {
+        let mut line = DrawingLine::default();
+        let mut placed: Vec<Textbox> = Vec::new();
+        for (w, h) in [(100.0, 50.0), (80.0, 70.0), (60.0, 30.0)] {
+            let mut items = vec![inline_box(w, h)];
+            place_on_line(&mut items, &mut line, &mut placed, &mut [], &mut []);
+            let Some(RunDrawingResult::TextBox(tb)) = items.pop() else {
+                unreachable!()
+            };
+            placed.push(tb);
+        }
+        let at: Vec<(f32, f32)> = placed
+            .iter()
+            .map(|tb| (tb.h_position.offset_or_zero(), tb.v_offset_pt))
+            .collect();
+        assert_eq!(at, [(0.0, 20.0), (100.0, 0.0), (180.0, 40.0)]);
+    }
+
+    #[test]
+    fn no_break_hyphen_is_code_in_an_instruction_and_glue_in_text() {
+        let doc = crate::docx::parse_document_xml(concat!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>"#,
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD x \b "2</w:instrText></w:r>"#,
+            r#"<w:r><w:noBreakHyphen/><w:instrText xml:space="preserve">7" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            r#"<w:r><w:t>Part 1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve"> non</w:t></w:r><w:r><w:noBreakHyphen/><w:t>disclosure</w:t></w:r>"#,
+            r#"</w:p><w:sectPr/></w:body></w:document>"#
+        ));
+        let crate::model::Block::Paragraph(p) = &doc.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "Part 1 non-\u{FEFF}disclosure");
+    }
+
+    #[test]
+    fn blank_form_field_result_is_glued_content() {
+        let field = |result: &str| {
+            format!(
+                r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t xml:space="preserve">{result}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+            )
+        };
+        let doc = crate::docx::parse_document_xml(&format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t xml:space="preserve">a </w:t></w:r>{}{}</w:p><w:sectPr/></w:body></w:document>"#,
+            field("\u{2002}\u{2002}"),
+            field("x y"),
+        ));
+        let crate::model::Block::Paragraph(p) = &doc.sections[0].blocks[0] else {
+            panic!("expected a paragraph");
+        };
+        let runs: Vec<(&str, bool)> = p
+            .runs
+            .iter()
+            .map(|r| (r.text.as_str(), r.form_field))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("a ", false),
+                ("\u{FEFF}\u{2002}\u{2002}\u{FEFF}", true),
+                ("x y", false)
+            ]
+        );
+    }
+
     #[test]
     fn idle_soft_hyphen_keeps_a_field_run() {
         let mut runs = vec![Run {
@@ -2048,6 +2371,58 @@ mod tests {
         };
         assert_eq!(split(None), expect("Arial"));
         assert_eq!(split(Some("Tahoma")), expect("Tahoma"));
+    }
+
+    #[test]
+    fn latin_letters_and_digits_leave_a_latinless_cs_font() {
+        // persian_watershed / persian_thesis: a w:rtl run in "B Zar", whose
+        // w:sig lists only the Arabic code page, draws "EEG 29" in Calibri.
+        let mut r = run("EEG 29 (سلام)", None, None);
+        r.font_name = "B Zar".into();
+        r.cs_font_name = Some("B Zar".into());
+        r.latin_font_name = Some("Calibri".into());
+        let got: Vec<(String, String)> = split_run_by_script(r)
+            .into_iter()
+            .map(|r| (r.text, r.font_name))
+            .collect();
+        let seg = |t: &str, f: &str| (t.to_string(), f.to_string());
+        assert_eq!(
+            got,
+            [
+                seg("EEG 29 ", "Calibri"),
+                seg("(", "B Zar"),
+                seg("سلام", "B Zar"),
+                seg(")", "B Zar")
+            ]
+        );
+    }
+
+    #[test]
+    fn code_page_variants_draw_other_scripts_in_calibri() {
+        let split = |font: &str, text: &str| {
+            let mut r = run(text, None, None);
+            r.font_name = font.into();
+            split_run_by_script(r)
+                .into_iter()
+                .map(|r| (r.text, r.font_name))
+                .collect::<Vec<_>>()
+        };
+        let seg = |t: &str, f: &str| (t.to_string(), f.to_string());
+        assert_eq!(
+            split("Arial CYR", "01 Ожидаемые конечные"),
+            vec![
+                seg("01 ", "Arial CYR"),
+                seg("Ожидаемые конечные", "Calibri")
+            ]
+        );
+        assert_eq!(
+            split("Arial CYR", "Hamburg"),
+            vec![seg("Hamburg", "Arial CYR")]
+        );
+        assert_eq!(
+            split("Arial Zqx", "Ожидаемые"),
+            vec![seg("Ожидаемые", "Arial Zqx")]
+        );
     }
 
     #[test]

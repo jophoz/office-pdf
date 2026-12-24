@@ -50,6 +50,9 @@ suite uses: three for how the pages look, and one for how accessible the PDF is.
 | **TB** (text boundary) | Share of lines whose first and last word match the reference. Measures line breaking and pagination, independent of fonts. |
 | **a11y** | PDF/UA-1 rules failed (veraPDF), how many of those Word passes, and how closely the tag structure and screen-reader text order match Word's. |
 
+**Do note: **Theses results are from the same corpus of documents that docxide-pdf was built on. So the results might skew a bit to its advantage. For a less biased result, see the [neurotic_docx_bench](https://github.com/jandira-tech/neurotic_docx_bench)
+
+[![Best Rust PDF: docxide-pdf](https://raw.githubusercontent.com/jandira-tech/neurotic_docx_bench/main/docs/badges/v2/winners/award-06-rust-pdf-docxide-pdf.svg)](https://jandira-tech.github.io/neurotic_docx_bench/edition-2026-12/)
 
 ## Got a weird DOCX?
 
@@ -64,7 +67,7 @@ While the idea, architecture, testing strategy and validation of output are all 
 
 ## Not yet supported
 
-- **Text**: Latin ligatures (fi, fl), complex script shaping beyond Arabic joining (Devanagari, Thai, etc.), automatic hyphenation (parked — Word's online converter doesn't hyphenate either), theme tint and shade on underline colour (`w:u` `w:themeTint`/`w:themeShade`), emphasis marks (`w:em`), vertical text outside table cells
+- **Text**: ligatures across runs with different formatting (standard ligatures inside a run are drawn as Word draws them), complex script shaping beyond Arabic joining (Devanagari, Thai, etc.), automatic hyphenation (parked — Word's online converter doesn't hyphenate either), theme tint and shade on underline colour (`w:u` `w:themeTint`/`w:themeShade`), emphasis marks (`w:em`), vertical text outside table cells
 - **Right-to-left text**: kashida justification (lines break as Word does, but are justified by widening spaces, not by stretching letters), GPOS mark positioning (harakat), joining across runs with different formatting, mirrored tab stops
 - **Images**: wrapping around floats anchored more than three paragraphs below the text, wrapping around floats from more than one anchor paragraph at once (a later anchor's floats replace the earlier ones), tight vs through wrapping distinction, SVG `text`/`use`/`image`, nested `svg`, gradients, opacity, clip paths, masks, markers and filters (PNG fallback)
 - **Layout**: page background color
@@ -109,7 +112,7 @@ The CLI never overwrites: if the output exists it writes `output(2).pdf`, `outpu
 cargo add docxide-pdf --no-default-features
 ```
 
-or in `Cargo.toml`: `docxide-pdf = { version = "0.22", default-features = false }`. This skips the CLI's dependencies (`clap`, `env_logger`).
+or in `Cargo.toml`: `docxide-pdf = { version = "0.23", default-features = false }`. This skips the CLI's dependencies (`clap`, `env_logger`).
 
 One function, `convert`, takes the DOCX as bytes and returns a `Conversion` with the PDF as bytes. File I/O is yours:
 
@@ -245,7 +248,7 @@ Font scanning results are cached to disk (per-directory, invalidated by mtime). 
 
 docxide-pdf lays text out with the fonts it finds. The PDF can only match Word's if the font files match too.
 
-- **Where fonts come from**: first the fonts passed with `.font()`, then the font directories (`.font_dirs()` or `DOCXIDE_FONTS`; the first one listed wins), then the system font directories. A font embedded in the DOCX stands in for a family none of them has, as in Word. Lookup is by family plus bold and italic, so a Regular you supply does not block the system's Bold.
+- **Where fonts come from**: first the fonts passed with `.font()`, then the font directories (`.font_dirs()` or `DOCXIDE_FONTS`; the first one listed wins), then the system font directories; after those, the fonts Office downloads to its cloud font cache and, on macOS, the fonts Microsoft Word for Mac bundles, so Calibri, Cambria, Aptos and the rest are found when Word is installed. On Windows, fonts installed for the current user only are searched too. A font embedded in the DOCX stands in for a family none of them has, as in Word. Lookup is by family plus bold and italic, so a Regular you supply does not block the system's Bold.
 - **Same name, different file, different pages.** Line height comes from numbers inside the font file, and two files of the same family can carry different numbers. For example, the Arial and Times New Roman that ship with Office for Mac give 13.4pt lines at 12pt, while the files Word itself exports with give 13.8pt. That is enough to move every page break in a long document. The version number does not tell you which one you have.
 - **A font missing some characters is still used.** If the Bold has no Greek letters, say, the Greek comes from another font, one letter at a time, with no warning.
 - **To get the same PDF everywhere**, embed the fonts in the DOCX (Word: "Embed fonts in the file"), or put a checked set of font files in one directory and pass it with `.font_dirs()` (CLI: `--fonts` or `DOCXIDE_FONTS`). Run with `RUST_LOG=info` to see which fonts were substituted.

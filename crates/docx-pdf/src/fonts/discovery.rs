@@ -116,13 +116,27 @@ fn font_directories(extra: &[PathBuf], system: bool) -> Vec<PathBuf> {
     // here outrank earlier ones. Platform-specific system font directories first.
     #[cfg(target_os = "macos")]
     {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        // Word for Mac keeps its fonts (Calibri, Cambria, Aptos, …) out of the
+        // system folders: bundled in the app and downloaded to Office's cloud
+        // cache. Lowest priority, so they only fill families the host lacks:
+        // where both have a face, Word's PDFs use the system build (Times New
+        // Roman 5.01, not DFonts' 7.00 with lineGap 0). Apple's Symbol still
+        // loses to Word's SymbolMT, as Mac-Roman-only faces rank below all others.
+        dirs.push("/Applications/Microsoft Word.app/Contents/Resources/DFonts".into());
+        if let Some(home) = &home {
+            // UBF8T346G9 is Microsoft's Apple team ID (the Office app group).
+            // The scan descends into every cache version's CloudFonts; the
+            // PreviewFont siblings only add menu-preview families (msofp_*).
+            dirs.push(home.join("Library/Group Containers/UBF8T346G9.Office/FontCache"));
+        }
         dirs.extend([
             "/Library/Fonts".into(),
             "/System/Library/Fonts".into(),
             "/System/Library/Fonts/Supplemental".into(),
         ]);
-        if let Ok(home) = std::env::var("HOME") {
-            dirs.push(PathBuf::from(&home).join("Library/Fonts"));
+        if let Some(home) = home {
+            dirs.push(home.join("Library/Fonts"));
         }
     }
 
@@ -136,10 +150,22 @@ fn font_directories(extra: &[PathBuf], system: bool) -> Vec<PathBuf> {
 
     #[cfg(target_os = "windows")]
     {
+        // Office keeps its downloaded cloud fonts (Aptos and other cloud-only
+        // families) in the user's profile, not in Windows' font folders; lowest,
+        // as on macOS. Fonts installed for one user only (Windows 10 1809+) rank
+        // above the system ones, like ~/Library/Fonts.
+        let microsoft =
+            std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft"));
+        if let Some(microsoft) = &microsoft {
+            dirs.push(microsoft.join("FontCache"));
+        }
         if let Ok(windir) = std::env::var("WINDIR") {
             dirs.push(PathBuf::from(windir).join("Fonts"));
         } else {
             dirs.push("C:\\Windows\\Fonts".into());
+        }
+        if let Some(microsoft) = microsoft {
+            dirs.push(microsoft.join("Windows").join("Fonts"));
         }
     }
 
@@ -167,6 +193,24 @@ mod tests {
         );
         let own = font_directories(&["a".into(), "b".into()], false);
         assert_eq!(own, [PathBuf::from("b"), "a".into()]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn word_font_dirs_rank_below_system_dirs() {
+        let dirs = font_directories(&[], true);
+        let pos = |suffix: &str| dirs.iter().position(|d| d.ends_with(suffix)).unwrap();
+        assert!(pos("DFonts") < pos("/System/Library/Fonts"));
+    }
+
+    #[test]
+    fn missing_font_dirs_are_skipped() {
+        let setup = FontSetup {
+            dirs: vec!["/nonexistent/docxide-fonts".into()],
+            cache: false,
+            system: false,
+        };
+        assert!(scan_font_dirs(&setup).lookup.is_empty());
     }
 }
 
@@ -380,8 +424,17 @@ impl FontIndex {
         // A plain regular request that misses falls through to a generic family
         // fallback rather than borrowing this family's bold/italic face, which would
         // render unexpectedly heavy/slanted.
+        // Unless it is no italic by its style flags, only drawn slanted: MV Boli
+        // is flagged regular with a -16° italic angle, which the index counts
+        // as italic, and Word uses it for upright requests.
         if !bold && !italic {
-            return None;
+            return lookup(false, true)
+                .filter(|(source, face_index)| {
+                    source.probe(*face_index, |face| {
+                        face.style() == ttf_parser::Style::Normal
+                    }) == Some(true)
+                })
+                .map(|(source, face_index)| (source, face_index, false, false));
         }
         // A styled variant was requested but the exact (bold, italic) face is absent.
         // Relax the style axes and accept any same-family face: keeping the family's

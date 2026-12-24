@@ -172,6 +172,18 @@ pub(super) struct PageBuilder {
 
     // Layout position state
     pub(super) slot_top: f32,
+    /// (page, row index, bottom y) of the body table row drawn last: the next
+    /// row's top is the same edge when it starts right there.
+    pub(super) table_row_above: Option<(usize, usize, f32)>,
+    /// The bottom edges of the table row drawn last, held back until the
+    /// next row shows whether they end a page (`table::settle_row_bottoms`).
+    pub(super) table_row_bottoms: Option<(usize, Vec<super::table::RowBottom>)>,
+    /// Header rows are being repeated at the top of a new page.
+    pub(super) repeating_header: bool,
+    /// Where the header rows last repeated end (page, PDF y) and half their
+    /// bottom band, for the row that starts right under them
+    /// (`table::repeated_header_gap`).
+    pub(super) repeated_header_end: Option<(usize, f32, f32)>,
     /// Y-position at which the current column on this page begins. For a
     /// continuous 2-column section that starts mid-page, both the left and
     /// right columns share this top-y so advancing from left to right returns
@@ -223,6 +235,11 @@ pub(super) struct PageBuilder {
 
     // Accumulated pages
     pub(super) all_contents: Vec<Content>,
+    /// `first_page_number`, which `sheet` counts on from.
+    pub(super) first_number: usize,
+    /// Pages before `all_contents`'s first: a `trial` copy keeps at most
+    /// one page of its parent's.
+    sheets_before: usize,
     /// An exact frame in the flow clips this page's content (`FlowFrame`).
     pub(super) frame_clip: bool,
     /// Per-page y of the cursor at flush time (bottom of the last body block).
@@ -234,8 +251,8 @@ pub(super) struct PageBuilder {
     pub(super) all_comment_anchors: Vec<Vec<(u32, f32, f32, f32)>>,
     pub(super) all_footnote_ids: Vec<Vec<u32>>,
     /// Each booked footnote's column (x, width), parallel to `footnote_ids`:
-    /// Word sets a multi-column section's footnotes at the foot of the column
-    /// that cites them, in its width.
+    /// outside a note flow (`NoteFlow`), a note sits at the foot of the
+    /// column that cites it, in its width.
     footnote_cols: Vec<(f32, f32)>,
     pub(super) all_footnote_cols: Vec<Vec<(f32, f32)>>,
     /// The lines of each booked footnote this page shows, parallel to
@@ -245,6 +262,11 @@ pub(super) struct PageBuilder {
     pub(super) all_footnote_parts: Vec<Vec<Range<usize>>>,
     /// Footnote space booked in the current column.
     pub(super) col_fn_reserved: f32,
+    /// The note flow of the multi-column region being laid out.
+    pub(super) note_flow: Option<NoteFlow>,
+    /// The columns the open page's notes flow through, once a note flow booked one.
+    note_flow_cols: Option<Vec<(f32, f32)>>,
+    pub(super) all_note_flow_cols: Vec<Option<Vec<(f32, f32)>>>,
     /// Footnotes (id, column, height, separator) cited on this page with no
     /// room left for them: the next page books them.
     carried_footnotes: Vec<(u32, (f32, f32), Option<f32>, f32, Range<usize>)>,
@@ -271,6 +293,9 @@ pub(super) struct PageBuilder {
     /// Separator lines on the current page: (x positions, top y, bottom y).
     col_seps: Vec<(Vec<f32>, f32, f32)>,
     pub(super) all_col_seps: Vec<Vec<(Vec<f32>, f32, f32)>>,
+    /// Markup view: one sink for every revised line drawn in this pass
+    /// (body, cells, text boxes, notes, headers and footers).
+    pub(super) change_bars: layout::ChangeBars,
     /// Per page, (bottom, top) of each revised line (markup view).
     pub(super) all_change_bars: Vec<Vec<(f32, f32)>>,
     /// Summed heights of the current region's finished columns on this page.
@@ -305,10 +330,24 @@ impl PageBuilder {
             (!self.more_float_zones.is_empty()).then(|| self.more_float_zones.remove(0));
     }
 
-    /// The wrapping floats a paragraph just placed replace the page's zones,
+    /// The wrapping floats a paragraph just placed become the page's zones,
     /// its last one first.
+    ///
+    /// An earlier picture's zone that still reaches below the cursor stays
+    /// active beside the new ones: a small wrapping icon anchored in an empty
+    /// paragraph must not cancel the wrap around a taller picture still beside
+    /// the text (repro 01-wrap-earlier-float-dropped). Floating-table zones keep
+    /// the replace behaviour.
     pub(super) fn set_float_zones(&mut self, mut zones: Vec<FloatZone>) {
         if let Some(last) = zones.pop() {
+            let cursor = self.slot_top;
+            let still_active = self
+                .float_zone
+                .take()
+                .into_iter()
+                .chain(std::mem::take(&mut self.more_float_zones))
+                .filter(|z| !z.from_table && z.bottom_y < cursor);
+            zones.extend(still_active);
             self.float_zone = Some(last);
             self.more_float_zones = zones;
         }
@@ -341,6 +380,10 @@ impl PageBuilder {
             styleref_running: HashMap::new(),
             styleref_page_first: HashMap::new(),
             slot_top,
+            table_row_above: None,
+            table_row_bottoms: None,
+            repeating_header: false,
+            repeated_header_end: None,
             column_top_y: slot_top,
             page_top_y: slot_top,
             is_first_page_of_section: true,
@@ -357,6 +400,8 @@ impl PageBuilder {
             deferred_shapes: Vec::new(),
             behind_shapes: Vec::new(),
             all_contents: Vec::new(),
+            first_number: 1,
+            sheets_before: 0,
             frame_clip: false,
             all_content_bottom: Vec::new(),
             all_deferred_shapes: Vec::new(),
@@ -369,6 +414,9 @@ impl PageBuilder {
             footnote_parts: Vec::new(),
             all_footnote_parts: Vec::new(),
             col_fn_reserved: 0.0,
+            note_flow: None,
+            note_flow_cols: None,
+            all_note_flow_cols: Vec::new(),
             carried_footnotes: Vec::new(),
             line_number_counter: 0,
             line_numbers_restart_each_page: false,
@@ -381,6 +429,7 @@ impl PageBuilder {
             region_sep_xs: Vec::new(),
             col_seps: Vec::new(),
             all_col_seps: Vec::new(),
+            change_bars: Default::default(),
             all_change_bars: Vec::new(),
             col_heights: 0.0,
             top_suppressed: 0.0,
@@ -509,6 +558,7 @@ impl PageBuilder {
             .push(std::mem::take(&mut self.footnote_cols));
         self.all_footnote_parts
             .push(std::mem::take(&mut self.footnote_parts));
+        self.all_note_flow_cols.push(self.note_flow_cols.take());
         self.col_fn_reserved = 0.0;
         if self.line_numbers_restart_each_page {
             self.line_number_counter = 0;
@@ -529,7 +579,7 @@ impl PageBuilder {
         ));
         self.push_col_seps(self.slot_top);
         self.all_col_seps.push(std::mem::take(&mut self.col_seps));
-        self.all_change_bars.push(layout::take_change_bars());
+        self.all_change_bars.push(self.change_bars.take());
         self.top_suppressed = 0.0;
         self.all_styleref.push(self.styleref_running.clone());
         self.all_first_styleref
@@ -556,6 +606,7 @@ impl PageBuilder {
         self.all_footnote_ids.push(Vec::new());
         self.all_footnote_cols.push(Vec::new());
         self.all_footnote_parts.push(Vec::new());
+        self.all_note_flow_cols.push(None);
         self.all_alpha_states.push(HashSet::new());
         self.all_gradient_specs.push(Vec::new());
         self.page_section_indices
@@ -570,6 +621,20 @@ impl PageBuilder {
 
     pub(super) fn page_count(&self) -> usize {
         self.all_contents.len()
+    }
+
+    /// The number inside and outside alternate with on the open page
+    /// (`first_page_number`).
+    pub(super) fn sheet(&self) -> usize {
+        self.first_number + self.sheets_before + self.all_contents.len()
+    }
+
+    /// The open page's number and sheet, for its header and footer.
+    pub(super) fn hf_page(&self, sections: &[crate::model::Section]) -> header_footer::HfPage {
+        header_footer::HfPage {
+            shown: self.page_num(sections),
+            sheet: self.sheet(),
+        }
     }
 
     /// The number the open page shows (`page_numbers`), which picks its even
@@ -616,8 +681,12 @@ impl PageBuilder {
         self.footnote_ids.push(id);
         self.footnote_cols.push(col);
         self.footnote_parts.push(part);
+        // A note flow charges what the shared area grows by, separator included.
+        if let Some(flow) = &self.note_flow {
+            self.note_flow_cols = Some(flow.cols.clone());
+        }
         if let Some(h) = height {
-            let sep = if self.col_fn_reserved == 0.0 {
+            let sep = if self.col_fn_reserved == 0.0 && self.note_flow.is_none() {
                 separator_h
             } else {
                 0.0
@@ -625,6 +694,75 @@ impl PageBuilder {
             *effective_margin_bottom += sep + h;
             self.col_fn_reserved += sep + h;
         }
+    }
+
+    /// Lay the region out as a note flow with these page note areas.
+    pub(super) fn begin_note_flow(
+        &mut self,
+        areas: Vec<f32>,
+        cols: &[(f32, f32)],
+        effective_margin_bottom: &mut f32,
+    ) {
+        self.note_flow = Some(NoteFlow {
+            start: self.page_count(),
+            first_ids: self.all_footnote_ids.len(),
+            areas,
+            cols: cols.to_vec(),
+        });
+        self.reserve_note_flow_area(effective_margin_bottom);
+    }
+
+    /// Reserve the open page's note area under every column of a note flow.
+    pub(super) fn reserve_note_flow_area(&mut self, effective_margin_bottom: &mut f32) {
+        let Some(flow) = &self.note_flow else {
+            return;
+        };
+        let page = self.page_count().saturating_sub(flow.start);
+        let area = flow.areas.get(page).copied().unwrap_or(0.0);
+        *effective_margin_bottom += area;
+        self.col_fn_reserved += area;
+    }
+
+    /// How much the open page's note area grows when note `id` joins it.
+    pub(super) fn note_flow_growth(
+        &self,
+        id: u32,
+        footnotes: &std::collections::HashMap<u32, crate::model::Footnote>,
+        ctx: &RenderContext,
+    ) -> f32 {
+        let Some(flow) = &self.note_flow else {
+            return 0.0;
+        };
+        let ids: Vec<u32> = self.footnote_ids.iter().copied().chain([id]).collect();
+        let width = flow.cols.first().map_or(0.0, |c| c.1);
+        let (h, _) = super::footnotes::flow_notes(&ids, footnotes, ctx, flow.cols.len(), width);
+        (ctx.note_separator.height + h - self.col_fn_reserved).max(0.0)
+    }
+
+    /// Each page's note area (separator included) that the notes booked
+    /// since the flow began need, for `NoteFlow::areas`.
+    pub(super) fn note_flow_needs(
+        &self,
+        footnotes: &std::collections::HashMap<u32, crate::model::Footnote>,
+        ctx: &RenderContext,
+    ) -> Vec<f32> {
+        let Some(flow) = &self.note_flow else {
+            return Vec::new();
+        };
+        let width = flow.cols.first().map_or(0.0, |c| c.1);
+        self.all_footnote_ids[flow.first_ids.min(self.all_footnote_ids.len())..]
+            .iter()
+            .chain([&self.footnote_ids])
+            .map(|ids| {
+                let (h, parts) =
+                    super::footnotes::flow_notes(ids, footnotes, ctx, flow.cols.len(), width);
+                if parts.is_empty() {
+                    0.0
+                } else {
+                    ctx.note_separator.height + h
+                }
+            })
+            .collect()
     }
 
     /// Leave footnote `id` for the next page, as `book_footnote` takes it.
@@ -682,7 +820,7 @@ impl PageBuilder {
         header_footer::footer_top(
             sp,
             self.is_first_page_of_section,
-            self.page_num(ctx.sections),
+            self.hf_page(ctx.sections),
             ctx,
         )
     }
@@ -692,7 +830,7 @@ impl PageBuilder {
             Some(is_first) => self.slot_top.max(header_footer::flow_slot_top(
                 sp,
                 is_first,
-                self.page_num(ctx.sections),
+                self.hf_page(ctx.sections),
                 ctx,
             )),
             None => self.slot_top,
@@ -705,7 +843,7 @@ impl PageBuilder {
         if !self.is_at_page_top(sp) {
             return None;
         }
-        let page = self.page_num(ctx.sections);
+        let page = self.hf_page(ctx.sections);
         [true, false].into_iter().find(|&is_first| {
             (effective_slot_top(sp, is_first, page, ctx) - self.page_top_y).abs() < 0.01
         })
@@ -726,7 +864,7 @@ impl PageBuilder {
                 header_footer::header_float_floor(
                     sp,
                     is_first,
-                    self.page_num(ctx.sections),
+                    self.hf_page(ctx.sections),
                     ctx,
                     left,
                     right,
@@ -815,8 +953,11 @@ impl PageBuilder {
             self.last_col = self.last_col.max(*current_col);
             self.col_bottom = self.col_bottom.min(self.slot_top);
             self.col_heights += self.column_top_y - self.slot_top;
-            *effective_margin_bottom -= self.col_fn_reserved;
-            self.col_fn_reserved = 0.0;
+            // A note flow's area spans every column.
+            if self.note_flow.is_none() {
+                *effective_margin_bottom -= self.col_fn_reserved;
+                self.col_fn_reserved = 0.0;
+            }
             self.slot_top = self.column_top_y;
             self.pending_float_anchor = None;
         } else {
@@ -887,7 +1028,7 @@ impl PageBuilder {
         if first_page {
             self.flush_note_page(sect_idx);
         }
-        let page = self.page_num(ctx.sections);
+        let page = self.hf_page(ctx.sections);
         self.slot_top = effective_slot_top(sp, first_page, page, ctx);
         self.page_top_y = self.slot_top;
         if let Some((left, right)) = self.table_extent {
@@ -897,10 +1038,24 @@ impl PageBuilder {
         self.page_top_y = self.slot_top;
         *effective_margin_bottom =
             compute_effective_margin_bottom(sp, first_page, page, ctx) + self.col_fn_reserved;
+        self.reserve_note_flow_area(effective_margin_bottom);
         self.is_first_page_of_section = first_page;
         let bands = hf_page_bands(sp, first_page, page, *effective_margin_bottom, ctx);
         add_bands(&mut self.frame_bands, bands);
     }
+}
+
+/// Word sets a multi-column page's footnotes as one flow through all its
+/// columns (`footnotes::flow_notes`), every column's text ending above that
+/// area: case82's note cited in column 2 shortens column 1 too.
+pub(super) struct NoteFlow {
+    /// The page the region starts on.
+    pub(super) start: usize,
+    /// `all_footnote_ids`' length then (a trial's pages start with a placeholder).
+    pub(super) first_ids: usize,
+    /// Each page's note area, separator included, from `start` on.
+    pub(super) areas: Vec<f32>,
+    pub(super) cols: Vec<(f32, f32)>,
 }
 
 /// Bundles the mutable render loop state so it can be passed to extracted functions.
@@ -997,6 +1152,9 @@ impl LayoutState {
         if !self.pb.all_contents.is_empty() {
             pb.all_contents.push(Content::new());
         }
+        pb.first_number = self.pb.first_number;
+        pb.sheets_before =
+            self.pb.sheets_before + self.pb.all_contents.len() - pb.all_contents.len();
         LayoutState {
             pb,
             prev_space_after: self.prev_space_after,
@@ -1016,7 +1174,7 @@ impl LayoutState {
 }
 
 /// Each page's number and number format (None = decimal), each section's
-/// page count, and the page count.
+/// page count, and what NUMPAGES shows (`numpages`).
 pub(crate) struct BodyPageFields {
     pub(super) pages: Vec<(usize, Option<String>)>,
     pub(super) section_pages: Vec<usize>,
@@ -1035,6 +1193,19 @@ pub(super) fn section_page_counts(sections: usize, pages: &[(usize, bool, usize)
     counts
 }
 
+/// The document's first page number: section 1's `pgNumType @start`, else 1.
+/// Inside and outside alternate with it counted on page by page (filler pages
+/// too), whatever later sections restart at. Online probes 2026-12-21: a
+/// restart at 10 on the fifth page keeps that page's outside objects on the
+/// right (inside-outside-alignment-plain); numbering from 2 puts them on the
+/// left of pages 1 and 5, though page 5 shows 11 (inside-outside-alignment-start).
+pub(super) fn first_page_number(sections: &[crate::model::Section]) -> usize {
+    sections
+        .first()
+        .and_then(|s| s.properties.page_num_start)
+        .map_or(1, |n| n as usize)
+}
+
 /// The number the last of `page_section_indices` shows (`page_numbers`), 1
 /// for none.
 pub(super) fn last_page_number<'a>(
@@ -1045,6 +1216,16 @@ pub(super) fn last_page_number<'a>(
         .last()
         .copied()
         .unwrap_or(1)
+}
+
+/// What NUMPAGES shows for a document of `pages` pages. Word leaves the cover
+/// page out when the body has a "Cover Pages" content control and the first
+/// section's numbering starts at 0: one page, however long the control is and
+/// wherever it sits (Word probes 2026-12-19, issue #203).
+pub(super) fn numpages(doc: &Document, pages: usize) -> usize {
+    let cover_is_page_0 =
+        doc.has_cover_page && doc.sections[0].properties.page_num_start == Some(0);
+    pages - usize::from(cover_is_page_0)
 }
 
 /// Logical page number of each page: a section with `w:pgNumType @start` restarts,
@@ -1125,6 +1306,21 @@ pub(super) fn section_break_spacing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numpages_leaves_out_a_cover_page_numbered_0() {
+        let shown = |gallery: &str, starts: [u32; 2]| {
+            let [first, last] =
+                starts.map(|s| format!(r#"<w:sectPr><w:pgNumType w:start="{s}"/></w:sectPr>"#));
+            let doc = crate::docx::parse_document_xml(&format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr>{first}</w:pPr></w:p><w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="{gallery}"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>{last}</w:body></w:document>"#
+            ));
+            numpages(&doc, 5)
+        };
+        assert_eq!(shown("Cover Pages", [0, 1]), 4);
+        assert_eq!(shown("Cover Pages", [1, 0]), 5);
+        assert_eq!(shown("Table of Contents", [0, 1]), 5);
+    }
 
     #[test]
     fn continuous_first_page_is_pending_only_before_the_first_block_flows() {

@@ -5,6 +5,7 @@ use crate::model::{
 };
 
 use super::color::fill_rgb;
+use super::line_render::quarter_pt;
 
 /// Points in whole twips, for comparisons Word makes in its own units: a
 /// 8616.99-twip picture fits an 8617-twip column, exactly half an em free
@@ -21,6 +22,16 @@ pub(super) fn align_offset(alignment: Alignment, slack: f32) -> f32 {
         Alignment::Right => slack,
         _ => 0.0,
     }
+}
+
+/// `align_offset` for a line of text or its label, `width` wide in a
+/// `measure`: Word measures in whole pixels, and a centred line's odd pixel of
+/// slack goes to its right (4600 centred lines of the fixtures: 62% start on
+/// Word's pixel from the rounded sum, 89% from this; 610 right-aligned ones 65%
+/// and 85%; the labels of all 18 centred `cell-label-*` probes).
+pub(super) fn text_align_offset(alignment: Alignment, measure: f32, width: f32) -> f32 {
+    let slack = (quarter_pt(measure) - quarter_pt(width)).max(0.0);
+    (align_offset(alignment, slack) * 4.0).floor() / 4.0
 }
 
 /// Draw a VML horizontal rule (o:hr) on the line whose box ends at
@@ -219,6 +230,28 @@ pub(super) fn joins_border_group(a: &Paragraph, b: &Paragraph) -> bool {
     borders_match(&a.borders, &b.borders) && same(al, bl) && same(ar, br)
 }
 
+/// The band of `para`'s top border: a border group has it on its first
+/// paragraph only.
+pub(super) fn top_border_band(para: &Paragraph, joins_prev: bool) -> f32 {
+    if joins_prev {
+        0.0
+    } else {
+        border_band(para.borders.top.as_ref())
+    }
+}
+
+/// What a paragraph's top and bottom borders add to its height between its
+/// neighbours.
+pub(super) fn border_bands(
+    para: &Paragraph,
+    prev: Option<&Paragraph>,
+    next: Option<&Paragraph>,
+) -> f32 {
+    let top = top_border_band(para, prev.is_some_and(|p| joins_border_group(p, para)));
+    let (_, (_, bottom)) = bottom_border(para, next.filter(|n| joins_border_group(para, n)));
+    top + bottom
+}
+
 /// How far a paragraph's border and shading box sits inside the column on
 /// the left and on the right: Word boxes the indented text, from the start
 /// indent or the first line when that hangs further out, to the end indent
@@ -242,6 +275,65 @@ pub(super) fn collect_paras(para: &Paragraph) -> Vec<&Paragraph> {
         }
     }
     out
+}
+
+/// Calls `f` on every body, table-cell, header, footer and note paragraph
+/// and those of their textboxes, at any depth (`collect_paras`, mutably).
+pub(super) fn for_each_paragraph_mut(
+    doc: &mut crate::model::Document,
+    f: &mut dyn FnMut(&mut Paragraph),
+) {
+    use crate::model::{Block, Table};
+    fn para(p: &mut Paragraph, f: &mut dyn FnMut(&mut Paragraph)) {
+        f(p);
+        for tb in &mut p.textboxes {
+            tb.paragraphs.iter_mut().for_each(|tp| para(tp, f));
+            tb.tables.iter_mut().for_each(|(_, t)| table(t, f));
+            // ponytail: a linked chain's story is shared by its boxes, so it
+            // is skipped unless one box holds it alone.
+            if let Some(link) = &mut tb.link {
+                if let Some(story) = std::sync::Arc::get_mut(&mut link.story) {
+                    story.iter_mut().for_each(|tp| para(tp, f));
+                }
+                if let Some(tables) = std::sync::Arc::get_mut(&mut link.tables) {
+                    tables.iter_mut().for_each(|(_, t)| table(t, f));
+                }
+            }
+        }
+    }
+    fn table(t: &mut Table, f: &mut dyn FnMut(&mut Paragraph)) {
+        for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+            blocks(&mut cell.content, f);
+        }
+    }
+    fn blocks(bs: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
+        for b in bs {
+            match b {
+                Block::Paragraph(p) => para(p, f),
+                Block::Table(t) => table(t, f),
+            }
+        }
+    }
+    for s in &mut doc.sections {
+        blocks(&mut s.blocks, f);
+        let sp = &mut s.properties;
+        for hf in [
+            &mut sp.header_default,
+            &mut sp.header_first,
+            &mut sp.header_even,
+            &mut sp.footer_default,
+            &mut sp.footer_first,
+            &mut sp.footer_even,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            blocks(&mut hf.blocks, f);
+        }
+    }
+    for note in doc.footnotes.values_mut().chain(doc.endnotes.values_mut()) {
+        note.paragraphs.iter_mut().for_each(|p| para(p, f));
+    }
 }
 
 /// How far outside its `space` a paragraph's left or right border sits.
@@ -314,6 +406,36 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn border_bands_count_once_per_group() {
+        let line = |space_pt, width_pt| {
+            Some(ParagraphBorder {
+                width_pt,
+                space_pt,
+                color: [0, 0, 0],
+                style: crate::model::BorderStyle::Single,
+            })
+        };
+        let framed = |top, bottom| Paragraph {
+            borders: ParagraphBorders {
+                top,
+                bottom,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let plain = Paragraph::default();
+        // A heading boxed at 0.5pt with 1pt of space, then the 8pt/0.75pt top
+        // rule above a section.
+        let boxed = framed(line(1.0, 0.5), line(1.0, 0.5));
+        assert!((border_bands(&boxed, Some(&plain), Some(&plain)) - 3.0).abs() < 1e-3);
+        let ruled = framed(line(8.0, 0.75), None);
+        assert!((border_bands(&ruled, Some(&plain), Some(&plain)) - 8.75).abs() < 1e-3);
+        assert!((border_bands(&boxed, None, Some(&boxed)) - 1.5).abs() < 1e-3);
+        assert!((border_bands(&boxed, Some(&boxed), None) - 1.5).abs() < 1e-3);
+        assert_eq!(border_bands(&plain, None, None), 0.0);
     }
 
     #[test]

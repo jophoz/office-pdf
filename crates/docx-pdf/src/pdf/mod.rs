@@ -74,14 +74,14 @@ use color::{fill_rgb, stroke_border, stroke_segment};
 use fonts::collect_and_register_fonts;
 use footnotes::{footnote_height, render_endnotes_inline, render_page_footnotes};
 use header_footer::{
-    HfPageContext, compute_effective_margin_bottom, effective_slot_top, render_header_footer,
-    resolve_hf_for_page,
+    HfPage, HfPageContext, compute_effective_margin_bottom, effective_slot_top,
+    render_header_footer, resolve_hf_for_page,
 };
 pub(super) use helpers::resolve_line_h;
 use helpers::{
-    align_offset, auto_ascent_scale, between_space, border_band, border_box_indents, bottom_border,
+    align_offset, auto_ascent_scale, between_space, border_box_indents, bottom_border,
     collect_paras, draw_horizontal_rule, horizontal_border_ext, joins_border_group,
-    side_border_outsets, spacing_leading,
+    side_border_outsets, spacing_leading, text_align_offset,
 };
 use images::{EffectXObjs, EmbeddedImages, embed_all_images};
 use layout::{
@@ -100,8 +100,8 @@ use line_metrics::{
 use list_label::{label_font_key, render_list_label};
 use page_builder::{
     AnchorKind, BodyPageFields, LayoutState, PageBuilder, ParaAnchor, PendingAnchor,
-    last_page_number, page_number_formats, page_numbers, section_break_spacing,
-    section_page_counts,
+    first_page_number, last_page_number, numpages, page_number_formats, page_numbers,
+    section_break_spacing, section_page_counts,
 };
 use paragraph::render_paragraph_block;
 use positioning::{
@@ -171,15 +171,21 @@ pub(super) struct RenderContext<'a> {
     pub(super) effect_table_names: &'a HashMap<usize, EffectXObjs>,
     /// Image names for images inside textbox paragraphs, keyed by Arc data pointer address.
     pub(super) textbox_image_names: &'a HashMap<usize, String>,
+    pub(super) effect_textbox_names: &'a HashMap<usize, EffectXObjs>,
     /// Text boxes' effect rasters made while drawing, embedded after layout.
     shape_rasters: std::cell::RefCell<images::ShapeRasters>,
     /// Font programs the reflections' text read-back has read.
     outline_fonts: std::cell::RefCell<display_list::FontPrograms>,
+    /// Header and footer boxes fitted to their text keep the width their first
+    /// page gave them, by the box's address (`header_footer::render_hf_textbox`).
+    pub(super) hf_box_widths: std::cell::RefCell<crate::fast_hash::FastMap<usize, f32>>,
     pub(super) chart_font_name: &'a str,
     /// Word's `compressPunctuation` setting (see `docx::settings`).
     pub(super) compress_punctuation: bool,
     /// `Document::balance_sbdb_width`.
     pub(super) balance_sbdb_width: bool,
+    /// `Document::cjk_default_font`.
+    pub(super) cjk_default_font: bool,
     /// Display numbers of footnote and endnote reference marks, by note id.
     pub(super) footnote_marks: &'a HashMap<u32, String>,
     pub(super) endnote_marks: &'a HashMap<u32, String>,
@@ -216,6 +222,11 @@ pub(super) struct RenderContext<'a> {
     /// a grid from the page top, which the table renderers reach through
     /// `ctx` only.
     pub(super) page_height: std::cell::Cell<f32>,
+    /// The current section's page width: Word's writer stretches x over it.
+    pub(super) page_width: std::cell::Cell<f32>,
+    /// The left edge of the area the table being drawn is laid out in: Word
+    /// puts its column rules on the grid relative to it (`rule_x_on_grid`).
+    pub(super) table_origin_x: std::cell::Cell<f32>,
     /// Comment anchors of table-cell text, which the cell renderers reach
     /// through `ctx` only; the body table code moves them onto the page.
     pub(super) cell_comment_anchors: std::cell::RefCell<Vec<(u32, f32, f32, f32)>>,
@@ -224,7 +235,34 @@ pub(super) struct RenderContext<'a> {
     pub(super) hf_heights: std::cell::RefCell<HashMap<header_footer::HfHeightKey, f32>>,
 }
 
+/// Puts a `Cell`'s old value back when dropped.
+struct CellGuard<'a>(&'a std::cell::Cell<f32>, f32);
+
+impl<'a> CellGuard<'a> {
+    fn set(cell: &'a std::cell::Cell<f32>, value: f32) -> Self {
+        Self(cell, cell.replace(value))
+    }
+}
+
+impl Drop for CellGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
 impl RenderContext<'_> {
+    /// For drawing in a turned frame, until dropped: its x is not the page's,
+    /// so nothing in it stretches over the page width.
+    fn turned_frame(&self) -> CellGuard<'_> {
+        CellGuard::set(&self.page_width, 0.0)
+    }
+
+    /// The number inside and outside alternate with on page `page_idx` (from
+    /// 0), as `PageBuilder::sheet`.
+    fn sheet(&self, page_idx: usize) -> usize {
+        first_page_number(self.sections) + page_idx
+    }
+
     /// The text a note reference mark run shows: its note's number. The run's
     /// own text is empty (`docx::runs` `footnoteReference`), unless it is a
     /// custom mark.
@@ -276,7 +314,24 @@ impl RenderContext<'_> {
                 PUNCT_PULL_FREE
             },
             punct_pull_free_em: if self.compat_mode < 15 { 0.5 } else { 0.0 },
-            squeeze_spaces: self.compat_mode >= 15
+            // The 2010 layout narrows spaces too once compressPunctuation is
+            // on, whatever the alignment (as it pulls punctuation), and then no
+            // longer breaks after a hyphen (Word online probe of
+            // russian_anticorruption: "При этом," fits on 2.75pt spaces and
+            // "гражданско-правовой" wraps whole; doNotCompress does neither;
+            // its left-aligned cells keep "ближайший" on 2.76pt spaces).
+            squeeze_spaces: squeezes_spaces(
+                self.compressed_2010_layout(),
+                self.compat_mode,
+                para.alignment,
+            ),
+            hyphen_breaks: !self.compressed_2010_layout(),
+            dash_nbsp_breaks: self.compat_mode < 15,
+            hang_punct: self.east_asian_lang
+                && self.compat_mode >= 15
+                && matches!(para.alignment, crate::model::Alignment::Justify),
+            squeeze_auto_gaps: auto_space
+                && self.compat_mode >= 15
                 && matches!(para.alignment, crate::model::Alignment::Justify),
             punct_half_out: self.east_asian_lang,
             squeeze_line: self.wp_justification
@@ -296,10 +351,64 @@ impl RenderContext<'_> {
     }
 }
 
+impl RenderContext<'_> {
+    /// The 2010 layout (compat 14) with `compressPunctuation` squeezes spaces
+    /// at any alignment and keeps hyphenated words whole, but only in a document
+    /// whose default East Asian font is a CJK face (Word online probes
+    /// 2026-12-15: Courier New 12pt overflowing by one character fits on 6.5pt
+    /// spaces and "ANTI-FRAUDULENT" wraps whole over Arial Unicode MS or MS
+    /// Mincho defaults, whatever the Latin font, the language, `useFELayout` or
+    /// a table cell; over Times New Roman it wraps the last word and breaks after
+    /// "ANTI-", as without the setting). russian_anticorruption (Arial Unicode
+    /// MS) squeezes, 0e847e911d's Courier heading (Times New Roman) wraps;
+    /// kartaly_council (no mode) breaks "право-".
+    fn compressed_2010_layout(&self) -> bool {
+        self.compat_mode == 14 && self.compress_punctuation && self.cjk_default_font
+    }
+}
+
+fn squeezes_spaces(
+    compressed_2010_layout: bool,
+    compat_mode: u32,
+    alignment: crate::model::Alignment,
+) -> bool {
+    if compat_mode >= 15 {
+        matches!(alignment, crate::model::Alignment::Justify)
+    } else {
+        // Older layouts don't squeeze: kartaly_council (no mode) wraps a word
+        // that overflows by 0.5pt over eight spaces.
+        compressed_2010_layout
+    }
+}
+
+#[cfg(test)]
+mod squeeze_policy_tests {
+    use crate::model::Alignment::{Justify, Left};
+
+    #[test]
+    fn the_2010_layout_squeezes_any_alignment_only_when_compressed() {
+        assert!(super::squeezes_spaces(false, 15, Justify));
+        assert!(!super::squeezes_spaces(true, 15, Left));
+        assert!(super::squeezes_spaces(true, 14, Left));
+        assert!(!super::squeezes_spaces(false, 14, Justify));
+        assert!(!super::squeezes_spaces(false, 0, Justify));
+    }
+}
+
 pub(super) struct GradientSpec {
     pub(super) pattern_name: String,
     pub(super) stops: Vec<([u8; 3], f32)>,
+    /// A shape fill's two stops ease in linear light; text fills blend
+    /// straight in sRGB (dreher's WordArt: Word's thirds of 548DD4→182B43
+    /// are 406CA3 and 2C4B73).
+    pub(super) eased: bool,
+    /// Per-stop opacity, drawn through the ExtGState `{pattern_name}m`
+    /// (a luminosity soft mask of the same ramp).
+    pub(super) opacity: Option<Vec<f32>>,
     pub(super) angle_deg: f32,
+    /// A radial shading from the box's centre to its corners instead of an
+    /// axial one at `angle_deg`.
+    pub(super) radial: bool,
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) w: f32,
@@ -307,14 +416,87 @@ pub(super) struct GradientSpec {
 }
 
 impl GradientSpec {
+    /// Register a shading over the box `[x, y, w, h]` (`y` its bottom) and
+    /// return its pattern's name.
+    pub(super) fn register(
+        specs: &mut Vec<Self>,
+        stops: &[([u8; 3], f32)],
+        angle_deg: f32,
+        bbox: [f32; 4],
+    ) -> String {
+        Self::push(specs, stops, true, None, angle_deg, bbox)
+    }
+
+    /// `register` for a circle path gradient over the box.
+    pub(super) fn register_circle(
+        specs: &mut Vec<Self>,
+        stops: &[([u8; 3], f32)],
+        bbox: [f32; 4],
+    ) -> String {
+        let name = Self::push(specs, stops, true, None, 0.0, bbox);
+        if let Some(spec) = specs.last_mut() {
+            spec.radial = true;
+        }
+        name
+    }
+
+    /// `register` for a `w14:textFill` gradient: straight sRGB, with its
+    /// stops' opacity.
+    pub(super) fn register_text(
+        specs: &mut Vec<Self>,
+        stops: &[([u8; 3], f32)],
+        opacity: Option<&[f32]>,
+        angle_deg: f32,
+        bbox: [f32; 4],
+    ) -> String {
+        Self::push(specs, stops, false, opacity, angle_deg, bbox)
+    }
+
+    fn push(
+        specs: &mut Vec<Self>,
+        stops: &[([u8; 3], f32)],
+        eased: bool,
+        opacity: Option<&[f32]>,
+        angle_deg: f32,
+        [x, y, w, h]: [f32; 4],
+    ) -> String {
+        let pattern_name = format!("Grd{}", specs.len());
+        specs.push(Self {
+            pattern_name: pattern_name.clone(),
+            stops: stops.to_vec(),
+            eased,
+            opacity: opacity.map(<[f32]>::to_vec),
+            angle_deg,
+            radial: false,
+            x,
+            y,
+            w,
+            h,
+        });
+        pattern_name
+    }
+
     /// The axis of the axial shading, `[x0, y0, x1, y1]` in page space: through the box's
     /// centre at `angle_deg`, long enough for the box's corners.
+    /// The circle of the radial shading, `[cx, cy, r]`: Word's export centres
+    /// it on the box and reaches the corners (path-gradient-circle: radius
+    /// 107.33 on 192 x 96 and 96 x 192 boxes, 84.85 on 120 x 120).
+    pub(super) fn circle(&self) -> [f32; 3] {
+        [
+            self.x + self.w / 2.0,
+            self.y + self.h / 2.0,
+            self.w.hypot(self.h) / 2.0,
+        ]
+    }
+
     pub(super) fn axis(&self) -> [f32; 4] {
         let ang_rad = self.angle_deg.to_radians();
         let (sin_a, cos_a) = ang_rad.sin_cos();
         let cx = self.x + self.w / 2.0;
         let cy = self.y + self.h / 2.0;
-        let half_len = ((self.w / 2.0 * cos_a).powi(2) + (self.h / 2.0 * sin_a).powi(2)).sqrt();
+        // The box's projection on the axis, corner to corner (case38's 45°
+        // gradient on a 129.6 x 100.8pt box: Word's ramp spans 162.9pt).
+        let half_len = (self.w / 2.0 * cos_a).abs() + (self.h / 2.0 * sin_a).abs();
         [
             cx - half_len * cos_a,
             cy + half_len * sin_a,
@@ -343,27 +525,90 @@ pub(super) fn render_shape_fill(
             content.restore_state();
         }
         ShapeFill::LinearGradient { stops, angle_deg } => {
-            let pat_name = format!("Grd{}", gradient_specs.len());
+            let pat_name = GradientSpec::register(gradient_specs, stops, *angle_deg, [x, y, w, h]);
+            fill_shape_with_pattern(content, &pat_name, [x, y, w, h], shape);
+        }
+        ShapeFill::CircleGradient { stops } => {
+            let pat_name = GradientSpec::register_circle(gradient_specs, stops, [x, y, w, h]);
+            fill_shape_with_pattern(content, &pat_name, [x, y, w, h], shape);
+        }
+        ShapeFill::PathGradient { stops, focus } => {
+            // Word's colour at a point is the larger of its horizontal and
+            // vertical distance from the focus, each as a share of the way
+            // to the box's edge (mechanical_engineering_programme_spec: t
+            // follows the bottom edge, the right edge and the diagonal from
+            // the focus corner alike, and is flat at mid-height until the
+            // horizontal share passes it). So: horizontal ramps each side of
+            // the focus, then vertical ramps over them in the triangles
+            // above and below it, where the vertical share is the larger.
+            // Each layer meets the next where both are the same colour, so
+            // no seam shows.
+            let [l, t, r, b] = *focus;
+            let (fl, fr) = (x + l * w, x + w - r * w);
+            let (fb, ft) = (y + b * h, y + h - t * h);
             content.save_state();
             draw_shape_path(content, x, y, w, h, shape);
             content.clip_nonzero();
             content.end_path();
-            content.set_fill_color_space(pdf_writer::types::ColorSpaceOperand::Pattern);
-            content.set_fill_pattern([], Name(pat_name.as_bytes()));
-            draw_shape_path(content, x, y, w, h, shape);
-            content.fill_nonzero();
+            let layers = [
+                // (polygon, ramp angle, ramp box from stop 0's edge)
+                (
+                    [(x, y), (fr, y), (fr, y + h), (x, y + h)],
+                    180.0,
+                    [x, y, fl - x, h],
+                ),
+                (
+                    [(fl, y), (x + w, y), (x + w, y + h), (fl, y + h)],
+                    0.0,
+                    [fr, y, x + w - fr, h],
+                ),
+                (
+                    [(x, y + h), (x + w, y + h), (fr, ft), (fl, ft)],
+                    270.0,
+                    [x, ft, w, y + h - ft],
+                ),
+                (
+                    [(x, y), (x + w, y), (fr, fb), (fl, fb)],
+                    90.0,
+                    [x, y, w, fb - y],
+                ),
+            ];
+            for (poly, angle, ramp) in layers {
+                if ramp[2] <= 0.0 || ramp[3] <= 0.0 {
+                    continue;
+                }
+                let pat_name = GradientSpec::register(gradient_specs, stops, angle, ramp);
+                content.save_state();
+                set_fill_pattern(content, &pat_name);
+                charts::polygon(content, &poly);
+                content.fill_nonzero();
+                content.restore_state();
+            }
             content.restore_state();
-            gradient_specs.push(GradientSpec {
-                pattern_name: pat_name,
-                stops: stops.clone(),
-                angle_deg: *angle_deg,
-                x,
-                y,
-                w,
-                h,
-            });
         }
     }
+}
+
+fn fill_shape_with_pattern(
+    content: &mut Content,
+    pat_name: &str,
+    [x, y, w, h]: [f32; 4],
+    shape: &ShapeGeometry,
+) {
+    content.save_state();
+    draw_shape_path(content, x, y, w, h, shape);
+    content.clip_nonzero();
+    content.end_path();
+    set_fill_pattern(content, pat_name);
+    draw_shape_path(content, x, y, w, h, shape);
+    content.fill_nonzero();
+    content.restore_state();
+}
+
+/// Fill with a shading pattern `GradientSpec::register` gave the name of.
+pub(super) fn set_fill_pattern(content: &mut Content, name: &str) {
+    content.set_fill_color_space(pdf_writer::types::ColorSpaceOperand::Pattern);
+    content.set_fill_pattern([], Name(name.as_bytes()));
 }
 
 /// Record what STYLEREF reads from `para` under the style's id and name.
@@ -428,10 +673,13 @@ fn track_page_footnote(
     col: (f32, f32),
     id: u32,
 ) {
-    let height = doc
-        .footnotes
-        .contains_key(&id)
-        .then(|| footnote_height(id, &doc.footnotes, ctx, col.1));
+    let height = doc.footnotes.contains_key(&id).then(|| {
+        if state.pb.note_flow.is_some() {
+            state.pb.note_flow_growth(id, &doc.footnotes, ctx)
+        } else {
+            footnote_height(id, &doc.footnotes, ctx, col.1)
+        }
+    });
     state.pb.book_footnote(
         id,
         col,
@@ -524,13 +772,29 @@ fn page_footnote_extra(
         line_refs,
         run_refs,
         &state.pb.footnote_ids_set,
-        if state.pb.col_fn_reserved == 0.0 {
+        if state.pb.col_fn_reserved == 0.0 && state.pb.note_flow.is_none() {
             ctx.note_separator.height
         } else {
             0.0
         },
-        |id| footnote_height(id, &doc.footnotes, ctx, col_geometry[state.current_col].1),
+        |id| note_charge(state, doc, ctx, col_geometry, id),
     )
+}
+
+/// The room footnote `id` takes from the current column: in a note flow,
+/// what the page's shared note area grows by (separator included).
+fn note_charge(
+    state: &LayoutState,
+    doc: &Document,
+    ctx: &RenderContext,
+    col_geometry: &[(f32, f32)],
+    id: u32,
+) -> f32 {
+    if state.pb.note_flow.is_some() {
+        state.pb.note_flow_growth(id, &doc.footnotes, ctx)
+    } else {
+        footnote_height(id, &doc.footnotes, ctx, col_geometry[state.current_col].1)
+    }
 }
 
 /// How many of `lines` fit in `room`, `fn_extra[i]` being the footnote room
@@ -713,14 +977,25 @@ fn bookmark_page_label(pages: &BookmarkPages, bookmark: &str) -> Option<String> 
     )
 }
 
-pub fn render(doc: &Document, options: &ConvertOptions) -> Result<Vec<u8>, Error> {
+pub fn render(doc: &mut Document, options: &ConvertOptions) -> Result<Vec<u8>, Error> {
     let _splits = layout::SplitCache::begin();
-    let (pdf, page_fields, valign_offsets, moved_refs) =
-        render_pass(doc, None, &[], None, options)?;
     // Word shows body PAGE, NUMPAGES and SECTIONPAGES fields live, not their cached result,
     // and their values are known only once the document is paginated.
     let has_page_fields =
         body_runs(doc).any(|r| r.field_code.as_ref().is_some_and(FieldCode::is_page_count));
+    // The picture cache hashes every picture's bytes, so keep it to documents
+    // that may need another pass (case59: 28 MB of photos, one pass).
+    let may_repeat = has_page_fields
+        || body_runs(doc).any(|r| matches!(r.field_code, Some(FieldCode::PageRef(_))))
+        || doc.sections.iter().any(|s| {
+            matches!(
+                s.properties.vertical_align,
+                PageVerticalAlign::Center | PageVerticalAlign::Bottom
+            )
+        });
+    let mut pictures = may_repeat.then(images::Pictures::default);
+    let (pdf, page_fields, valign_offsets, moved_refs) =
+        render_pass(doc, None, &[], None, options, pictures.as_mut())?;
     if !has_page_fields && !valign_offsets.iter().any(|&off| off > 0.0) && moved_refs.is_none() {
         return Ok(pdf);
     }
@@ -733,29 +1008,43 @@ pub fn render(doc: &Document, options: &ConvertOptions) -> Result<Vec<u8>, Error
     // row the estimate counts as 14pt), the second pass prints where it is.
     let page_fields = has_page_fields.then_some(&page_fields);
     let refs = moved_refs.as_ref();
-    let (pdf, _, measured, _) = render_pass(doc, page_fields, &valign_offsets, refs, options)?;
+    let (pdf, _, measured, _) = render_pass(
+        doc,
+        page_fields,
+        &valign_offsets,
+        refs,
+        options,
+        pictures.as_mut(),
+    )?;
     if measured == valign_offsets {
         return Ok(pdf);
     }
-    render_pass(doc, page_fields, &measured, refs, options).map(|(pdf, ..)| pdf)
+    render_pass(
+        doc,
+        page_fields,
+        &measured,
+        refs,
+        options,
+        pictures.as_mut(),
+    )
+    .map(|(pdf, ..)| pdf)
 }
 
 /// One layout of the document. Returns the PDF, the body page-field values,
 /// the measured vAlign offsets and, when a PAGEREF target landed on another
 /// page than the pass assumed, where the targets really are.
 fn render_pass(
-    doc: &Document,
+    doc: &mut Document,
     page_fields: Option<&BodyPageFields>,
     valign_offsets: &[f32],
     bookmark_pages: Option<&BookmarkPages>,
     options: &ConvertOptions,
+    pictures: Option<&mut images::Pictures>,
 ) -> Result<(Vec<u8>, BodyPageFields, Vec<f32>, Option<BookmarkPages>), Error> {
     let debug_wrap = options.debug_wrap;
     // Bare wasm has no clock: no timings there.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     let t0 = std::time::Instant::now();
-    // Bars collected by a previous pass (headers, footers) must not leak in.
-    layout::take_change_bars();
     // The XObjects a previous pass recorded have other object numbers.
     canvas::with_session(|session| {
         session.xobjects.clear();
@@ -773,6 +1062,8 @@ fn render_pass(
     let pages_id = alloc();
 
     let (seen_fonts, font_order) = collect_and_register_fonts(doc, &mut pdf, &mut alloc, options);
+    fonts::rescale_chars_indents(doc, &seen_fonts);
+    let doc: &Document = doc;
     let smartart_font_key = font_order.first().map(|s| s.as_str()).unwrap_or("");
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     let t_fonts = t0.elapsed();
@@ -784,6 +1075,7 @@ fn render_pass(
         &seen_fonts,
         options.resample_pictures,
         options.compression == crate::Compression::Fast,
+        pictures,
     );
 
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -846,11 +1138,14 @@ fn render_pass(
         table_cell_image_names: &images.table_cell_image_names,
         effect_table_names: &images.effect_table_names,
         textbox_image_names: &images.textbox_image_names,
+        effect_textbox_names: &images.effect_textbox_names,
         shape_rasters: Default::default(),
         outline_fonts: Default::default(),
+        hf_box_widths: Default::default(),
         chart_font_name: &doc.theme_minor_font,
         compress_punctuation: doc.compress_punctuation,
         balance_sbdb_width: doc.balance_sbdb_width,
+        cjk_default_font: doc.cjk_default_font,
         footnote_marks: &footnote_display_order,
         endnote_marks: &endnote_display_order,
         body_page_fields: page_fields,
@@ -884,6 +1179,12 @@ fn render_pass(
                 .first()
                 .map_or(0.0, |s| s.properties.page_height),
         ),
+        page_width: std::cell::Cell::new(
+            doc.sections
+                .first()
+                .map_or(0.0, |s| s.properties.page_width),
+        ),
+        table_origin_x: Default::default(),
         cell_comment_anchors: Default::default(),
         hf_heights: Default::default(),
     };
@@ -898,7 +1199,10 @@ fn render_pass(
     // Phase 2: build multi-page content streams (section-aware)
     let first_sp = &doc.sections[0].properties;
     let mut cur_sp = first_sp;
-    let first_page = last_page_number(&doc.sections, &[(0, true, 0)]);
+    let first_page = HfPage {
+        shown: last_page_number(&doc.sections, &[(0, true, 0)]),
+        sheet: first_page_number(&doc.sections),
+    };
     let initial_slot_top = effective_slot_top(cur_sp, true, first_page, &ctx);
     let mut state = LayoutState {
         pb: PageBuilder::new(initial_slot_top),
@@ -915,6 +1219,7 @@ fn render_pass(
         page_break_taken: false,
         frame_overflow: false,
     };
+    state.pb.first_number = first_page_number(&doc.sections);
     state.pb.tags.lang = document_lang(doc);
     state.pb.frame_bands = hf_page_bands(
         cur_sp,
@@ -928,6 +1233,7 @@ fn render_pass(
         let sp = &section.properties;
         ctx.cell_grid_pitch.set(cell_grid_pitch(doc, sp));
         ctx.page_height.set(sp.page_height);
+        ctx.page_width.set(sp.page_width);
 
         // §17.6.8 restart="newPage": set before the break handling so the
         // flush that opens this section's first page already resets the count.
@@ -950,9 +1256,12 @@ fn render_pass(
                     state.pb.flush_note_page(sect_idx - 1);
 
                     // Insert blank page for odd/even page alignment
+                    // Mirrored margins ask for it too: a nextPage section
+                    // restarting at 10 after sheet 4 gets a blank sheet 5
+                    // (inside-outside-alignment-mirror; plain keeps 6 sheets).
                     let restart_parity = sp
                         .page_num_start
-                        .filter(|_| doc.even_and_odd_headers)
+                        .filter(|_| doc.even_and_odd_headers || doc.mirror_margins)
                         .map(|start| start % 2);
                     let need_odd =
                         sp.break_type == SectionBreakType::OddPage || restart_parity == Some(1);
@@ -1067,8 +1376,13 @@ fn render_pass(
         let last_band_block = (col_count == 1)
             .then(|| {
                 section.blocks.iter().rposition(|b| match b {
-                    Block::Paragraph(p) => has_bands(p, sp, col_geometry[0], text_width),
-                    Block::Table(t) => floating_table_band(t, sp, col_geometry[0], &ctx).is_some(),
+                    Block::Paragraph(p) => {
+                        has_bands(p, sp, col_geometry[0], text_width, state.pb.sheet())
+                    }
+                    Block::Table(t) => {
+                        floating_table_band(t, sp, col_geometry[0], &ctx, state.pb.sheet())
+                            .is_some()
+                    }
                 })
             })
             .flatten();
@@ -1080,6 +1394,7 @@ fn render_pass(
                 &ctx,
                 sp.page_height - state.pb.slot_top,
                 state.pb.slot_top - sp.margin_bottom,
+                state.pb.sheet(),
             )
         } else {
             Vec::new()
@@ -1391,6 +1706,7 @@ fn render_pass(
                                 col_w,
                                 state.pb.slot_top,
                                 &ctx,
+                                state.pb.sheet(),
                             );
                             if table_cleared_float {
                                 resolved.constrain_nonoverlap_left(pos, sp, col_x, ctx.compat_mode);
@@ -1415,7 +1731,7 @@ fn render_pass(
                         let col_bounds =
                             (cols > 1 || frame.is_some()).then(|| geometry[state.current_col]);
                         let table_tags =
-                            tagging::TableTags::for_table(&mut state.pb.tags, tagging::ROOT, table);
+                            tagging::TableTags::top_level(&mut state.pb.tags, tagging::ROOT, table);
                         state.pb.table_tags = Some(table_tags);
                         render_table(
                             table,
@@ -1428,6 +1744,8 @@ fn render_pass(
                             &doc.footnotes,
                             &mut state.effective_margin_bottom,
                             col_bounds,
+                            (cols > 1).then_some(&mut state.current_col),
+                            (cols > 1 && frame.is_none()).then_some(&geometry[..]),
                         );
                         state
                             .bookmark_positions
@@ -1437,18 +1755,19 @@ fn render_pass(
                         // its preceding empty anchor line below the table in Word.
                         // Keep the table's measured position, but reserve that line
                         // in its clearing extent instead of losing it above the float.
-                        if table
-                            .position
-                            .as_ref()
-                            .is_some_and(|p| p.v_anchor == "text" && p.v_offset_pt < 0.0)
-                            && block_idx
-                                .checked_sub(1)
-                                .and_then(|i| section.blocks.get(i))
-                                .is_some_and(|b| {
-                                    matches!(b, Block::Paragraph(p) if is_text_empty(&p.runs)
+                        // A relative tblpYSpec displaces it at any tblpY (trnava's
+                        // empty 14pt line sits under its "outside" table).
+                        if table.position.as_ref().is_some_and(|p| {
+                            p.v_anchor == "text"
+                                && (p.v_offset_pt < 0.0 || p.text_relative_lift.is_some())
+                        }) && block_idx
+                            .checked_sub(1)
+                            .and_then(|i| section.blocks.get(i))
+                            .is_some_and(|b| {
+                                matches!(b, Block::Paragraph(p) if is_text_empty(&p.runs)
                                     && p.content_height == 0.0 && p.image.is_none()
                                     && !p.is_section_break && p.frame_props.is_none())
-                                })
+                            })
                             && let Some((page, consumed)) = previous_block_consumption
                             && page == state.pb.page_count()
                             && consumed > 0.0
@@ -1614,7 +1933,7 @@ fn render_pass(
             let (floor_page, page_bottom, top) = if flushes == 0 {
                 (0, state.effective_margin_bottom, state.pb.column_top_y)
             } else {
-                let page = state.pb.page_num(ctx.sections) + flushes;
+                let page = state.pb.hf_page(ctx.sections).after(flushes);
                 (
                     state.pb.page_count() + flushes,
                     compute_effective_margin_bottom(sp, false, page, &ctx),
@@ -1664,6 +1983,77 @@ fn render_pass(
             // Keep footnote space booked while the region was laid out.
             state.effective_margin_bottom += page_bottom - lo;
             Some(h.min(top - page_bottom))
+        } else if col_count > 1
+            && section.blocks.iter().any(
+                |b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(|r| r.footnote_id.is_some())),
+            )
+        {
+            // Each page's note area depends on the notes its text cites, and
+            // the text on the room the area leaves: lay the region out again,
+            // growing the first page whose notes outgrow their area and
+            // finding the pages after it anew. An area only grows, so a
+            // reference pushed off a page leaves it room to spare, never notes
+            // over text.
+            // ponytail: one full region layout per round; start trials at the page being settled if regions get long
+            let body_h = state.pb.page_top_y - state.effective_margin_bottom;
+            // Settled pages' areas, then the area tried for page `settled`;
+            // `tried` holds its (area, need) pairs.
+            let mut areas: Vec<f32> = Vec::new();
+            let (mut settled, mut tried, mut least) = (0, Vec::<(f32, f32)>::new(), false);
+            let mut rounds = 0;
+            let flows = loop {
+                rounds += 1;
+                let mut trial = state.trial(state.effective_margin_bottom);
+                trial.pb.begin_note_flow(
+                    areas.clone(),
+                    &col_geometry,
+                    &mut trial.effective_margin_bottom,
+                );
+                layout_blocks(&mut trial);
+                let need = trial.pb.note_flow_needs(&doc.footnotes, &ctx);
+                let Some(&f) = need.get(settled) else {
+                    break true;
+                };
+                // Notes a page cannot hold must split across pages, which only
+                // the per-column booking does.
+                if f >= body_h || rounds > 10 * (need.len() + 1) {
+                    break false;
+                }
+                let a = areas.get(settled).copied().unwrap_or(0.0);
+                if f <= a + 0.01 && (a - f <= 0.01 || least) {
+                    areas.resize(settled, 0.0);
+                    areas.push(a);
+                    (settled, least) = (settled + 1, false);
+                    tried.clear();
+                    continue;
+                }
+                tried.push((a, f));
+                // Back at an area already tried: the page cycles (a bigger
+                // area pushes a reference off it, a smaller one keeps it), so
+                // take the least area that held its own notes.
+                let next = if tried.iter().any(|&(t, _)| (t - f).abs() <= 0.01) {
+                    let holds = tried.iter().filter(|&&(t, n)| n <= t + 0.01).map(|p| p.0);
+                    match holds.reduce(f32::min) {
+                        Some(t) => {
+                            least = true;
+                            t
+                        }
+                        None => tried.iter().map(|p| p.1).fold(f, f32::max),
+                    }
+                } else {
+                    f
+                };
+                areas.resize(settled, 0.0);
+                areas.push(next);
+            };
+            if flows {
+                state
+                    .pb
+                    .begin_note_flow(areas, &col_geometry, &mut state.effective_margin_bottom);
+            }
+            layout_blocks(&mut state);
+            state.pb.note_flow = None;
+            None
         } else {
             layout_blocks(&mut state);
             None
@@ -1695,7 +2085,7 @@ fn render_pass(
         // ends the document, with and without an endnote).
         let first = state.pb.endnote_ids.is_empty();
         let sp = &doc.sections[last_sect].properties;
-        let top = effective_slot_top(sp, first, state.pb.page_num(ctx.sections), &ctx);
+        let top = effective_slot_top(sp, first, state.pb.hf_page(ctx.sections), &ctx);
         state.pb.slot_top = top;
         state.prev_space_after = 0.0;
         state.pb.is_first_page_of_section = first;
@@ -1718,7 +2108,7 @@ fn render_pass(
         for (xs, top, bottom) in seps {
             for &x in xs {
                 // Word's separator is a 0.75pt bar.
-                stroke_segment(content, (x, *bottom), (x, *top), 0.75, None);
+                stroke_segment(content, (x, *bottom), (x, *top), 0.75);
             }
         }
     }
@@ -1756,17 +2146,40 @@ fn render_pass(
     for (page_idx, content) in state.pb.all_contents.iter_mut().enumerate() {
         let (hf_si, is_first, si) = state.pb.page_section_indices[page_idx];
         let sp = &doc.sections[hf_si].properties;
-        let eff_bottom =
-            compute_effective_margin_bottom(sp, is_first, page_numbers[page_idx].0, &ctx);
+        let hf_page = HfPage {
+            shown: page_numbers[page_idx].0,
+            sheet: ctx.sheet(page_idx),
+        };
+        let eff_bottom = compute_effective_margin_bottom(sp, is_first, hf_page, &ctx);
         let content_sp = &doc.sections[si].properties;
         let text_width = content_sp.text_width();
         let bottom = eff_bottom;
-        // One block per column, at its foot and in its width.
+        // Outside a note flow, one block per column, at its foot and in its width.
         let ids = &state.pb.all_footnote_ids[page_idx];
         let cols = &state.pb.all_footnote_cols[page_idx];
         let parts = &state.pb.all_footnote_parts[page_idx];
         let mut tops = Vec::new();
         let mut done: Vec<(f32, f32)> = Vec::new();
+        if let Some(flow_cols) = &state.pb.all_note_flow_cols[page_idx] {
+            tops = footnotes::render_flowed_footnotes(
+                content,
+                ids,
+                &doc.footnotes,
+                &footnote_display_order,
+                &ctx,
+                flow_cols,
+                bottom,
+                &mut state.pb.all_gradient_specs[page_idx],
+                &mut state.pb.change_bars,
+                tagging::NoteTagger {
+                    tags: &mut state.pb.tags,
+                    page: page_idx,
+                    endnote: false,
+                    links: &mut state.pb.all_links[page_idx],
+                },
+            );
+            done.extend(cols.iter().copied());
+        }
         for &col in cols {
             if done.contains(&col) {
                 continue;
@@ -1789,6 +2202,7 @@ fn render_pass(
                 bottom,
                 col.1,
                 &mut state.pb.all_gradient_specs[page_idx],
+                &mut state.pb.change_bars,
                 tagging::NoteTagger {
                     tags: &mut state.pb.tags,
                     page: page_idx,
@@ -1804,7 +2218,7 @@ fn render_pass(
         }
         // Footnotes render after the body's bars were drawn; theirs would
         // otherwise all fall to the first page's header pass.
-        let note_bars = layout::take_change_bars();
+        let note_bars = state.pb.change_bars.take();
         draw_change_bars(
             content,
             &note_bars,
@@ -1823,6 +2237,7 @@ fn render_pass(
                 content_sp.margin_left,
                 text_width,
                 &mut state.pb.all_gradient_specs[page_idx],
+                &mut state.pb.change_bars,
                 tagging::NoteTagger {
                     tags: &mut state.pb.tags,
                     page: page_idx,
@@ -1843,6 +2258,7 @@ fn render_pass(
 
     // Phase 2d: render headers/footers into separate content streams (behind body)
     let total_pages = state.pb.all_contents.len();
+    let numpages = numpages(doc, total_pages);
 
     // Pre-index header/footer image maps by (section_index, hf_type)
     // Fields: (para_images, inline_images, floating_images, effect_para)
@@ -1908,6 +2324,7 @@ fn render_pass(
         let sp = &doc.sections[si].properties;
         ctx.cell_grid_pitch.set(cell_grid_pitch(doc, sp));
         ctx.page_height.set(sp.page_height);
+        ctx.page_width.set(sp.page_width);
 
         let (page_num, effective_page_num_format) = page_numbers[page_idx];
         // Word counts the pages of the section the page starts in.
@@ -1954,7 +2371,8 @@ fn render_pass(
                 .unwrap_or(&empty_hf_maps);
             let pc = HfPageContext {
                 page_num,
-                total_pages,
+                sheet: ctx.sheet(page_idx),
+                total_pages: numpages,
                 section_pages,
                 para_image_names: pi_map,
                 inline_image_names: ii_map,
@@ -1972,6 +2390,7 @@ fn render_pass(
                 is_header,
                 &pc,
                 &mut state.pb.all_gradient_specs[page_idx],
+                &mut state.pb.change_bars,
                 &mut state.pb.all_links[page_idx],
             );
             has_hf = true;
@@ -1980,7 +2399,7 @@ fn render_pass(
         // The header's and footer's own revised lines bar at the same x
         // (Word for Mac probe p09: bars beside the header's and footer's
         // inserted text at 54pt, like the body's).
-        let hf_bars = layout::take_change_bars();
+        let hf_bars = state.pb.change_bars.take();
         if !hf_bars.is_empty() {
             draw_change_bars(&mut hf, &hf_bars, sp, doc.mirror_margins, page_idx);
             has_hf = true;
@@ -2022,8 +2441,11 @@ fn render_pass(
                 PageVerticalAlign::Bottom => 1.0,
                 _ => return 0.0,
             };
-            let region_bottom =
-                compute_effective_margin_bottom(sp, is_first, page_numbers[page_idx].0, &ctx);
+            let hf_page = HfPage {
+                shown: page_numbers[page_idx].0,
+                sheet: ctx.sheet(page_idx),
+            };
+            let region_bottom = compute_effective_margin_bottom(sp, is_first, hf_page, &ctx);
             let slack = state.pb.all_content_bottom[page_idx] - region_bottom;
             if slack * frac > 0.01 {
                 slack * frac
@@ -2094,7 +2516,7 @@ fn render_pass(
             .map(|(n, fmt)| (n, fmt.map(str::to_string)))
             .collect(),
         section_pages: section_page_counts,
-        total: total_pages,
+        total: numpages,
     };
     Ok((
         objstm::pack(pdf.finish()),
@@ -2137,8 +2559,8 @@ mod tests {
                 r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{lines}<w:p>{}<w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:t>After</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#,
                 exact(break_twips)
             );
-            let doc = crate::docx::parse_document_xml(&xml);
-            render_pass(&doc, None, &[], None, &ConvertOptions::default())
+            let mut doc = crate::docx::parse_document_xml(&xml);
+            render_pass(&mut doc, None, &[], None, &ConvertOptions::default(), None)
                 .unwrap()
                 .1
                 .total

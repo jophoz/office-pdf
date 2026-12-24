@@ -22,6 +22,9 @@ pub(super) struct LevelDef {
     pub(super) label_italic: Option<bool>,
     pub(super) label_caps: Option<bool>,
     pub(super) label_color: Option<Option<[u8; 3]>>,
+    /// The level's own `w:highlight` name, resolved with the document's
+    /// highlight palette (`NumberingInfo::css_highlights`).
+    pub(super) label_highlight: Option<String>,
     pub(super) suff: String,
     pub(super) jc: Alignment,
     pub(super) label_font: Option<String>,
@@ -136,6 +139,8 @@ pub(super) struct NumberingInfo {
     /// Full per-level redefinitions from w:num/w:lvlOverride/w:lvl (§17.9.5),
     /// keyed by numId. These replace the abstract level entirely.
     pub(super) level_overrides: HashMap<String, HashMap<u8, LevelDef>>,
+    /// The document's highlight palette (`ThemeFonts::css_highlights`).
+    pub(super) css_highlights: bool,
 }
 
 fn parse_level_def(lvl: roxmltree::Node) -> Option<(u8, LevelDef)> {
@@ -184,6 +189,9 @@ fn parse_level_def(lvl: roxmltree::Node) -> Option<(u8, LevelDef)> {
     let label_italic = rpr.and_then(|r| wml_bool(r, "i"));
     let label_caps = rpr.and_then(|r| wml_bool(r, "caps"));
     let label_color = rpr.and_then(|r| wml_attr(r, "color")).map(parse_hex_color);
+    let label_highlight = rpr
+        .and_then(|r| wml_attr(r, "highlight"))
+        .map(str::to_string);
     let suff = wml_attr(lvl, "suff").unwrap_or("tab").to_string();
     let jc = match wml_attr(lvl, "lvlJc") {
         Some("center") => Alignment::Center,
@@ -208,6 +216,7 @@ fn parse_level_def(lvl: roxmltree::Node) -> Option<(u8, LevelDef)> {
             label_italic,
             label_caps,
             label_color,
+            label_highlight,
             suff,
             jc,
             label_font: rpr_font,
@@ -343,6 +352,7 @@ pub(super) fn parse_numbering<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> N
         num_to_abstract,
         start_overrides,
         level_overrides,
+        css_highlights: false,
     }
 }
 
@@ -392,6 +402,12 @@ pub(crate) fn format_number(value: u32, num_fmt: &str) -> String {
     match num_fmt {
         "decimal" => value.to_string(),
         "decimalZero" => format!("{value:02}"),
+        // No-break spaces: they keep the font's width under
+        // balanceSingleByteDoubleByteWidth, which widens the literal spaces
+        // around the field (Word: ningbo_tech_center's "- 1 -" keeps YaHei's
+        // 4.2pt spaces at 14pt, the two before it take 7.0), and the number
+        // never wraps apart.
+        "numberInDash" => format!("-\u{a0}{value}\u{a0}-"),
         "lowerLetter" => to_letter(value, b'a'),
         "upperLetter" => to_letter(value, b'A'),
         "lowerRoman" => to_roman(value),
@@ -877,8 +893,14 @@ pub(super) fn parse_list_info(
         color: revision_color
             .or(renumbered.map(|_| [0x00, 0x78, 0xD4]))
             .or(def.label_color.unwrap_or(mark.and_then(|m| m.color))),
-        // ponytail: the mark's only; a level rPr highlight is unprobed.
-        highlight: mark.and_then(|m| m.highlight),
+        // A level's highlight marks its label and tab like the mark's
+        // (Word online probe 2026-12-05: a cyan level highlight on items whose
+        // text is plain or yellow).
+        highlight: def
+            .label_highlight
+            .as_deref()
+            .and_then(|n| super::highlight_color(n, numbering.css_highlights))
+            .or(mark.and_then(|m| m.highlight)),
         revision: label_revision,
         renumbered,
         suff: def.suff.clone(),
@@ -952,6 +974,7 @@ mod tests {
         assert_eq!(format_number(9, "decimalZero"), "09");
         assert_eq!(format_number(10, "decimalZero"), "10");
         assert_eq!(format_number(99, "decimalZero"), "99");
+        assert_eq!(format_number(7, "numberInDash"), "-\u{a0}7\u{a0}-");
         assert_eq!(format_number(1, "cardinalText"), "One");
         assert_eq!(format_number(21, "cardinalText"), "Twenty-one");
         assert_eq!(format_number(20, "ordinalText"), "Twentieth");

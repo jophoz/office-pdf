@@ -13,6 +13,7 @@ cargo build | cargo check | cargo fmt | cargo clippy
 ./tools/run-tests.sh --test visual_comparison     # one suite (a module of tests/suite/main.rs)
 ./tools/run-tests.sh --case case5                 # one fixture, full directory name
 ./tools/run-tests.sh --test accessibility         # PDF/UA-1 + structure parity (brew install verapdf poppler)
+./tools/run-tests.sh --palette                    # colour palettes vs Word (opt-in, not a baseline)
 ./tools/check-wasm-host.sh                        # actual bare-wasm conversion in Node (Rust target required)
 ./tools/run-tests.sh --verbose                    # full cargo output, debugging only
 tools/worktree.sh new|remove|list                 # worktree lifecycle (see "Working alongside other sessions")
@@ -29,8 +30,8 @@ Python helpers in `tools/` (each has a docstring):
 - `engine_compare.py [--open] [--case NAME|glob]... [--html-only] [--shard i/n]`
   — Word | ours | LibreOffice | MiniPdf | rdocx | office2pdf | jubarte | dxpdf |
   WordCraft | Stirling Office Convert side by side → `comparison/index.html`; `deploy_comparison.sh`
-  publishes it; CI does both on pushes to main that touch src, fixtures or the site generator
-  (`.github/workflows/comparison.yml`). It also writes `comparison/data.json` (engines, metrics,
+  publishes it; CI does both when a GitHub release is published, or on a manual run
+  (`.github/workflows/comparison.yml`, workflow_dispatch). It also writes `comparison/data.json` (engines, metrics,
   versions, cases with image paths): the docxide site (docxide-demo repo, fly) owns the comparison
   page and reads that file and the images from Pages, so changing its shape means changing the site
   too. The site adds click-to-annotate on docxide-pdf pages; each note becomes a PR adding
@@ -108,7 +109,8 @@ tests/
   suite/main.rs       — the one integration-test binary; modules visual_comparison, accessibility,
                         text_boundary, font_validation, image_count, page_geometry, file_size,
                         bookmark_positions,
-                        libreoffice_comparison (DOCXIDE_LO_COMPARE=1), speed (#[ignore])
+                        libreoffice_comparison (DOCXIDE_LO_COMPARE=1), palette_comparison
+                        (DOCXIDE_PALETTE=1; tests/output/palette_report.txt), speed (#[ignore])
   common/             — shared harness: fixtures, conversion, baselines, per-case score caches,
                         metrics.rs (rasterization, Jaccard/SSIM), a11y.rs, text_boundary.rs
   baselines.json, visual_hashes.json — accepted scores and page hashes (committed)
@@ -136,7 +138,7 @@ tests/
   inputs: after changing a metric, `rm tests/output/*/*/visual.json
   tests/output/*/*/text_boundary.json`.
 - Harness variables: `DOCXIDE_CASE` (exact fixture name), `DOCXIDE_GROUP`,
-  `DOCXIDE_IMAGES=1` (side-by-side PNGs), `DOCXIDE_LO_COMPARE`,
+  `DOCXIDE_IMAGES=1` (side-by-side PNGs), `DOCXIDE_LO_COMPARE`, `DOCXIDE_PALETTE`,
   `DOCXIDE_A11Y_GEN`, `LIBREOFFICE_PATH`; `DOCX_BIN` for engine_compare.py.
 - Fixture generation: python-docx; custom numbering via ZIP post-processing,
   numIds 100+. References come from `word_export.py --preset online` (the

@@ -25,6 +25,15 @@ pub(crate) struct FontContext<'a> {
     /// Glyphs to embed by original id, with the character each reads as
     /// (math's script-size alternates and stretched variants have none).
     pub(crate) extra_glyphs: Option<&'a BTreeMap<u16, char>>,
+    /// The text of the runs that draw standard ligatures in this font, one
+    /// run per line: only the ligatures it holds are embedded.
+    pub(crate) ligature_text: &'a str,
+    /// The text of the runs in this font that ask for number features, by
+    /// the features: only the figures it holds are embedded.
+    pub(crate) figure_text: &'a [(crate::model::NumberForms, String)],
+    /// The text of the runs with combining marks in this font, one run per
+    /// line: only the compositions it holds are embedded.
+    pub(crate) composition_text: &'a str,
     /// The installed fonts, scanned for this conversion's directories.
     pub(crate) font_index: &'a FontIndex,
     pub(crate) font_files: &'a FontFiles,
@@ -136,10 +145,20 @@ fn is_bahnschrift(name: &str) -> bool {
 /// family or no fontTable entry at all, Calibri for every other family. Panose,
 /// pitch and the theme fonts play no part; local and online exports agree
 /// (fixture fonts/missing_font_substitution).
-fn family_fallback(family: Option<FontFamily>) -> &'static str {
-    match family {
-        Some(FontFamily::Roman) | None => "Cambria",
-        Some(_) => "Calibri",
+///
+/// An Arabic (B2) or Hebrew (B1) charset picks its own face, for Latin text in
+/// that font too (rtl-font-fallback probes, Word online 2026-12-15): Arabic
+/// roman is Sakkal Majalla, modern Tahoma, any other family Arial; Hebrew roman
+/// is Times New Roman, auto and swiss Arial. Persian "B Zar"/"B Nazanin"
+/// entries are B2 auto, so their text is Arial, not Calibri.
+pub(crate) fn family_fallback(family: Option<FontFamily>, charset: Option<u8>) -> &'static str {
+    match (charset, family) {
+        (Some(0xB2), Some(FontFamily::Roman)) => "Sakkal Majalla",
+        (Some(0xB2), Some(FontFamily::Modern)) => "Tahoma",
+        (Some(0xB1), Some(FontFamily::Roman)) => "Times New Roman",
+        (Some(0xB2), Some(_)) | (Some(0xB1), Some(FontFamily::Auto | FontFamily::Swiss)) => "Arial",
+        (_, Some(FontFamily::Roman) | None) => "Cambria",
+        _ => "Calibri",
     }
 }
 
@@ -182,6 +201,31 @@ fn word_substitute(name: &str) -> Option<&'static str> {
         "helvetica" => Some("Arial"),
         _ => None,
     }
+}
+
+/// The core Windows face Word online draws for a missing code-page variant of
+/// it (probes 2026-12-03, 36 rows): any name starting with "Arial" is Arial
+/// ("Arial CYR", "ArialZqx", "Arial Black CYR") and any starting with "Courier"
+/// is Courier New, whatever the fontTable family or charset. Times New Roman
+/// follows the Windows FontSubstitutes table only with that entry's own
+/// charset: "Times New Roman CYR" with charset CC is Times, with 00 Cambria;
+/// "Times New Roman CE" is Calibri at any charset and is left to the fallback.
+fn windows_core_family(name: &str, charset: Option<u8>) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("arial") {
+        return Some("Arial");
+    }
+    if lower.starts_with("courier") {
+        return Some("Courier New");
+    }
+    let code_page = match lower.strip_prefix("times new roman ")? {
+        "cyr" => 0xCC,
+        "baltic" => 0xBA,
+        "greek" => 0xA1,
+        "tur" => 0xA2,
+        _ => return None,
+    };
+    (charset == Some(code_page)).then_some("Times New Roman")
 }
 
 /// The family of a missing name that is an installed face's full name: Word
@@ -540,6 +584,26 @@ pub(crate) fn rescue_fonts(
     groups.into_iter().collect()
 }
 
+/// The characters of `chars` that `rescue_fonts` finds no face for: an
+/// East Asian one always gets a CJK face, any other none of its
+/// `symbol_candidates` has.
+pub(crate) fn unrescuable(chars: &FastSet<char>, font_index: &FontIndex) -> FastSet<char> {
+    let mut covered: HashMap<&str, FastSet<char>> = HashMap::new();
+    chars
+        .iter()
+        .copied()
+        .filter(|&ch| {
+            !crate::docx::is_east_asian_char(ch)
+                && !symbol_candidates(ch).any(|name| {
+                    covered
+                        .entry(name)
+                        .or_insert_with(|| covered_chars(name, chars, font_index))
+                        .contains(&ch)
+                })
+        })
+        .collect()
+}
+
 /// Word's fallback order for a non-East-Asian character the run font lacks
 /// (online export probe 2026-10-29: 151 characters under Arial, Aptos, Calibri
 /// and Times New Roman). Misc Symbols and Dingbats (☑ ★ ✓ ♠) come from the
@@ -547,10 +611,12 @@ pub(crate) fn rescue_fonts(
 /// Arial, Cambria Math and the symbol face with the glyph (‒ from Arial, ⇒ ‐ ∀
 /// from Cambria Math, ‱ ⁎ from Segoe UI Symbol).
 fn symbol_candidates(ch: char) -> impl Iterator<Item = &'static str> {
-    let lead: &[&str] = if ('\u{2600}'..='\u{27BF}').contains(&ch) {
-        &[]
-    } else {
-        &["Arial", "Cambria Math"]
+    let lead: &[&str] = match ch {
+        '\u{2600}'..='\u{27BF}' => &[],
+        // Thaana: Word links Dhivehi to MV Boli (rtl-font-fallback probe: a
+        // missing font drawn in Calibri, which lacks Thaana).
+        '\u{0780}'..='\u{07BF}' => &["MV Boli"],
+        _ => &["Arial", "Cambria Math"],
     };
     lead.iter().chain(SYMBOL_FALLBACK_FONTS).copied()
 }
@@ -707,6 +773,12 @@ pub(crate) fn register_font(
             Some(m)
         })
         .or_else(|| {
+            let family = windows_core_family(primary, table_entry.and_then(|e| e.charset))?;
+            let m = try_candidate(family)?;
+            log::info!("Font substitution: {primary} → Windows family \"{family}\"");
+            Some(m)
+        })
+        .or_else(|| {
             // Likewise a missing one-word name starting with "Times" is Times
             // New Roman (Word for Mac probe panose: "TimesLT" and "TimesXY"
             // with any panose; "Zorblax" with Times New Roman's panose is
@@ -739,8 +811,10 @@ pub(crate) fn register_font(
             let family = table_entry.map(|e| e.family);
             let fallback = if bahnschrift {
                 "Calibri"
+            } else if table_entry.is_some_and(|e| e.thaana) {
+                "MV Boli"
             } else {
-                family_fallback(family)
+                family_fallback(family, table_entry.and_then(|e| e.charset))
             };
             let m = try_candidate(fallback)?;
             log::info!("Font substitution: {primary} → family {family:?} fallback \"{fallback}\"");
@@ -761,6 +835,7 @@ pub(crate) fn register_font(
         .used_chars
         .iter()
         .copied()
+        .filter(|&ch| !super::encoding::is_non_drawing_format_char(ch))
         .filter(|ch| match result.as_ref() {
             Some(r) => !r.metrics.char_to_gid.contains_key(ch) || r.metrics.stand_ins.contains(ch),
             None => crate::docx::is_east_asian_char(*ch),
@@ -784,7 +859,9 @@ pub(crate) fn register_font(
             plain_ascender_ratio: Some(r.metrics.plain_ascender_ratio),
             leading_ratio: Some(r.metrics.leading_ratio),
             drop_slack_ratio: Some(r.metrics.drop_slack_ratio),
+            ascii_widths: None,
             char_to_gid: Some(r.metrics.char_to_gid),
+            notdef_codes: r.metrics.notdef_codes,
             char_widths_1000: Some(r.metrics.char_widths_1000),
             char_ink_1000: Some(r.metrics.char_ink_1000),
             kern_pairs: if r.metrics.kern_pairs.is_empty() {
@@ -792,6 +869,11 @@ pub(crate) fn register_font(
             } else {
                 Some(r.metrics.kern_pairs)
             },
+            mark_anchors: r.metrics.mark_anchors,
+            space_advances_1000: r.metrics.space_advances_1000,
+            ligatures: r.metrics.ligatures,
+            figures: r.metrics.figures,
+            compositions: r.metrics.compositions,
             synthetic_bold: r.synthetic_bold,
             synthetic_italic: r.synthetic_italic,
             is_substituted: substituted.get(),
@@ -864,6 +946,21 @@ pub(crate) fn register_font(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_font_fallback_follows_arabic_and_hebrew_charsets() {
+        use super::family_fallback as f;
+        use crate::model::FontFamily::*;
+        assert_eq!(f(Some(Auto), Some(0xB2)), "Arial");
+        assert_eq!(f(Some(Swiss), Some(0xB2)), "Arial");
+        assert_eq!(f(Some(Modern), Some(0xB2)), "Tahoma");
+        assert_eq!(f(Some(Roman), Some(0xB2)), "Sakkal Majalla");
+        assert_eq!(f(Some(Auto), Some(0xB1)), "Arial");
+        assert_eq!(f(Some(Roman), Some(0xB1)), "Times New Roman");
+        assert_eq!(f(Some(Auto), Some(0x00)), "Calibri");
+        assert_eq!(f(Some(Roman), Some(0x00)), "Cambria");
+        assert_eq!(f(None, None), "Cambria");
+    }
+
     use super::*;
 
     #[test]
@@ -886,6 +983,9 @@ mod tests {
             used_chars: &chars,
             word_text: true,
             extra_glyphs: None,
+            ligature_text: "",
+            figure_text: &[],
+            composition_text: "",
             font_index: discovery::test_index(),
             font_files: &FontFiles::default(),
         };
@@ -1006,6 +1106,26 @@ mod tests {
     }
 
     #[test]
+    fn code_page_variants_map_to_core_windows_faces() {
+        let f = windows_core_family;
+        assert_eq!(f("Arial CYR", None), Some("Arial"));
+        assert_eq!(f("ArialZqx", Some(0)), Some("Arial"));
+        assert_eq!(f("Courier New CE", Some(0xEE)), Some("Courier New"));
+        assert_eq!(f("Courier Zqx", None), Some("Courier New"));
+        assert_eq!(
+            f("Times New Roman CYR", Some(0xCC)),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            f("Times New Roman Greek", Some(0xA1)),
+            Some("Times New Roman")
+        );
+        assert_eq!(f("Times New Roman CYR", Some(0)), None);
+        assert_eq!(f("Times New Roman CE", Some(0xEE)), None);
+        assert_eq!(f("Verdana CYR", Some(0xCC)), None);
+    }
+
+    #[test]
     fn missing_fonts_resolve_as_word_does() {
         // Rows of the fixture fonts/missing_font_substitution.
         let resolve = |run: &str, entry: Option<(&str, FontFamily, Option<&str>)>| {
@@ -1016,6 +1136,8 @@ mod tests {
                         alt_name,
                         family,
                         charset: None,
+                        latin_code_page: true,
+                        thaana: false,
                     };
                     (name.to_string(), e)
                 })
@@ -1033,6 +1155,9 @@ mod tests {
                 used_chars: &chars,
                 word_text: true,
                 extra_glyphs: None,
+                ligature_text: "",
+                figure_text: &[],
+                composition_text: "",
                 font_index: discovery::test_index(),
                 font_files: &FontFiles::default(),
             };
@@ -1082,6 +1207,10 @@ mod tests {
             "arial.ttf"
         );
         assert_eq!(resolve("Liberation Sans", None), "arial.ttf");
+        assert_eq!(
+            resolve("Arial CYR", Some(("Arial CYR", Roman, None))),
+            "arial.ttf"
+        );
         // A face's full name resolves to that face of its family, not to the
         // missing-font fallback.
         assert_eq!(
@@ -1095,5 +1224,79 @@ mod tests {
             ),
             "courier new.ttf"
         );
+    }
+
+    #[test]
+    fn non_drawing_format_chars_are_not_missing_or_embedded() {
+        const UNMAPPED: &[u8] = include_bytes!("testdata/nb-hyphen-none.ttf");
+        const MAPPED: &[u8] = include_bytes!("testdata/zero-width-controls.ttf");
+        let ignored = [
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FEFF}',
+        ];
+        let growing = ['\u{2060}', '\u{2064}'];
+        let chars: FastSet<char> = ['1', '2']
+            .into_iter()
+            .chain(ignored)
+            .chain(growing)
+            .collect();
+        let empty_index = FontIndex::for_setup(
+            &crate::ConvertOptions::new()
+                .system_fonts(false)
+                .font_setup(),
+        );
+
+        // Test both a face lacking all six controls and one that maps all six.
+        for font_bytes in [UNMAPPED, MAPPED] {
+            let mut mem = super::memory::MemoryFonts::default();
+            assert_eq!(mem.add(font_bytes.to_vec()), 1);
+            let _guard = super::memory::install(&std::sync::Arc::new(mem));
+            let mut next = 0;
+            let mut alloc = || {
+                next += 1;
+                Ref::new(next)
+            };
+            let ctx = FontContext {
+                embedded_fonts: &EmbeddedFonts::new(),
+                font_table: &FontTable::default(),
+                used_chars: &chars,
+                word_text: true,
+                ligature_text: "",
+                figure_text: &[],
+                composition_text: "",
+                extra_glyphs: None,
+                font_index: empty_index,
+                font_files: &FontFiles::default(),
+            };
+            let entry = register_font(
+                &mut Pdf::new(),
+                "NB Hyphen Fixture none",
+                false,
+                false,
+                "F1".into(),
+                &mut alloc,
+                &ctx,
+            );
+            let cmap = entry.char_to_gid.as_ref().expect("resolved synthetic font");
+            for ch in ignored {
+                assert!(
+                    !entry.missing_chars.contains(&ch),
+                    "U+{:04X} should not trigger fallback",
+                    ch as u32
+                );
+                assert!(
+                    !cmap.contains_key(&ch),
+                    "U+{:04X} should not be embedded in cmap",
+                    ch as u32
+                );
+                assert_eq!(entry.char_width_1000(ch), 0.0);
+            }
+            for ch in growing {
+                assert!(
+                    entry.missing_chars.contains(&ch),
+                    "U+{:04X} should still trigger fallback",
+                    ch as u32
+                );
+            }
+        }
     }
 }

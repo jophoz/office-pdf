@@ -18,6 +18,17 @@ pub(super) fn set_fill_alpha(
     content.set_fill_alpha(pct);
 }
 
+/// Fill and stroke at `alpha` through the page's `GSb{pct}` ExtGState.
+pub(super) fn set_fill_and_stroke_alpha(
+    content: &mut Content,
+    alpha: f32,
+    alpha_states: &mut std::collections::HashSet<u8>,
+) {
+    let key = (alpha * 100.0).round().clamp(0.0, 100.0) as u8 | super::assembly::STROKE_TOO;
+    alpha_states.insert(key);
+    content.set_ext_g_state(&super::assembly::alpha_state_name(key));
+}
+
 /// Set stroke color from an RGB byte array.
 pub(super) fn stroke_rgb(content: &mut Content, [r, g, b]: [u8; 3]) {
     content.set_stroke_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
@@ -66,9 +77,12 @@ pub(super) fn stroke_border(
     content.restore_state();
 }
 
-/// A wave border: half-period cubic arcs alternating across the line, the
-/// band `extent` tall and the waves five line widths long (7.5pt tiles at
-/// sz 12 in Word's export of `paragraph-border-styles`).
+/// A wave border: half-period cubic arcs alternating across the line. Word
+/// draws it from 1-bit tiles holding a one-pixel line (192 ppi): 7.5 x 3.75pt
+/// tiles at sz 12, 6 x 3pt at sz 4 and sz 24 (Word online probe 2026-12-05),
+/// so the wave is a hairline of a fixed size, not a stroke of the border's
+/// width.
+// ponytail: sizes other than sz 4, 12 and 24 are unprobed; they take the 6pt tiles
 fn stroke_wave(
     content: &mut Content,
     b: &ParagraphBorder,
@@ -85,12 +99,18 @@ fn stroke_wave(
     let (ux, uy) = (dx / len, dy / len);
     let at =
         |along: f32, across: f32| (x0 + ux * along + ix * across, y0 + uy * along + iy * across);
+    const HAIRLINE: f32 = 72.0 / 192.0;
+    let (period, height) = if (w - 1.5).abs() < 0.01 {
+        (7.5, 3.75)
+    } else {
+        (6.0, 3.0)
+    };
     // A cubic whose inner control points sit 4/3 of the amplitude out peaks
     // at the amplitude.
-    let bulge = (b.extent() - w) / 2.0 * 4.0 / 3.0;
-    let half = 5.0 * w / 2.0;
+    let bulge = (height - HAIRLINE) / 2.0 * 4.0 / 3.0;
+    let half = period / 2.0;
     content.save_state();
-    content.set_line_width(w);
+    content.set_line_width(HAIRLINE);
     stroke_rgb(content, b.color);
     content.move_to(x0, y0);
     let mut along = 0.0;
@@ -111,20 +131,17 @@ fn stroke_wave(
     content.restore_state();
 }
 
-/// Stroke one straight line in its own graphics state; `None` keeps the
-/// current stroke color.
+/// Stroke one straight black line in its own graphics state; black is set,
+/// not inherited, since an outlined or synthetic-bold run leaves its colour.
 pub(super) fn stroke_segment(
     content: &mut Content,
     (x0, y0): (f32, f32),
     (x1, y1): (f32, f32),
     width: f32,
-    color: Option<[u8; 3]>,
 ) {
     content.save_state();
     content.set_line_width(width);
-    if let Some(c) = color {
-        stroke_rgb(content, c);
-    }
+    content.set_stroke_gray(0.0);
     content.move_to(x0, y0);
     content.line_to(x1, y1);
     content.stroke();
@@ -533,6 +550,36 @@ pub(super) fn generate_glow_mask(
         .map(|v| (v * peak).round().clamp(0.0, 255.0) as u8)
         .collect();
     (mask, grid.px_w as u32, grid.px_h as u32)
+}
+
+/// The soft mask of a shape's `a:outerShdw`: its `outline` grown by `grow`
+/// (half its line: the shadow takes the drawn shape), at the shadow's
+/// `alpha`, Gaussian-blurred with σ = blurRad / 3 as picture shadows are.
+/// The mask spans the `width` × `height` box grown by the returned margin
+/// on every side, rows top-down.
+pub(super) fn generate_shape_shadow_mask(
+    outline: &[Vec<(f32, f32)>],
+    (width, height): (f32, f32),
+    grow: f32,
+    blur_radius: f32,
+    alpha: f32,
+) -> (Vec<u8>, u32, u32, f32) {
+    let pad = grow + blur_radius;
+    let sigma = blur_radius / 3.0;
+    let grid = Grid::new(
+        -pad,
+        -pad,
+        width + 2.0 * pad,
+        height + 2.0 * pad,
+        effect_scale(sigma),
+    );
+    let peak = alpha.clamp(0.0, 1.0) * 255.0;
+    let mask = grid
+        .blurred(outline, grow, sigma)
+        .iter()
+        .map(|v| (v * peak).round().clamp(0.0, 255.0) as u8)
+        .collect();
+    (mask, grid.px_w as u32, grid.px_h as u32, pad)
 }
 
 /// Where Word's `a:softEdge` mask is half strong, as a fraction of its radius

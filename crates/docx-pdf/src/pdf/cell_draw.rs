@@ -9,16 +9,16 @@ use crate::fonts::FontEntry;
 use crate::model::{Alignment, BorderStyle, CellBorder, CellMargins, CellVAlign};
 
 use super::RenderContext;
-use super::color::{fill_rgb, set_border_dashes, stroke_rgb};
+use super::color::{fill_rgb, set_border_dashes, stroke_color_or_black, stroke_rgb};
 use super::layout::LinkAnnotation;
 use super::table_layout::{CellFloatingImageLayout, CellParagraphLayout, HfSubstitution};
 use super::tagging::CellTagger;
 
-// ponytail: `page_top` ignores w:vAlign's shift of the page body.
+// ponytail: `page`'s height ignores w:vAlign's shift of the page body.
 pub(super) fn draw_border(
     content: &mut Content,
     border: &CellBorder,
-    page_top: f32,
+    (page_width, page_top, origin): (f32, f32, f32),
     x1: f32,
     y1: f32,
     x2: f32,
@@ -37,12 +37,21 @@ pub(super) fn draw_border(
         super::layout::rule_on_grid(y1, page_top, band),
         super::layout::rule_on_grid(y2, page_top, band),
     );
+    let (x1, x2) = if band == 0.0 {
+        let x = super::layout::rule_x_on_grid(x1, origin, page_width, border.width);
+        (x, x)
+    } else {
+        (
+            super::layout::rule_x_on_grid(x1, origin, page_width, 0.0),
+            super::layout::rule_x_on_grid(x2, origin, page_width, 0.0),
+        )
+    };
     let w = border.width;
     content.save_state();
     content.set_line_width(w);
-    if let Some(c) = border.color {
-        stroke_rgb(content, c);
-    }
+    // `auto` is black; leaving the stroke colour unset would inherit an
+    // outlined or synthetic-bold run's (alpharetta_school_governance_council).
+    stroke_color_or_black(content, border.color);
     // Word strokes a dotted/dashed cell border butt-capped in the same dash
     // arrays as a paragraph border (turkish_ancient_religions_plan, geneva:
     // dotted sz 4 = 0.5 on, 0.5 off; paragraph-border-styles at 1.5pt).
@@ -54,57 +63,74 @@ pub(super) fn draw_border(
         // stroke spans ±width/2, and 2×width centers leave a width-wide gap
         // between their edges. (gap == width made the edges touch, so
         // antialiasing merged the pair into one thick line.)
+        // The pair straddles the given line, the centre of its band (Word
+        // online probe dbl6: lines at the band's centre ± width).
         let thin = w.max(0.25);
-        let gap = thin * 2.0;
         content.set_line_width(thin);
-        content.move_to(x1, y1);
-        content.line_to(x2, y2);
-        content.stroke();
-        let dx = if (x1 - x2).abs() < 0.01 { gap } else { 0.0 };
-        let dy = if (y1 - y2).abs() < 0.01 { gap } else { 0.0 };
-        content.move_to(x1 - dx, y1 - dy);
-        content.line_to(x2 - dx, y2 - dy);
-        content.stroke();
+        let dx = if (x1 - x2).abs() < 0.01 { thin } else { 0.0 };
+        let dy = if (y1 - y2).abs() < 0.01 { thin } else { 0.0 };
+        for s in [1.0, -1.0] {
+            content.move_to(x1 + s * dx, y1 + s * dy);
+            content.line_to(x2 + s * dx, y2 + s * dy);
+            content.stroke();
+        }
         content.restore_state();
         return;
     }
     // ponytail: cell borders draw wave and thin/thick pairs as one line
+    // (their band, `CellBorder::band`, is measured); drawing the pair needs
+    // the side the cell lies on
     content.move_to(x1, y1);
     content.line_to(x2, y2);
     content.stroke();
     content.restore_state();
 }
 
+/// Whether a cell at `bx` leaves its left border to its row neighbour's right:
+/// the same line at the same place. Stroking a shared edge twice darkens its
+/// antialiased rows (alpharetta_school_governance_council: Word's inner rules
+/// cover 1 px, a double stroke 1.5).
+pub(super) fn left_is_neighbours_right(
+    prev_right: Option<(f32, crate::model::CellBorder)>,
+    bx: f32,
+    left: &crate::model::CellBorder,
+) -> bool {
+    prev_right.is_some_and(|(x, b)| (x - bx).abs() < 0.01 && b == *left)
+}
+
 pub(super) fn draw_cell_borders(
     content: &mut Content,
     borders: &crate::model::CellBorders,
-    page_top: f32,
+    page: (f32, f32, f32),
     bx: f32,
     top: f32,
     bottom: f32,
     col_w: f32,
     draw_top: bool,
     draw_bottom: bool,
+    draw_left: bool,
 ) {
     if draw_top {
-        draw_border(content, &borders.top, page_top, bx, top, bx + col_w, top);
+        draw_border(content, &borders.top, page, bx, top, bx + col_w, top);
     }
     if draw_bottom {
         draw_border(
             content,
             &borders.bottom,
-            page_top,
+            page,
             bx,
             bottom,
             bx + col_w,
             bottom,
         );
     }
-    draw_border(content, &borders.left, page_top, bx, top, bx, bottom);
+    if draw_left {
+        draw_border(content, &borders.left, page, bx, top, bx, bottom);
+    }
     draw_border(
         content,
         &borders.right,
-        page_top,
+        page,
         bx + col_w,
         top,
         bx + col_w,
@@ -223,8 +249,11 @@ pub(super) fn draw_cell_shading(
 }
 
 /// Render an inline image within a table cell paragraph, handling alignment,
-/// shadow, glow, stroke, and the image transform. Returns the image height
-/// consumed so the caller can advance its cursor.
+/// shadow, glow, stroke, and the image transform. Returns the height consumed,
+/// effect extent included (mandated_reporter_child_abuse's logo, 2pt extents,
+/// sits 2pt right of and below its cell's corner, the text after it 4pt lower),
+/// so the caller can advance its cursor.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_cell_inline_image(
     content: &mut Content,
     para: &CellParagraphLayout,
@@ -233,6 +262,7 @@ pub(super) fn render_cell_inline_image(
     col_w: f32,
     cursor_y: f32,
     cm: &CellMargins,
+    cell_box: Option<(f32, f32, f32, f32)>,
 ) -> f32 {
     // The picture is the paragraph's first line, so it starts at the first-line
     // indent: nabl's logo paragraph (w:ind left=-198) sits 9.9pt into the cell
@@ -245,8 +275,9 @@ pub(super) fn render_cell_inline_image(
             Alignment::Center => (text_w - para.image_width - para.image_trim) / 2.0,
             Alignment::Right => text_w - para.image_width - para.image_trim,
             _ => 0.0,
-        };
-    let img_y = cursor_y - para.image_height;
+        }
+        + para.image_effect_left;
+    let img_y = cursor_y - para.image_extra_top - para.image_height;
 
     // Word clips a picture wider than its cell to the cell's edges (nabl's
     // 90.75pt logo in an 81pt column).
@@ -259,6 +290,11 @@ pub(super) fn render_cell_inline_image(
             .end_path();
     }
 
+    let has_effects = para.image_shadow.is_some()
+        || para.image_glow.is_some()
+        || para.image_inner_shadow.is_some()
+        || para.image_reflection.is_some();
+    let boxed = super::line_render::push_clip(content, cell_box.filter(|_| has_effects));
     super::color::draw_image_halo(
         content,
         para.image_shadow.as_ref(),
@@ -277,23 +313,32 @@ pub(super) fn render_cell_inline_image(
         para.image_clip.as_ref(),
     );
 
-    if let Some(sc) = para.image_stroke_color {
+    if let Some(outline) = para.image_outline {
         super::shape_path::stroke_image_border(
             content,
             img_x,
             img_y,
             para.image_width,
             para.image_height,
-            sc,
-            para.image_stroke_width,
+            outline,
             para.image_clip.as_ref(),
         );
+    }
+    super::color::draw_image_afterglow(
+        content,
+        para.image_inner_shadow.as_ref(),
+        para.image_reflection.as_ref(),
+        (img_x, img_y, para.image_width, para.image_height),
+        para.image_fx.as_ref(),
+    );
+    if boxed {
+        content.restore_state();
     }
     if clip {
         content.restore_state();
     }
 
-    para.image_height
+    para.image_height + para.image_extra_height
 }
 
 pub(super) fn valign_offset(v_align: CellVAlign, available: f32, content_h: f32) -> f32 {
@@ -378,8 +423,9 @@ pub(super) fn draw_cell_float(
     fi: &CellFloatingImageLayout,
     cell_x: f32,
     para_y: f32,
+    sheet: usize,
 ) {
-    let fi_x = cell_x + fi.h_offset;
+    let fi_x = cell_x + fi.h_offset[1 - sheet % 2];
     let fi_y_bottom = para_y - fi.v_offset - fi.display_height;
     content.save_state();
     super::positioning::push_center_rotation(
@@ -411,6 +457,7 @@ pub(super) fn render_simple_textbox(
     tb_y_top: f32,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     links: &mut Vec<LinkAnnotation>,
     // Tags the box's part of its story in a Sect of the cell.
     tagger: Option<&mut CellTagger<'_>>,
@@ -420,7 +467,7 @@ pub(super) fn render_simple_textbox(
     use super::textbox_render::render_textbox_paragraphs;
     use crate::model::ShapeFill;
 
-    let tb_width = tb.width_pt;
+    let tb_width = super::textbox_render::textbox_width(tb, ctx);
     let tb_height = super::textbox_render::textbox_height(tb, ctx);
 
     // Fill
@@ -464,18 +511,24 @@ pub(super) fn render_simple_textbox(
             tags: &mut *t.tags,
             page: t.page,
         });
-    let content_x = tb_x + tb.margin_left;
-    let content_w = (tb_width - tb.margin_left - tb.margin_right).max(0.0);
-    let avail_h = tb_height - tb.margin_top - tb.margin_bottom;
+    // Vertical text lays out in the box turned about its centre.
+    let (tx, ty_top, tw, th) = tb.text_frame(tb_x, tb_y_top, tb_width, tb_height);
+    let [ml, mr, mt, mb] = tb.insets();
+    let turned =
+        super::textbox_render::rotate_about_center(content, tb.text_turn_deg(), tx, ty_top, tw, th);
+    let _frame = turned.then(|| ctx.turned_frame());
+    let content_x = tx + ml;
+    let content_w = (tw - ml - mr).max(0.0);
+    let avail_h = th - mt - mb;
     let anchor_offset =
         super::textbox_render::anchor_offset(tb, &story, content_w, content_w, avail_h, ctx);
     // Word clips a fixed-size box's text inside its top and bottom insets.
     let clip = super::layout::push_clip(
         content,
         (!matches!(tb.auto_fit, crate::model::AutoFit::Shape)).then_some((
-            tb_x,
-            tb_y_top - tb_height + tb.margin_bottom,
-            tb_width,
+            tx,
+            ty_top - th + mb,
+            tw,
             avail_h.max(0.0),
         )),
     );
@@ -484,11 +537,11 @@ pub(super) fn render_simple_textbox(
         content_x,
         content_w,
         align_w: content_w,
-        start_y: tb_y_top - tb.margin_top - anchor_offset,
-        clip_bottom: clip.then_some(tb_y_top - tb_height),
+        start_y: ty_top - mt - anchor_offset,
+        stop_below: clip.then_some(0.0),
         hf_sub,
         picture_clip: None,
-        grid_shift: Some(0.0),
+        grid_shift: (!turned).then_some(0.0),
     };
     let pass = super::textbox_render::TextPass {
         offset: (0.0, 0.0),
@@ -497,8 +550,11 @@ pub(super) fn render_simple_textbox(
         links,
         tag,
     };
-    render_textbox_paragraphs(&text, pass, content, ctx, gradient_specs);
+    render_textbox_paragraphs(&text, pass, content, ctx, gradient_specs, change_bars);
     if clip {
+        content.restore_state();
+    }
+    if turned {
         content.restore_state();
     }
 }
@@ -540,8 +596,7 @@ pub(super) fn cell_label_alignment_offset(para: &CellParagraphLayout, inner_w: f
             0.0
         };
     let first_width = para.lines.first().map_or(0.0, |line| line.total_width);
-    let slack = (text_w + para.text_hanging - first_width).max(0.0);
-    super::helpers::align_offset(para.alignment, slack)
+    super::helpers::text_align_offset(para.alignment, text_w + para.text_hanging, first_width)
 }
 
 pub(super) fn draw_cell_label(
@@ -550,7 +605,9 @@ pub(super) fn draw_cell_label(
     label_x: f32,
     baseline_y: f32,
     fonts: &HashMap<String, FontEntry>,
+    page_width: f32,
 ) {
+    let x = super::line_sizing::drawn_text_x(label_x + para.label_shift, page_width);
     // A one-piece label shows in its own font; a mixed one piece by piece.
     let single = if para.label_pieces.len() > 1 {
         None
@@ -574,11 +631,11 @@ pub(super) fn draw_cell_label(
         Some((entry, bytes)) => {
             content
                 .set_font(Name(entry.pdf_name.as_bytes()), para.label_font_size)
-                .next_line(label_x + para.label_shift, baseline_y)
+                .next_line(x, baseline_y)
                 .show(Str(bytes));
         }
         None => {
-            content.next_line(label_x + para.label_shift, baseline_y);
+            content.next_line(x, baseline_y);
             super::list_label::show_label_pieces(
                 content,
                 &para.label_pieces,
@@ -614,6 +671,38 @@ mod tests {
         );
         let clear = CellParagraphLayout::default();
         assert_eq!(beside_float_geometry(&clear, 10.0, 400.0), None);
+    }
+
+    #[test]
+    fn cell_picture_sits_inside_its_effect_extent() {
+        let para = CellParagraphLayout {
+            image_width: 73.9,
+            image_trim: 4.0,
+            image_height: 63.4,
+            image_effect_left: 2.0,
+            image_extra_top: 2.0,
+            image_extra_height: 4.0,
+            ..Default::default()
+        };
+        let mut content = Content::new();
+        let consumed = render_cell_inline_image(
+            &mut content,
+            &para,
+            "Im1",
+            40.0,
+            94.5,
+            700.0,
+            &CellMargins {
+                top: 0.0,
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+            },
+            None,
+        );
+        assert!((consumed - 67.4).abs() < 0.01, "{consumed}");
+        let ops = String::from_utf8(content.finish().to_vec()).unwrap();
+        assert!(ops.contains("73.9 0 0 63.4 42 634.6 cm"), "{ops}");
     }
 
     #[test]

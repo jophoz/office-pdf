@@ -74,6 +74,55 @@ fn collect_all_paras(doc: &Document) -> ParaSets<'_> {
     (body_paras, hf_paras.collect(), note_paras.collect())
 }
 
+/// Re-measures each `Paragraph::scaled_chars_indent` by the first run as
+/// laid out, once (the counts are taken): Word counts a character as that
+/// run's size at its face's own scale (`FontEntry::face_scale`) plus the
+/// letter spacing a fitText region gives it (`layout::fit_text_regions`),
+/// where the parser had the plain `w:w` percentage and twice the saved
+/// spacing (`docx::paragraph::indent_char_widths`). Online probes
+/// 2026-12-22, first-line-chars-scaled-runs: "電話番号" fitted to 60pt
+/// indents 16.3pt a character with or without Word's saved w:spacing 53.
+pub(super) fn rescale_chars_indents(doc: &mut Document, fonts: &HashMap<String, FontEntry>) {
+    super::helpers::for_each_paragraph_mut(doc, &mut |p| {
+        let (Some((first, hanging, parsed_width)), Some(run)) =
+            (p.scaled_chars_indent.take(), p.runs.first())
+        else {
+            return;
+        };
+        // A tcFitText region's width is the cell's, which only the cell layout knows.
+        let fitted = run
+            .fit_text
+            .is_some_and(|f| f.width.is_some())
+            .then(|| super::layout::fit_text_regions(&p.runs, fonts, 0.0));
+        let laid_out = fitted.as_ref().and_then(|runs| runs.first()).unwrap_or(run);
+        let Some(entry) = fonts.get(&crate::fonts::font_key(laid_out)) else {
+            return;
+        };
+        let face_width = laid_out.font_size * entry.face_scale(laid_out.text_scale);
+        let per_char = match fitted {
+            // Word keeps a fitted gap as whole twips on each side of a
+            // letter, rounded down, and a character of the indent counts both
+            // sides (tokyo_housing's 電話番号 saves w:spacing 53 for its
+            // 5.33pt gaps and indents 16.3pt a character, its ＦＡＸ番号 12
+            // for 1.24pt gaps).
+            Some(_) => {
+                face_width + (laid_out.char_spacing * 10.0 + 1e-3).floor() / 10.0 - parsed_width
+            }
+            // The run's own spacing (and a character grid's pitch) the
+            // parser counted already; only the face's scale is new.
+            None => face_width - run.font_size * run.text_scale / 100.0,
+        };
+        p.indent_first_line += first * per_char;
+        p.indent_hanging += hanging * per_char;
+        // The hanging indent moves the body's start side, which w:bidi put on the right.
+        if p.bidi {
+            p.indent_right += hanging * per_char;
+        } else {
+            p.indent_left += hanging * per_char;
+        }
+    });
+}
+
 fn collect_used_chars(
     doc: &Document,
     all_runs: &[&Run],
@@ -165,7 +214,9 @@ fn collect_used_chars(
         }
     }
 
-    for para in all_paras {
+    // Headers' too: spanish_secondary's header table lists its options with
+    // Wingdings boxes.
+    for para in all_paras.iter().chain(hf_paras) {
         if !para.list_label.is_empty() {
             // With the space `encode_label` ends the label with.
             for (key, text) in label_pieces(para) {
@@ -289,14 +340,9 @@ fn collect_used_chars(
                     chart_label_chars.extend(label.chars());
                 }
                 // Office 2016 charts set their title in the minor font too.
-                if ic.chart.ex_text.is_some() {
+                if let crate::model::ChartType::Ex { kind, .. } = &ic.chart.chart_type {
                     chart_label_chars.extend(ic.chart.title.iter().flat_map(|t| t.chars()));
-                }
-                if matches!(
-                    ic.chart.chart_type,
-                    crate::model::ChartType::Waterfall { .. }
-                ) {
-                    chart_label_chars.extend(crate::model::WATERFALL_LEGEND.concat().chars());
+                    chart_label_chars.extend(kind.fixed_legend().concat().chars());
                 }
             }
         }
@@ -308,7 +354,7 @@ fn collect_used_chars(
         let title_chars: FastSet<char> = all_paras
             .iter()
             .filter_map(|p| p.inline_chart.as_ref())
-            .filter(|ic| ic.chart.ex_text.is_none())
+            .filter(|ic| !matches!(ic.chart.chart_type, crate::model::ChartType::Ex { .. }))
             .filter_map(|ic| ic.chart.title.as_deref())
             .flat_map(str::chars)
             .collect();
@@ -373,7 +419,7 @@ fn page_number_chars(fc: &FieldCode, page_num_formats: &[&str]) -> FastSet<char>
 }
 
 /// Caps and small caps draw every letter as a capital.
-fn extend_cased(chars: &mut FastSet<char>, run: &Run, text: impl IntoIterator<Item = char>) {
+fn extend_cased(chars: &mut impl Extend<char>, run: &Run, text: impl IntoIterator<Item = char>) {
     if run.caps || run.small_caps {
         chars.extend(text.into_iter().flat_map(char::to_uppercase));
     } else {
@@ -387,6 +433,7 @@ fn extend_chars_for_num_format(chars: &mut FastSet<char>, fmt: &str) {
         "upperRoman" => chars.extend(['I', 'V', 'X', 'L', 'C', 'D', 'M']),
         "lowerLetter" => chars.extend('a'..='z'),
         "upperLetter" => chars.extend('A'..='Z'),
+        "numberInDash" => chars.extend(['-', '\u{a0}']),
         _ => {}
     }
 }
@@ -472,7 +519,17 @@ fn register_math_font(
     };
     let mut boxes: Vec<crate::math::MathBox> = zones
         .iter()
-        .map(|(z, size)| crate::math::layout(&z.root, z.display, *size, &font, &doc.math, &measure))
+        .map(|(z, size)| {
+            crate::math::layout(
+                &z.root,
+                z.display,
+                *size,
+                z.structure_size,
+                &font,
+                &doc.math,
+                &measure,
+            )
+        })
         .collect();
     let mut glyphs = BTreeMap::new();
     for item in boxes.iter().flat_map(|b| &b.items) {
@@ -518,6 +575,9 @@ pub(super) fn collect_and_register_fonts(
         used_chars: &no_chars,
         word_text: false,
         extra_glyphs: None,
+        ligature_text: "",
+        figure_text: &[],
+        composition_text: "",
         font_index,
         font_files,
     };
@@ -587,6 +647,42 @@ pub(super) fn collect_and_register_fonts(
         })
         .collect();
 
+    let mut ligature_text: HashMap<String, String> = HashMap::new();
+    let mut composition_text: HashMap<String, String> = HashMap::new();
+    let mut figure_text: HashMap<String, Vec<(crate::model::NumberForms, String)>> = HashMap::new();
+    for run in &all_runs {
+        if !run.number_forms.is_default() && !run.text.is_empty() {
+            let texts = figure_text
+                .entry(font_key_buf(run, &mut key_buf).to_string())
+                .or_default();
+            let at = match texts.iter().position(|(f, _)| *f == run.number_forms) {
+                Some(at) => at,
+                None => {
+                    texts.push((run.number_forms, String::new()));
+                    texts.len() - 1
+                }
+            };
+            extend_cased(&mut texts[at].1, run, run.text.chars());
+        }
+        let ligated = run.ligatures && !run.text.is_empty();
+        let composed = run
+            .text
+            .chars()
+            .any(crate::fonts::composition::is_combining_mark);
+        for (keep, texts) in [
+            (ligated, &mut ligature_text),
+            (composed, &mut composition_text),
+        ] {
+            if keep {
+                let text = texts
+                    .entry(font_key_buf(run, &mut key_buf).to_string())
+                    .or_default();
+                extend_cased(text, run, run.text.chars());
+                text.push('\n');
+            }
+        }
+    }
+
     for run in all_runs.iter().copied().chain(&sizing_marks) {
         let key = font_key_buf(run, &mut key_buf);
         if !seen_fonts.contains_key(key) {
@@ -598,6 +694,9 @@ pub(super) fn collect_and_register_fonts(
                 .unwrap_or_default();
             let ctx = FontContext {
                 used_chars: &used,
+                ligature_text: ligature_text.get(&key_owned).map_or("", String::as_str),
+                figure_text: figure_text.get(&key_owned).map_or(&[], Vec::as_slice),
+                composition_text: composition_text.get(&key_owned).map_or("", String::as_str),
                 word_text: true,
                 ..base_ctx
             };
@@ -731,5 +830,8 @@ pub(super) fn collect_and_register_fonts(
         font_order.push("Helvetica".to_string());
     }
 
+    for entry in seen_fonts.values_mut() {
+        entry.prepare_ascii();
+    }
     (seen_fonts, font_order)
 }

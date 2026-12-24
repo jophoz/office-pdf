@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::canvas::{Content, TjItem};
+use super::helpers::text_align_offset;
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Buf, Name, Primitive, Rect, Str};
 
@@ -14,7 +15,8 @@ use crate::model::{Alignment, FormCheckbox, ParagraphBorder, TextFill, Underline
 use super::color::{fill_color_or_black, stroke_color_or_black};
 use super::layout::{MixedJustify, TextLine, WordChunk, char_justify_gaps, spaces_before_each};
 use super::line_sizing::{
-    LineGrid, baseline_drop, glyph_fallbacks, inline_line_advance, line_text_box, run_line_metrics,
+    LineGrid, baseline_drop, drawn_text_x, glyph_fallbacks, inline_line_advance, line_text_box,
+    run_line_metrics, text_box, writer_text_x,
 };
 use super::link_tagger::{LinkAnnotation, LinkTagger};
 
@@ -318,7 +320,7 @@ pub(super) fn quarter_pt(v: f32) -> f32 {
 /// How a chunk's glyphs are drawn, chosen once for the face and its shadow
 /// and relief copies.
 enum GlyphDraw<'a> {
-    Placed(&'a FontEntry, Vec<(&'a FontEntry, &'a str, f32, f32)>),
+    Placed(&'a FontEntry, &'a [(&'a FontEntry, &'a str, f32, f32)]),
     Extras(Vec<f32>),
     Rtl(&'a FontEntry),
     Fallbacks,
@@ -387,16 +389,22 @@ fn show_placed(
 ) -> f32 {
     let mut items = Vec::new();
     for &(text, x, advance) in glyphs {
+        let encoded = entry.encode(text);
+        if encoded.is_empty() {
+            continue;
+        }
         let adjust = placed_move(&mut pen, x, advance);
         if adjust != 0.0 {
             items.push(TjItem::Adjust(adjust));
         }
-        items.push(TjItem::Text(entry.encode(text)));
+        items.push(TjItem::Text(encoded));
     }
     if let Some(t) = trailing {
         items.push(TjItem::Text(entry.encode(t)));
     }
-    content.show_array(&items);
+    if !items.is_empty() {
+        content.show_array(&items);
+    }
     pen
 }
 
@@ -533,6 +541,21 @@ fn show_placed_faces(
     }
 }
 
+/// One buffer per line instead of one allocation per word. An unplaced
+/// chunk's range is empty: `grid_eligible` refuses empty text.
+#[derive(Default)]
+struct LineGridPositions {
+    ranges: Vec<std::ops::Range<usize>>,
+    positions: Vec<f32>,
+}
+
+impl LineGridPositions {
+    fn get(&self, index: usize) -> Option<&[f32]> {
+        let range = self.ranges.get(index)?.clone();
+        Some(&self.positions[range]).filter(|xs| !xs.is_empty())
+    }
+}
+
 /// Each chunk's glyph x positions as Word's online export draws them
 /// (`glyph_grid`), for the chunks the rule is known for. Chunks set edge to
 /// edge or a plain space apart share one grid, the line's exact positions;
@@ -545,28 +568,33 @@ fn device_grid(
     chunk_abs_x: &dyn Fn(usize, &WordChunk) -> f32,
     extra_per_gap: f32,
     line_start: (f32, f32),
-) -> Vec<Option<Vec<f32>>> {
+    page_width: f32,
+) -> LineGridPositions {
     use super::glyph_grid::{GridGlyph, drawn_positions};
     let flush = |line: &TextLine,
                  x0: f32,
                  seq: &mut Vec<GridGlyph>,
                  members: &mut Vec<(usize, usize)>,
-                 out: &mut [Option<Vec<f32>>]| {
-        let px = quarter_pt;
-        let shift = if (x0 - line_start.0).abs() < 1e-3 {
-            px(line_start.1) - px(x0)
+                 out: &mut LineGridPositions| {
+        let start = if (x0 - line_start.0).abs() < 1e-3 {
+            line_start.1
         } else {
-            0.0
+            x0
         };
-        let drawn = drawn_positions(x0, seq);
+        let base = out.positions.len();
+        out.positions
+            .extend(drawn_positions(x0, start, page_width, seq));
         for &(ci, first) in members.iter() {
-            let n = line.chunks[ci].text.chars().count();
-            out[ci] = Some(drawn[first..first + n].iter().map(|x| x + shift).collect());
+            let start = base + first;
+            out.ranges[ci] = start..start + line.chunks[ci].text.chars().count();
         }
         seq.clear();
         members.clear();
     };
-    let mut out = vec![None; line.chunks.len()];
+    let mut out = LineGridPositions {
+        ranges: vec![0..0; line.chunks.len()],
+        positions: Vec::new(),
+    };
     let mut seq: Vec<GridGlyph> = Vec::new();
     // The current chunk's glyph advances (`grid_eligible`).
     let mut advances: Vec<(f32, f32)> = Vec::new();
@@ -658,15 +686,15 @@ fn device_grid(
 }
 
 /// Each leader chunk's glyph x positions (`glyph_grid::leader_positions`).
-/// Both ends of the tab are where Word's device pen stands: the line's
-/// device start plus the rounded exact distance from the line start (example:
+/// Both ends of the tab are where Word's device pen stands (example:
 /// 552 leaders, none off by a slot; a stop 5.4pt from a 71.5pt margin ends
 /// at 308 px and holds one 22 px underscore).
 fn leader_grid(
     line: &TextLine,
     entries: &FastMap<&str, &FontEntry>,
     chunk_abs_x: &dyn Fn(usize, &WordChunk) -> f32,
-    line_start: (f32, f32),
+    device_x: &dyn Fn(f32) -> f32,
+    page_width: f32,
 ) -> Vec<Option<Vec<f32>>> {
     if line.chunks.iter().all(|c| c.leader.is_none()) {
         return Vec::new();
@@ -678,12 +706,12 @@ fn leader_grid(
             let ch = chunk.leader?;
             let entry = entries.get(chunk.pdf_font.as_str())?;
             let x = chunk_abs_x(i, chunk);
-            let px =
-                |v: f32| ((line_start.1 * 4.0).round() + ((v - line_start.0) * 4.0).round()) as i64;
+            let px = |v: f32| (device_x(v) * 4.0) as i64;
             Some(super::glyph_grid::leader_positions(
                 entry.char_width_1000(ch) * chunk.font_size / 1000.0,
                 px(x),
                 px(x + chunk.width),
+                page_width,
             ))
         })
         .collect()
@@ -703,10 +731,10 @@ fn grid_eligible(chunk: &WordChunk, entry: &FontEntry, advances: &mut Vec<(f32, 
         && chunk.inline_image_name.is_none()
         && !chunk.rtl
         && chunk.text_scale == 100.0
-        && chunk
-            .text
-            .chars()
-            .all(|c| c < '\u{2E80}' && !entry.missing_chars.contains(&c))
+        && chunk.text.chars().all(|c| {
+            (c < '\u{2E80}' || crate::fonts::is_ligature_stand_in(c))
+                && !entry.missing_chars.contains(&c)
+        })
         && (exact - chunk.width).abs() < 0.01
 }
 
@@ -755,10 +783,12 @@ fn glyph_clusters<'a>(
 /// so logical order with leftward moves came out reversed ("صنلا" for "النص").
 /// The boundary space goes first, left of the chunk, where Word puts it. A
 /// letter's combining marks follow it with no move: they hang back over it
-/// from its end, as in left-to-right text.
-fn show_rtl(
+/// from its end, as in left-to-right text. `face_of` is the face that draws a
+/// character: a rescue font where `entry` lacks it.
+fn show_rtl<'a>(
     content: &mut Content,
-    entry: &FontEntry,
+    entry: &'a FontEntry,
+    face_of: &dyn Fn(char) -> &'a FontEntry,
     text: &str,
     font_size: f32,
     char_spacing: f32,
@@ -767,19 +797,52 @@ fn show_rtl(
     let tc = char_spacing * 1000.0 / font_size.max(0.01);
     let clusters = glyph_clusters(entry, text, tc, true);
     let mut right: f32 = clusters.iter().map(|&(_, w)| w).sum();
-    let mut placed: Vec<(&str, f32, f32)> = clusters
+    // Marks the face anchors to their letter go on after the line's glyphs.
+    let mut anchored: Vec<(&FontEntry, &str, (f32, f32))> = Vec::new();
+    let mut placed: Vec<(&FontEntry, &str, f32, f32)> = clusters
         .into_iter()
         .map(|(s, w)| {
             right -= w;
-            (s, right, w)
+            let mut chars = s.char_indices();
+            let Some((_, base)) = chars.next() else {
+                return (entry, s, right, w);
+            };
+            let face = face_of(base);
+            let marks: Option<Vec<_>> = chars
+                .map(|(i, mark)| {
+                    let &(dx, dy) = face.mark_anchors.get(&(base, mark))?;
+                    Some((face, &s[i..i + mark.len_utf8()], (right + dx, dy)))
+                })
+                .collect();
+            match marks {
+                // Every mark anchored: the letter alone, its marks after.
+                Some(marks) if !marks.is_empty() => {
+                    anchored.extend(marks);
+                    (face, &s[..base.len_utf8()], right, w)
+                }
+                _ => (face, s, right, w),
+            }
         })
         .collect();
     placed.reverse();
     if boundary_space {
         let w = entry.char_width_1000(' ') + tc;
-        placed.insert(0, (" ", -w, w));
+        placed.insert(0, (entry, " ", -w, w));
     }
-    show_placed(content, entry, &placed, None, 0.0);
+    show_placed_faces(content, entry, &placed, font_size, None);
+    // Td moves from the chunk's start, not the pen, so each mark goes there
+    // and back.
+    if anchored.is_empty() {
+        return;
+    }
+    for (face, mark, (x, y)) in anchored {
+        let at = (x * font_size / 1000.0, y * font_size / 1000.0);
+        content.set_font(Name(face.pdf_name.as_bytes()), font_size);
+        content.next_line(at.0, at.1);
+        content.show(Str(&face.encode(mark)));
+        content.next_line(-at.0, -at.1);
+    }
+    content.set_font(Name(entry.pdf_name.as_bytes()), font_size);
 }
 
 /// `text`'s glyphs left to right (see `show_rtl`), each at the place its
@@ -826,6 +889,8 @@ pub(super) struct LineNumberArg<'a> {
     /// back to the line's own font.
     pub font: Option<(String, f32)>,
     pub color: Option<[u8; 3]>,
+    /// Where the paragraph's lines start with no float beside them.
+    pub text_left: f32,
 }
 
 impl LineNumberArg<'_> {
@@ -837,6 +902,7 @@ impl LineNumberArg<'_> {
         content: &mut Content,
         x_shift: f32,
         y: f32,
+        page_width: f32,
         line_font: impl FnOnce() -> Option<(String, f32)>,
         pdf_name_to_entry: &FastMap<&str, &FontEntry>,
         link_tags: Option<&mut LinkTagger<'_>>,
@@ -854,7 +920,7 @@ impl LineNumberArg<'_> {
             .map(|e| e.word_width(&s, fs, false))
             .unwrap_or(fs * 0.5 * s.chars().count() as f32);
         let bytes = encode_text_for_pdf(&s, &font, pdf_name_to_entry);
-        let x = self.right_x + x_shift - w;
+        let x = drawn_text_x(self.right_x + x_shift - w, page_width);
         let draw = |content: &mut Content| {
             content.save_state();
             content.set_char_spacing(0.0);
@@ -876,6 +942,21 @@ impl LineNumberArg<'_> {
     }
 }
 
+/// Each chunk's first chunk of shared gradient fill: neighbouring chunks with
+/// the same gradient share one shading, as Word fills a run over its whole
+/// extent on the line (text-gradient probe 2026-12-11).
+fn gradient_groups(chunks: &[WordChunk]) -> Vec<usize> {
+    let mut group: Vec<usize> = (0..chunks.len()).collect();
+    for i in 1..chunks.len() {
+        if matches!(chunks[i].text_fill, Some(TextFill::Gradient { .. }))
+            && chunks[i].text_fill == chunks[i - 1].text_fill
+        {
+            group[i] = group[i - 1];
+        }
+    }
+    group
+}
+
 /// Fake a bold face by stroking the glyph outlines along with the fill.
 fn begin_synthetic_bold(content: &mut Content, chunk: &WordChunk) {
     content.set_line_width(chunk.font_size * 0.02);
@@ -883,53 +964,50 @@ fn begin_synthetic_bold(content: &mut Content, chunk: &WordChunk) {
     content.set_text_rendering_mode(TextRenderingMode::FillStroke);
 }
 
-// ponytail: change bars are collected here and drawn by the page pass in
-// `render_pass` (margin side, mirror-aware); an out-parameter through the ten
-// `render_paragraph_lines` callers can wait until headers, footers and text
-// boxes want bars too.
-thread_local! {
-    static CHANGE_BARS: std::cell::RefCell<Vec<(f32, f32)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+/// Markup view: the change bars of revised lines, drawn by the page pass in
+/// `render_pass` (margin side, mirror-aware).
+#[derive(Default)]
+pub(super) struct ChangeBars {
+    bars: Vec<(f32, f32)>,
     /// (above, below): what the paragraph's first revised line adds above
     /// its box and its last below (Word for Mac probe p16: the paragraph's
     /// own share of the gap above it, max(0, before - previous after), and
     /// its space after).
-    static BAR_EXTENSION: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+    extension: (f32, f32),
 }
 
-/// Set before a paragraph's lines render, cleared after.
-pub(super) fn set_change_bar_extension(above: f32, below: f32) {
-    BAR_EXTENSION.with(|e| e.set((above, below)));
-}
+impl ChangeBars {
+    /// Set before a paragraph's lines render, cleared after.
+    pub(super) fn set_extension(&mut self, above: f32, below: f32) {
+        self.extension = (above, below);
+    }
 
-/// A revised line box that drew no chunk (an empty paragraph with a revised
-/// mark: Word's bar runs unbroken over a decree's empty inserted paragraphs).
-pub(super) fn record_change_bar(bottom: f32, top: f32) {
-    let (above, below) = BAR_EXTENSION.with(|e| e.get());
-    CHANGE_BARS.with(|b| b.borrow_mut().push((bottom - below, top + above)));
-}
+    /// A revised line box that drew no chunk (an empty paragraph with a revised
+    /// mark: Word's bar runs unbroken over a decree's empty inserted paragraphs).
+    pub(super) fn record(&mut self, bottom: f32, top: f32) {
+        let (above, below) = self.extension;
+        self.bars.push((bottom - below, top + above));
+    }
 
-pub(super) fn change_bars_len() -> usize {
-    CHANGE_BARS.with(|b| b.borrow().len())
-}
+    pub(super) fn mark(&self) -> usize {
+        self.bars.len()
+    }
 
-/// Word bars a revised table row over the row's whole box, borders included
-/// (probe p06: one bar 638.88-680.16 over three revised rows where the cells'
-/// line boxes left 0.48pt gaps at the borders): the bars recorded since
-/// `from` become one.
-pub(super) fn collapse_change_bars_from(from: usize, bottom: f32, top: f32) {
-    CHANGE_BARS.with(|b| {
-        let mut b = b.borrow_mut();
-        if b.len() > from {
-            b.truncate(from);
-            b.push((bottom, top));
+    /// Word bars a revised table row over the row's whole box, borders included
+    /// (probe p06: one bar 638.88-680.16 over three revised rows where the cells'
+    /// line boxes left 0.48pt gaps at the borders): the bars recorded since
+    /// `from` become one.
+    pub(super) fn collapse_from(&mut self, from: usize, bottom: f32, top: f32) {
+        if self.bars.len() > from {
+            self.bars.truncate(from);
+            self.bars.push((bottom, top));
         }
-    });
-}
+    }
 
-/// (bottom, top) of every revised line drawn since the last call.
-pub(super) fn take_change_bars() -> Vec<(f32, f32)> {
-    CHANGE_BARS.with(|b| std::mem::take(&mut *b.borrow_mut()))
+    /// (bottom, top) of every revised line drawn since the last call.
+    pub(super) fn take(&mut self) -> Vec<(f32, f32)> {
+        std::mem::take(&mut self.bars)
+    }
 }
 
 /// The optional parts of `render_paragraph_lines`; most callers set one or two.
@@ -943,7 +1021,18 @@ pub(super) struct RenderOpts<'a> {
     pub link_tags: Option<LinkTagger<'a>>,
     /// (x, y, w, h) the inline pictures are clipped to.
     pub picture_clip: Option<(f32, f32, f32, f32)>,
+    /// (x, y, w, h) of the paragraph box: Word clips an inline picture's
+    /// effects (a reflection below it, a shadow) to it in body, header and
+    /// footer paragraphs, see `effects_band`. Table cells pass the cell's
+    /// box instead; text boxes pass none, their own clip is the box.
+    pub effects_band: Option<(f32, f32, f32, f32)>,
     pub line_grid: Option<LineGrid>,
+    /// The height of an exact-spaced paragraph's lines: highlight and run
+    /// shading fill that box, its baseline 0.8 of it down.
+    pub exact_line: Option<f32>,
+    /// The page's width, over which Word's writer stretches the text starts;
+    /// 0 for text drawn in a turned frame, whose x is not the page's.
+    pub page_width: f32,
 }
 
 /// Render pre-built lines applying the paragraph alignment.
@@ -968,6 +1057,7 @@ pub(super) fn render_paragraph_lines(
     first_line_hanging: f32,
     seen_fonts: &HashMap<String, FontEntry>,
     gradient_specs: &mut Vec<super::GradientSpec>,
+    change_bars: &mut ChangeBars,
     opts: RenderOpts<'_>,
 ) {
     // Wavy underlines keep their phase from the column's left edge.
@@ -979,7 +1069,10 @@ pub(super) fn render_paragraph_lines(
         mut line_numbering,
         mut link_tags,
         picture_clip,
+        effects_band,
         line_grid,
+        exact_line,
+        page_width,
     } = opts;
     let mut current_color: Option<[u8; 3]> = None;
     let mut pattern_fill_active = false;
@@ -1010,6 +1103,8 @@ pub(super) fn render_paragraph_lines(
     let first_content_idx = lines.iter().take_while(|l| l.float_skip).count();
     // The TJ buffers, reused line after line; `flush` empties them.
     let mut run = TjRun::default();
+    // One chunk's placed glyphs, reused the same way.
+    let mut glyphs = Vec::new();
     for (line_num, line) in lines.iter().enumerate() {
         let raw_y = first_baseline_y - line_y_offsets[line_num];
         let y = line_grid.map_or(raw_y, |g| {
@@ -1025,7 +1120,7 @@ pub(super) fn render_paragraph_lines(
         // ascent above the baseline and the rest of the advance below (Word
         // for Mac probes 2026-11-05, single, 1.15, double and exact spacing).
         if line.chunks.iter().any(|c| c.revised) {
-            let (above, below) = BAR_EXTENSION.with(|e| e.get());
+            let (above, below) = change_bars.extension;
             // A picture standing above the ascent raises the line box (p10:
             // the bar starts at the deleted picture's top).
             let visual_top = y + line
@@ -1040,7 +1135,7 @@ pub(super) fn render_paragraph_lines(
                 } else {
                     0.0
                 };
-            CHANGE_BARS.with(|b| b.borrow_mut().push((visual_top - advance, top)));
+            change_bars.bars.push((visual_top - advance, top));
         }
 
         let (base_margin, base_width) = line_geometry
@@ -1075,7 +1170,10 @@ pub(super) fn render_paragraph_lines(
             // (torture_test's drop cap: the numbers land on the cap).
             let float_shift = match &line.right_region {
                 Some(rr) if rr.first_chunk_idx == 0 => (rr.region_x - base_margin).max(0.0),
-                _ => 0.0,
+                // A strip right of a float can be the line's only region.
+                _ => line_geometry
+                    .and_then(|g| g.get(global_line_idx))
+                    .map_or(0.0, |&(x, _)| (x - ln.text_left).max(0.0)),
             };
             let line_font = || {
                 line.chunks
@@ -1087,6 +1185,7 @@ pub(super) fn render_paragraph_lines(
                 content,
                 float_shift,
                 y,
+                page_width,
                 line_font,
                 &pdf_name_to_entry,
                 link_tags.as_mut(),
@@ -1103,12 +1202,18 @@ pub(super) fn render_paragraph_lines(
         let gaps_before = spaces_before_each(&line.chunks[..left_chunk_count]);
         let jf = line.justify_from.min(left_chunk_count);
         let tab_gaps = gaps_before.get(jf).copied().unwrap_or(0);
-        let gaps_before: Vec<usize> = gaps_before
+        let mut gaps_before: Vec<usize> = gaps_before
             .iter()
             .enumerate()
             .map(|(i, &g)| if i < jf { 0 } else { g - tab_gaps })
             .collect();
         let left_gaps = gaps_before.last().copied().unwrap_or(0);
+        // In a right-to-left paragraph the text before the last tab sits right
+        // of the justified text (`bidi::reorder_tabbed_lines`), so it moves
+        // with the right end of that text (rtl-tab-stops probe).
+        if line.rtl_paragraph {
+            gaps_before[..jf].fill(left_gaps);
+        }
 
         // CJK justification: distribute space between every character, not just chunks.
         // Word treats CJK inter-character gaps the same as word gaps for justify.
@@ -1134,12 +1239,15 @@ pub(super) fn render_paragraph_lines(
         // word by squeezing spaces (`SPACE_SQUEEZE`); Word paints those spaces
         // narrower even on the paragraph's last line (mongolian_human_rights).
         let squeezed = line.squeezed && left_gaps > 0;
+        // A squeezed line fills the measure whatever its alignment (the 2010
+        // layout squeezes left-aligned lines too).
         let can_justify = match *alignment {
             Alignment::Justify => {
-                (global_line_idx != last_line_idx || squeezed) && !line.natural_width
+                (global_line_idx != last_line_idx || squeezed || line.hangs_mark)
+                    && !line.natural_width
             }
             Alignment::Distribute => true,
-            _ => false,
+            _ => squeezed && !line.natural_width,
         };
 
         let mixed = (can_justify
@@ -1247,6 +1355,35 @@ pub(super) fn render_paragraph_lines(
             None => eff_margin + eff_width,
         };
 
+        let beside_float = line
+            .right_region
+            .as_ref()
+            .is_some_and(|rr| rr.first_chunk_idx == 0);
+        // The line's exact start and where Word lays it out.
+        let line_start = match alignment {
+            _ if beside_float => (right_start_x, right_start_x),
+            Alignment::Left | Alignment::Justify | Alignment::Distribute
+                if line_start_x == eff_margin =>
+            {
+                (line_start_x, laid_out_margin)
+            }
+            Alignment::Center | Alignment::Right => (
+                line_start_x,
+                laid_out_margin + text_align_offset(*alignment, eff_width, left_content_width),
+            ),
+            _ => (line_start_x, line_start_x),
+        };
+        // Where Word's device pen stands at `x`: the line's device start plus
+        // the rounded exact distance from the line start.
+        let device_x = |x: f32| px(line_start.1) + px(x - line_start.0);
+        // Word starts and ends a run's lines and boxes where its text is drawn:
+        // on the device grid, stretched like the text.
+        let drawn_x = |x: f32| writer_text_x(device_x(x), page_width);
+        let drawn_span = |x: f32, w: f32| {
+            let left = drawn_x(x);
+            (left, drawn_x(x + w) - left)
+        };
+
         let mut decorations: Vec<Decoration> = Vec::new();
 
         // Word fills highlight and run shading over the whole line's
@@ -1267,9 +1404,28 @@ pub(super) fn render_paragraph_lines(
             .chunks
             .iter()
             .any(|c| c.shading.is_some() || c.highlight.is_some())
-            .then(|| line_text_box(line, &pdf_name_to_entry, &fallback_faces))
+            .then(|| match exact_line {
+                // An exact line's whole box, shorter or taller than the text
+                // (Word online probe 2026-12-05: 12pt text highlighted on
+                // exact 10, 20 and 30pt lines fills 10, 20 and 30pt).
+                Some(h) => Some((raw_y - 0.2 * h, h)),
+                None => line_text_box(line, &pdf_name_to_entry, &fallback_faces)
+                    .map(|(above, below)| (raw_y - below, above.max(label_ascent) + below)),
+            })
             .flatten()
-            .map(|(above, below)| (raw_y - below, above.max(label_ascent) + below));
+            .map(|(bottom, height)| {
+                // A bordered run widens the line's backgrounds by its border's
+                // band, above and below (run-borders p10: Word's cyan boxes on
+                // lines with 1.5pt-bordered Emphasis runs are 17.75pt tall
+                // where the text box is 14.65, 1.5pt more each side).
+                let band = line
+                    .chunks
+                    .iter()
+                    .filter_map(|c| c.border.as_ref())
+                    .map(|b| b.width_pt + b.space_pt)
+                    .fold(0.0, f32::max);
+                (bottom - band, height + 2.0 * band)
+            });
 
         // Draw run shading first (bottom layer), then run highlights on top.
         // Both use the same rectangle geometry; when a run sets both, highlight
@@ -1287,7 +1443,8 @@ pub(super) fn render_paragraph_lines(
                             background_box.unwrap_or((y - fs * 0.2, fs * 1.15));
                         content.save_state();
                         fill_color_or_black(content, Some(color));
-                        content.rect(sx, bg_bottom, ex - sx, bg_height);
+                        let (left, width) = drawn_span(sx, ex - sx);
+                        content.rect(left, bg_bottom, width, bg_height);
                         content.fill_nonzero();
                         content.restore_state();
                     };
@@ -1320,6 +1477,31 @@ pub(super) fn render_paragraph_lines(
         draw_run_backgrounds(content, |c| c.shading);
         draw_run_backgrounds(content, |c| c.highlight);
 
+        // A run border runs along the line's box, half its width inside: the
+        // text's single-spaced box grown by the band of the bordered text
+        // that sized it (form-field probes 2026-12-18: a 0.5pt box around a
+        // 12pt Tahoma field spans its ascent + 0.25 to its descent + 0.25;
+        // around spaces that leave a 10pt line its size, 0.25 inside it).
+        let border_box = line
+            .chunks
+            .iter()
+            .any(|c| c.border.is_some())
+            .then(|| match exact_line {
+                Some(h) => Some((raw_y - 0.2 * h, h)),
+                None => line_text_box(line, &pdf_name_to_entry, &fallback_faces).map(
+                    |(above, below)| {
+                        let band = line
+                            .chunks
+                            .iter()
+                            .filter(|c| c.form_field || !c.text.trim().is_empty())
+                            .filter_map(|c| c.border.as_ref())
+                            .map(|b| b.width_pt + b.space_pt)
+                            .fold(0.0, f32::max);
+                        (raw_y - below - band, above + below + 2.0 * band)
+                    },
+                ),
+            })
+            .flatten();
         let mut border_start_x = 0.0f32;
         let mut border_end_x = 0.0f32;
         let mut border_fs = 0.0f32;
@@ -1327,8 +1509,14 @@ pub(super) fn render_paragraph_lines(
         let flush_border =
             |content: &mut Content, border: &ParagraphBorder, sx: f32, ex: f32, fs: f32, y: f32| {
                 let pad = border.space_pt;
-                let (left, right) = (sx - pad, ex + pad);
-                let (bottom, top) = (y - fs * 0.2 - pad, y + fs * 0.95 + pad);
+                let (left, right) = (drawn_x(sx) - pad, drawn_x(ex) + pad);
+                let (bottom, top) = match border_box {
+                    Some((bottom, height)) => {
+                        let half = border.width_pt / 2.0;
+                        (bottom + half, bottom + height - half)
+                    }
+                    None => (y - fs * 0.2 - pad, y + fs * 0.95 + pad),
+                };
                 // Each side in its style, the box's inside to its left.
                 for (p0, p1, inward) in [
                     ((left, top), (right, top), -1.0),
@@ -1418,25 +1606,12 @@ pub(super) fn render_paragraph_lines(
         // the grid by a part of a pixel no probe explains yet.
         // ponytail: a line with text on both sides of a float keeps exact
         // positions; no probe has one.
-        let beside_float = line
-            .right_region
-            .as_ref()
-            .is_some_and(|rr| rr.first_chunk_idx == 0);
         let plain_line = line.draw_order.is_empty()
             && !line.rtl_paragraph
             && (line.right_region.is_none() || beside_float)
             && mixed.is_none()
             && !is_char_justified
             && extra_per_gap >= 0.0;
-        let line_start = match alignment {
-            _ if beside_float => (right_start_x, right_start_x),
-            Alignment::Left | Alignment::Justify | Alignment::Distribute
-                if line_start_x == eff_margin =>
-            {
-                (line_start_x, laid_out_margin)
-            }
-            _ => (line_start_x, line_start_x),
-        };
         let grid = if plain_line {
             device_grid(
                 line,
@@ -1448,11 +1623,20 @@ pub(super) fn render_paragraph_lines(
                     extra_per_gap
                 },
                 line_start,
+                page_width,
             )
         } else {
-            Vec::new()
+            LineGridPositions::default()
         };
-        let leaders = leader_grid(line, &pdf_name_to_entry, &chunk_abs_x, line_start);
+        let leaders = leader_grid(
+            line,
+            &pdf_name_to_entry,
+            &chunk_abs_x,
+            &device_x,
+            page_width,
+        );
+        let gradient_group = gradient_groups(&line.chunks);
+        let mut gradient_patterns: Vec<Option<String>> = vec![None; line.chunks.len()];
 
         if has_text_chunks {
             content.begin_text();
@@ -1485,9 +1669,14 @@ pub(super) fn render_paragraph_lines(
                 // space's advance moves nothing; it only marks the word boundary.
                 let boundary_space = chunk.boundary_space(primary_entry.copied());
                 if let Some(lt) = link_tags.as_mut()
-                    && lt.chunk(content, chunk, link_url, boundary_space, &mut |c| {
-                        run.flush(c)
-                    })
+                    && lt.chunk(
+                        content,
+                        chunk,
+                        primary_entry.copied(),
+                        link_url,
+                        boundary_space,
+                        &mut |c| run.flush(c),
+                    )
                 {
                     td_x = 0.0;
                     td_y = 0.0;
@@ -1504,22 +1693,48 @@ pub(super) fn render_paragraph_lines(
                 if let Some(TextFill::Gradient {
                     ref stops,
                     angle_deg,
+                    ..
                 }) = chunk.text_fill
                 {
                     run.flush(content);
-                    let pat_name = format!("Grd{}", gradient_specs.len());
-                    let y_bottom = cy - chunk.font_size * 0.2;
-                    gradient_specs.push(super::GradientSpec {
-                        pattern_name: pat_name.clone(),
-                        stops: stops.clone(),
-                        angle_deg,
-                        x,
-                        y: y_bottom,
-                        w: chunk.width.max(1.0),
-                        h: chunk.font_size,
-                    });
-                    content.set_fill_color_space(pdf_writer::types::ColorSpaceOperand::Pattern);
-                    content.set_fill_pattern([], Name(pat_name.as_bytes()));
+                    let group = gradient_group[chunk_idx];
+                    let pat_name = match &gradient_patterns[group] {
+                        Some(name) => name.clone(),
+                        None => {
+                            // The box is the run's line box: its font's descent up to
+                            // its ascent with external leading (Word online probe
+                            // 2026-12-11, tests/output/probes/2026-12-11/textgrad:
+                            // Calibri Light, Cambria and Arial Bold; Times New Roman
+                            // Bold's box reaches ~49pt below a 36pt baseline, unexplained).
+                            let (mut left, mut right) = (f32::MAX, f32::MIN);
+                            let (mut above, mut below) = (0.0_f32, 0.0_f32);
+                            for j in (group..line.chunks.len())
+                                .take_while(|&j| gradient_group[j] == group)
+                            {
+                                let c = &line.chunks[j];
+                                let cx = chunk_abs_x(j, c);
+                                left = left.min(cx);
+                                right = right.max(cx + c.width);
+                                let (a, d) = pdf_name_to_entry
+                                    .get(c.pdf_font.as_str())
+                                    .map_or((c.font_size * 0.8, c.font_size * 0.2), |e| {
+                                        text_box(e, &c.text, c.font_size, &fallback_faces)
+                                    });
+                                above = above.max(a + c.y_offset);
+                                below = below.max(d - c.y_offset);
+                            }
+                            let name = super::GradientSpec::register_text(
+                                gradient_specs,
+                                stops,
+                                None,
+                                angle_deg,
+                                [left, y - below, (right - left).max(1.0), above + below],
+                            );
+                            gradient_patterns[group] = Some(name.clone());
+                            name
+                        }
+                    };
+                    super::set_fill_pattern(content, &pat_name);
                     pattern_fill_active = true;
                     current_color = None;
                     chunk_uses_gradient = true;
@@ -1589,6 +1804,7 @@ pub(super) fn render_paragraph_lines(
 
                 if let Some(mb) = &chunk.math {
                     run.flush(content);
+                    let x = writer_text_x(x, page_width);
                     // Each glyph by its subset id at its own place; the font is
                     // set at 1pt and each glyph's size goes in its matrix. The
                     // rules join the line's decorations.
@@ -1683,17 +1899,27 @@ pub(super) fn render_paragraph_lines(
                 } else {
                     0.0
                 };
+                // Off the device grid, Word's right-to-left words each start a
+                // text matrix. Other lines are one, so the stretch where they
+                // start moves the whole line: a word inside follows by the
+                // glyph advances, and stretching each one overshoots
+                // (cjk_fullwidth_opener_breaks).
+                let text_x = if line.rtl_paragraph || chunk.rtl_glyphs {
+                    writer_text_x(x, page_width)
+                } else {
+                    x + drawn_x(line_start.0) - line_start.0
+                };
                 // Emboss/imprint move the face off the pen position, which
                 // keeps the gray copy (see TextShadow::relief).
                 let (fx, fy) = match chunk.text_shadow {
-                    Some(ref sh) if sh.relief => (x - sh.offset_x, cy - sh.offset_y),
-                    _ => (x, cy),
+                    Some(ref sh) if sh.relief => (text_x - sh.offset_x, cy - sh.offset_y),
+                    _ => (text_x, cy),
                 };
 
                 let char_extras = mixed
                     .as_ref()
                     .and_then(|m| m.char_extras(chunk_idx, &chunk.text));
-                let grid_xs = leader_xs.or_else(|| grid.get(chunk_idx).and_then(|g| g.as_deref()));
+                let grid_xs = leader_xs.or_else(|| grid.get(chunk_idx));
                 // Scaled glyphs at their measured advances: Word's land 0.15pt
                 // from these on average in char-scale-widths and 0.20pt in a
                 // justified Calibri 85% document, 0.17 and 0.22pt from Tz's nominal
@@ -1726,11 +1952,16 @@ pub(super) fn render_paragraph_lines(
                         .iter()
                         .position(|f| f.char_to_gid.as_ref().is_some_and(|m| m.contains_key(&c)))
                 };
+                let face_of = |c: char| {
+                    fallback_idx(c)
+                        .map(|k| fallbacks[k])
+                        .or(primary_entry.copied())
+                };
                 let leader_char = leader_xs.and(chunk.leader);
                 let leader_face = leader_char.and_then(fallback_idx).map(|k| fallbacks[k]);
                 // The pen also moves by Tc, the letter spacing.
                 let tc = effective_cs * 1000.0 / chunk.font_size;
-                let placed = grid_xs.zip(primary_entry).map(|(xs, &primary)| {
+                let draw = if let Some((xs, &primary)) = grid_xs.zip(primary_entry) {
                     let entry = leader_face.unwrap_or(primary);
                     let glyph = |(i, ch): (usize, char), gx: &f32| {
                         let x =
@@ -1745,19 +1976,18 @@ pub(super) fn render_paragraph_lines(
                             face.char_width_1000(ch) + tc,
                         )
                     };
-                    let glyphs: Vec<_> = match leader_char {
-                        Some(c) => xs.iter().map(|gx| glyph((0, c), gx)).collect(),
-                        None => chunk
-                            .text
-                            .char_indices()
-                            .zip(xs)
-                            .map(|(ic, gx)| glyph(ic, gx))
-                            .collect(),
-                    };
-                    (entry, glyphs)
-                });
-                let draw = if let Some((entry, glyphs)) = placed {
-                    GlyphDraw::Placed(entry, glyphs)
+                    glyphs.clear();
+                    match leader_char {
+                        Some(c) => glyphs.extend(xs.iter().map(|gx| glyph((0, c), gx))),
+                        None => glyphs.extend(
+                            chunk
+                                .text
+                                .char_indices()
+                                .zip(xs)
+                                .map(|(ic, gx)| glyph(ic, gx)),
+                        ),
+                    }
+                    GlyphDraw::Placed(entry, &glyphs)
                 } else if let Some(extras) = char_extras {
                     GlyphDraw::Extras(extras)
                 } else if let Some(entry) = primary_entry.filter(|_| chunk.rtl_glyphs) {
@@ -1790,7 +2020,16 @@ pub(super) fn render_paragraph_lines(
                                 show_placed_faces(content, e, glyphs, chunk.font_size, None);
                             }
                             GlyphDraw::Rtl(e) => {
-                                show_rtl(content, e, text, chunk.font_size, effective_cs, false);
+                                let face = |c| face_of(c).unwrap_or(e);
+                                show_rtl(
+                                    content,
+                                    e,
+                                    &face,
+                                    text,
+                                    chunk.font_size,
+                                    effective_cs,
+                                    false,
+                                );
                             }
                             GlyphDraw::Kerned(e) => show_kerned(content, e, text, false),
                             GlyphDraw::Extras(_) | GlyphDraw::Fallbacks | GlyphDraw::Plain => {
@@ -1871,7 +2110,7 @@ pub(super) fn render_paragraph_lines(
                         match &draw {
                             GlyphDraw::Placed(_, glyphs) => {
                                 let mut pen = 0.0;
-                                for &(_, text, x, advance) in glyphs {
+                                for &(_, text, x, advance) in glyphs.iter() {
                                     show(&mut run, placed_move(&mut pen, x, advance), text);
                                 }
                             }
@@ -1912,7 +2151,7 @@ pub(super) fn render_paragraph_lines(
                     match draw {
                         GlyphDraw::Placed(entry, glyphs) => {
                             let trailing = boundary_space.then_some(" ");
-                            show_placed_faces(content, entry, &glyphs, chunk.font_size, trailing);
+                            show_placed_faces(content, entry, glyphs, chunk.font_size, trailing);
                         }
                         GlyphDraw::Extras(extras) => {
                             // Only the East Asian gaps widen: one Tc per segment, the
@@ -1945,10 +2184,11 @@ pub(super) fn render_paragraph_lines(
                             }
                         }
                         GlyphDraw::Rtl(entry) => {
-                            // ponytail: no CJK-fallback glyphs or kerning in right-to-left chunks
+                            // ponytail: no kerning in right-to-left chunks
                             show_rtl(
                                 content,
                                 entry,
+                                &|c| face_of(c).unwrap_or(entry),
                                 &chunk.text,
                                 chunk.font_size,
                                 effective_cs,
@@ -2013,6 +2253,7 @@ pub(super) fn render_paragraph_lines(
                     deco_w
                 };
                 if chunk.underline && underline_w > 0.0 {
+                    let (left, width) = drawn_span(x, underline_w);
                     let entry = pdf_name_to_entry.get(chunk.pdf_font.as_str()).copied();
                     let link = chunk.hyperlink_url.is_some();
                     let style = chunk.underline_style;
@@ -2020,9 +2261,9 @@ pub(super) fn render_paragraph_lines(
                         push_dashed_decoration(
                             &mut decorations,
                             (
-                                x,
+                                left,
                                 top,
-                                underline_w,
+                                width,
                                 th,
                                 chunk.underline_color.or(chunk.color),
                                 DecoKind::of(style, wave_anchor),
@@ -2040,12 +2281,13 @@ pub(super) fn render_paragraph_lines(
                     // centred on the single strike (17 corpus redlines, TNR,
                     // Arial, Calibri, Aptos, Gill Sans at 9.6–12pt).
                     let offsets: &[f32] = if chunk.dstrike { &[-1.0, 1.0] } else { &[0.0] };
+                    let (left, width) = drawn_span(x, deco_w);
                     for k in offsets {
                         push_decoration(
                             &mut decorations,
-                            x,
+                            left,
                             st_y + k * st_thick,
-                            deco_w,
+                            width,
                             st_thick,
                             chunk.color,
                         );
@@ -2063,7 +2305,7 @@ pub(super) fn render_paragraph_lines(
                         .filter(|prev| prev.url == url && (prev.rect.y1 - bottom).abs() < 1.0);
                     let link = match merged {
                         Some(prev) => {
-                            prev.rect.x2 = x + chunk.width;
+                            prev.rect.x2 = drawn_x(x + chunk.width);
                             prev
                         }
                         None => {
@@ -2074,7 +2316,7 @@ pub(super) fn render_paragraph_lines(
                                 None => "",
                             };
                             links.push(LinkAnnotation {
-                                rect: Rect::new(x, bottom, x + chunk.width, top),
+                                rect: Rect::new(drawn_x(x), bottom, drawn_x(x + chunk.width), top),
                                 url: url.to_string(),
                                 node,
                                 text: text.to_string(),
@@ -2082,7 +2324,10 @@ pub(super) fn render_paragraph_lines(
                             links.last_mut().unwrap()
                         }
                     };
-                    link.text.push_str(&chunk.text);
+                    match primary_entry {
+                        Some(e) => link.text.push_str(&e.unligated(&chunk.text)),
+                        None => link.text.push_str(&chunk.text),
+                    }
                     if chunk.space_after {
                         link.text.push(' ');
                     }
@@ -2129,6 +2374,7 @@ pub(super) fn render_paragraph_lines(
             let left = start.max(eff_margin);
             let w = (start + sp.width).min(line_right) - left;
             if w > 0.0 {
+                let (left, w) = drawn_span(left, w);
                 let entry = pdf_name_to_entry.get(sp.pdf_font.as_str()).copied();
                 for (top, th) in underline_lines(entry, sp.font_size, sp.style, false, y) {
                     push_dashed_decoration(
@@ -2160,19 +2406,22 @@ pub(super) fn render_paragraph_lines(
                     );
                 }
                 let box_x = chunk_abs_x(chunk_idx, chunk);
-                let box_bottom = raw_y + chunk.y_offset;
+                let (effect_top, effect_bottom) = chunk.inline_image_effect;
+                let box_bottom = raw_y + chunk.y_offset + effect_bottom;
+                let box_h = chunk.inline_image_height - effect_top - effect_bottom;
 
-                // The chunk box is the rotated frame's bounding box; draw the picture at
-                // its natural size centred in it, turned about that centre like Word.
+                // The chunk box holds the frame turned to the nearest quarter; draw the
+                // picture at its natural size centred on that frame, inside the effect
+                // extent, and turned about its own centre like Word.
                 let (w, h) = chunk.inline_image_size;
                 let x = box_x
                     + (chunk.width - w - chunk.inline_image_trim) / 2.0
                     + chunk.inline_image_effect_left;
-                let img_bottom = box_bottom + (chunk.inline_image_height - h) / 2.0;
+                let img_bottom = box_bottom + (box_h - h) / 2.0;
                 let thick = (chunk.font_size * 0.05).max(0.5);
                 let entry = pdf_name_to_entry.get(chunk.pdf_font.as_str());
                 if chunk.strikethrough {
-                    let mid = box_bottom + chunk.inline_image_height / 2.0;
+                    let mid = box_bottom + box_h / 2.0;
                     push_decoration(
                         &mut decorations,
                         box_x,
@@ -2211,16 +2460,17 @@ pub(super) fn render_paragraph_lines(
                         );
                     }
                 }
+                let banded = push_clip(content, effects_band);
                 let clipped = push_clip(content, picture_clip);
                 let turned = chunk.inline_image_rotation_deg.abs() > 0.01;
                 if turned {
                     content.save_state();
                     super::positioning::push_center_rotation(
                         content,
-                        box_x,
-                        box_bottom,
-                        chunk.width,
-                        chunk.inline_image_height,
+                        x,
+                        img_bottom,
+                        w,
+                        h,
                         chunk.inline_image_rotation_deg,
                     );
                 }
@@ -2244,22 +2494,31 @@ pub(super) fn render_paragraph_lines(
                     chunk.inline_image_clip.as_ref(),
                 );
 
-                if let Some(sc) = chunk.inline_image_stroke_color {
+                if let Some(outline) = chunk.inline_image_outline {
                     super::shape_path::stroke_image_border(
                         content,
                         x,
                         img_bottom,
                         w,
                         h,
-                        sc,
-                        chunk.inline_image_stroke_width,
+                        outline,
                         chunk.inline_image_clip.as_ref(),
                     );
                 }
+                super::color::draw_image_afterglow(
+                    content,
+                    chunk.inline_image_inner_shadow.as_ref(),
+                    chunk.inline_image_reflection.as_ref(),
+                    (x, img_bottom, w, h),
+                    chunk.inline_image_effect_xobjs.as_ref(),
+                );
                 if turned {
                     content.restore_state();
                 }
                 if clipped {
+                    content.restore_state();
+                }
+                if banded {
                     content.restore_state();
                 }
                 if let Some(lt) = link_tags.as_mut() {
@@ -2360,9 +2619,186 @@ pub(super) fn push_clip(content: &mut Content, rect: Option<(f32, f32, f32, f32)
     true
 }
 
+/// The paragraph box as a full-width clip (x, y, w, h): Word draws an inline
+/// picture with its effects inside the box of its paragraph, from the top of
+/// its space before to the foot of its own space after (the next paragraph's
+/// space before is outside), so a reflection below a picture alone on its
+/// line shows only as far as that spacing reaches. Online probes 2026-12-21,
+/// compat 14 and 15 alike. A paragraph split over pages clips each page's
+/// part, and header and footer paragraphs clip the same way; in a table cell
+/// the clip is the cell's box and in a text box the box itself, so effects
+/// pass over the paragraphs below there (inline-picture-effects-clip-contexts,
+/// 2026-12-22).
+pub(super) fn effects_band(page_width: f32, top: f32, bottom: f32) -> (f32, f32, f32, f32) {
+    (0.0, bottom, page_width, (top - bottom).max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbouring_chunks_with_one_gradient_share_its_shading() {
+        let gradient = |c: u8| {
+            Some(TextFill::Gradient {
+                stops: vec![([c, 0, 0], 0.0), ([0, 0, c], 1.0)],
+                angle_deg: 90.0,
+                opacity: None,
+            })
+        };
+        let chunks: Vec<WordChunk> = [
+            gradient(9),
+            gradient(9),
+            gradient(9),
+            None,
+            gradient(9),
+            gradient(5),
+        ]
+        .into_iter()
+        .map(|fill| WordChunk {
+            text_fill: fill,
+            ..WordChunk::blank("F1".into(), 12.0, 0.0, 10.0)
+        })
+        .collect();
+        assert_eq!(gradient_groups(&chunks), [0, 0, 0, 3, 4, 5]);
+    }
+
+    fn picture(extent: f32) -> crate::model::EmbeddedImage {
+        crate::model::EmbeddedImage {
+            id: 0,
+            is_ole_preview: false,
+            alt: None,
+            decorative: false,
+            data: Arc::new(Vec::new()),
+            format: crate::model::ImageFormat::Png,
+            pixel_width: 1,
+            pixel_height: 1,
+            display_width: 80.0,
+            display_height: 50.0,
+            trimmed_width: 0.0,
+            effect_left: 0.0,
+            jpeg_components: 3,
+            layout_extra_height: 2.0 * extent,
+            layout_extra_top: extent,
+            rotation_deg: 0.0,
+            outline: None,
+            shadow: None,
+            soft_edge: None,
+            glow: None,
+            inner_shadow: None,
+            reflection: None,
+            clip_geometry: None,
+            src_rect: None,
+            lum: None,
+            recolor: None,
+            alpha: None,
+        }
+    }
+
+    /// The operators and height of `images` as runs, one a line, the first
+    /// line's top at y 0.
+    fn draw_pictures(images: &[crate::model::EmbeddedImage]) -> (String, f32) {
+        let run = crate::model::Run::default();
+        let lines: Vec<TextLine> = images
+            .iter()
+            .map(|image| TextLine {
+                chunks: vec![WordChunk::image(
+                    "Im1",
+                    &run,
+                    0.0,
+                    image,
+                    None,
+                    String::new(),
+                )],
+                ..TextLine::default()
+            })
+            .collect();
+        // 11pt Arial: the first baseline 10pt below the line top.
+        let metrics = (10.0, 0.0);
+        let mut content = Content::new();
+        render_paragraph_lines(
+            &mut content,
+            &lines,
+            &Alignment::Left,
+            0.0,
+            0.0,
+            400.0,
+            -10.0,
+            12.65,
+            metrics,
+            lines.len(),
+            &mut Vec::new(),
+            0.0,
+            &HashMap::new(),
+            &mut Vec::new(),
+            &mut ChangeBars::default(),
+            RenderOpts::default(),
+        );
+        (
+            String::from_utf8(content.finish().to_vec()).unwrap(),
+            super::super::layout::lines_height(&lines, 12.65, metrics),
+        )
+    }
+
+    /// picture-connector-outline-compound's rows: Word draws the 50pt pictures
+    /// 1.5 and 4pt below their line tops, and gives the lines 53 and 58pt.
+    #[test]
+    fn inline_picture_sits_inside_its_effect_extent() {
+        let (ops, height) = draw_pictures(&[picture(1.5), picture(4.0)]);
+        assert_eq!(height, 111.0);
+        assert!(ops.contains("80 0 0 50 0 -51.5 cm"), "{ops}");
+        assert!(ops.contains("80 0 0 50 0 -107 cm"), "{ops}");
+    }
+
+    /// Where a run picture's centre is drawn, below and right of its line's
+    /// top left corner, and the line's height. `effect` is (l, t, r, b).
+    fn turned_picture(size: (f32, f32), deg: f32, effect: [f32; 4]) -> (f32, f32, f32) {
+        let [l, t, r, b] = effect;
+        let (ops, height) = draw_pictures(&[crate::model::EmbeddedImage {
+            display_width: size.0,
+            display_height: size.1,
+            trimmed_width: l + r,
+            effect_left: l,
+            layout_extra_top: t,
+            layout_extra_height: t + b,
+            rotation_deg: deg,
+            ..picture(0.0)
+        }]);
+        let mut matrices = ops.lines().filter_map(|l| l.strip_suffix(" cm")).map(|l| {
+            let n: Vec<f32> = l.split(' ').map(|v| v.parse().unwrap()).collect();
+            n
+        });
+        let (turn, place) = (matrices.next().unwrap(), matrices.next().unwrap());
+        let (x, y) = (place[4] + place[0] / 2.0, place[5] + place[3] / 2.0);
+        (
+            turn[0] * x + turn[2] * y + turn[4],
+            -(turn[1] * x + turn[3] * y + turn[5]),
+            height,
+        )
+    }
+
+    /// Word's export of a corpus document with two turned inline pictures at
+    /// the 72pt margins: centres at (243.72, 253.20) and, 1.07pt of line
+    /// spacing below the 244.5pt end of the line above, (274.50, 390.31); the
+    /// row under the first starts at 436.06.
+    #[test]
+    fn a_turned_pictures_effect_extent_counts_once() {
+        let close = |a: (f32, f32, f32), b: (f32, f32, f32)| {
+            assert!(
+                (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1 && (a.2 - b.2).abs() < 0.1,
+                "{a:?} {b:?}"
+            );
+        };
+        // Past 45° the frame lies across: 146.45 wide and 352.5 high.
+        close(
+            turned_picture((352.5, 146.45), 48.906, [98.525, 4.975, 98.525, 5.525]),
+            (171.72, 181.20, 363.0),
+        );
+        close(
+            turned_picture((363.0, 193.5), 163.361, [21.0, 48.0, 19.5, 48.0]),
+            (202.50, 144.75, 289.5),
+        );
+    }
 
     /// Calibri's post table; Word online probe values (`thick_underline`).
     fn calibri() -> FontEntry {

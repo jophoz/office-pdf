@@ -1,16 +1,20 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crate::fonts::FontEntry;
 
 use super::canvas::Content;
 use crate::display::StructType;
 
 use crate::model::{
-    EmbeddedImage, ImageReflection, LineSpacing, Paragraph, Run, SectionProperties, ShapeFill,
-    ShapeGeometry, Table, TextAnchor, Textbox,
+    EmbeddedImage, ImageReflection, LabelSuffix, LineSpacing, Paragraph, Run, SectionProperties,
+    ShapeFill, ShapeGeometry, Table, TextAnchor, Textbox,
 };
 
 use super::color::{ShapeText, fill_rgb, set_fill_alpha, stroke_rgb};
 use super::header_footer::resolve_tb_y_top;
-use super::helpers::align_offset;
+use super::helpers::{
+    align_offset, drops_space_after, effective_space_after, effective_space_before,
+};
 use super::layout::{
     LineGrid, LineOpts, LinkAnnotation, LinkTagger, RenderOpts, TextLine, build_lines,
     line_max_image_h, lines_height, picture_line_bottom, render_paragraph_lines,
@@ -78,14 +82,26 @@ fn image_block_height(img: &EmbeddedImage, tp: &Paragraph, ctx: &RenderContext) 
 /// and table-cell textboxes so a cell-anchored autofit box does not keep Word's
 /// 110.6pt default and paint over neighbouring shapes (japanese_land_development p1).
 pub(super) fn textbox_height(tb: &Textbox, ctx: &RenderContext) -> f32 {
-    if matches!(tb.auto_fit, crate::model::AutoFit::Shape) {
+    // Vertical text grows a fitted box's width instead (`textbox_width`).
+    if matches!(tb.auto_fit, crate::model::AutoFit::Shape) && tb.text_turn_deg() == 0.0 {
         let area_w = tb.text_area(0.0).0.max(0.0);
         let tmp_w = if tb.no_text_wrap { 10000.0 } else { area_w };
         let h = StoryPart::whole(tb).height(tmp_w, area_w, ctx);
-        h + tb.margin_top + tb.margin_bottom
+        h + tb.margin_top + tb.margin_bottom + wordart::shadow_growth(tb)
     } else {
         tb.height_pt
     }
+}
+
+/// A box's width: a fitted box of vertical text grows (or shrinks) across to
+/// its text and keeps its height (textbox-vertical-text box 13: 40pt grows to
+/// about 70pt from its left edge).
+pub(super) fn textbox_width(tb: &Textbox, ctx: &RenderContext) -> f32 {
+    if tb.text_turn_deg() == 0.0 || !matches!(tb.auto_fit, crate::model::AutoFit::Shape) {
+        return tb.width_pt;
+    }
+    let line_w = tb.text_area(tb.height_pt).0.max(0.0);
+    StoryPart::whole(tb).height(line_w, line_w, ctx) + tb.margin_left + tb.margin_right
 }
 
 /// The part of a story a box shows: its paragraphs and the tables among
@@ -165,7 +181,13 @@ impl<'t> StoryPart<'t> {
         let paras: f32 = self
             .paragraphs
             .iter()
-            .map(|tp| tp.space_before + paragraph_body_height(tp, text_w, ctx) + tp.space_after)
+            .enumerate()
+            .map(|(i, tp)| {
+                let prev = i.checked_sub(1).map(|j| &self.paragraphs[j]);
+                effective_space_before(tp, prev)
+                    + paragraph_body_height(tp, text_w, ctx)
+                    + effective_space_after(tp, self.paragraphs.get(i + 1))
+            })
             .sum();
         let tables: f32 = self
             .tables
@@ -194,13 +216,23 @@ pub(super) fn anchor_offset(
     }
 }
 
+/// A label followed by nothing or a space puts the text right after it, as
+/// in the body (pediatric_triage's `suff nothing` Symbol bullets: Word
+/// starts "History/Physical" 5.0pt past the bullet, its advance at 11pt).
+fn untabbed_label_hanging(tp: &Paragraph, fonts: &HashMap<String, FontEntry>) -> Option<f32> {
+    (!tp.list_label.is_empty() && tp.list_label_suff != LabelSuffix::Tab)
+        .then(|| super::list_label::text_hanging(tp, 0.0, fonts))
+}
+
 /// A textbox paragraph's height without its spacing, at text width `text_w`.
 fn paragraph_body_height(tp: &Paragraph, text_w: f32, ctx: &RenderContext) -> f32 {
     if let Some(img) = box_block_image(tp, ctx) {
         return image_block_height(img, tp, ctx);
     }
     let tw = (text_w - tp.indent_left - tp.indent_right).max(1.0);
-    let hang = if !tp.list_label.is_empty() {
+    let hang = if let Some(hang) = untabbed_label_hanging(tp, ctx.fonts) {
+        hang
+    } else if !tp.list_label.is_empty() {
         match tp.num_level_tab_stop {
             Some(nts)
                 if nts < tp.indent_left && (tp.indent_left - tp.indent_hanging).abs() < 0.5 =>
@@ -216,7 +248,22 @@ fn paragraph_body_height(tp: &Paragraph, text_w: f32, ctx: &RenderContext) -> f3
         -tp.indent_first_line
     };
     let laid = layout_box_paragraph(tp, &tp.runs, tw, hang, ctx);
-    lines_height(&laid.lines, laid.line_h, laid.metrics)
+    lines_height(&laid.lines, laid.line_h, laid.metrics) + laid.label_boost
+}
+
+/// How far a list label reaching above the text lowers a box paragraph's
+/// first baseline; the paragraph grows by as much and the lines below keep
+/// their pitch, as in the body and table cells (pediatric_triage: 11pt
+/// Symbol bullets in its Calibri boxes step 14.0pt to the bullet line, 13.5
+/// to its wrapped second line).
+fn box_label_boost(
+    tp: &Paragraph,
+    fonts: &HashMap<String, FontEntry>,
+    ls: LineSpacing,
+    (fs, lhr, ar): (f32, Option<f32>, Option<f32>),
+) -> f32 {
+    let line_h = resolve_line_h(ls, fs, lhr);
+    (super::label_boosted_line_h(tp, fonts, line_h, ls, fs, lhr, ar) - line_h).max(0.0)
 }
 
 /// A textbox paragraph's lines as they render, pictures included: a
@@ -227,6 +274,9 @@ struct BoxParagraph {
     line_h: f32,
     font_size: f32,
     first_ascent: f32,
+    /// How far the list label lowers the first baseline (in `first_ascent`)
+    /// and lengthens the paragraph beyond its lines.
+    label_boost: f32,
     /// (ascent, descent) for picture lines, see `inline_line_advance`.
     metrics: (f32, f32),
     /// The page grid the lines are drawn on.
@@ -243,6 +293,7 @@ fn layout_box_paragraph(
     let ls = tp.line_spacing.unwrap_or(ctx.doc_line_spacing);
     let exact = matches!(ls, LineSpacing::Exact(_));
     let inline_imgs = super::layout::run_image_map(runs, ctx.textbox_image_names);
+    let inline_effects = super::layout::run_image_map(runs, ctx.effect_textbox_names);
     let mut lines = build_lines(
         runs,
         ctx,
@@ -250,6 +301,7 @@ fn layout_box_paragraph(
         ctx.cjk(true, tp),
         &LineOpts {
             inline_images: Some(&inline_imgs),
+            effects: Some(&inline_effects),
             tab_stops: &tp.tab_stops,
             indent_left: tp.indent_left,
             indent_right: tp.indent_right,
@@ -294,6 +346,12 @@ fn layout_box_paragraph(
         super::size_mark_line(&mut lines, tp, runs, ls, lhr, ctx.fonts);
         super::size_tab_mark_line(&mut lines, tp, ls, lhr, ctx.fonts);
     }
+    let label_boost = if lines.is_empty() {
+        0.0
+    } else {
+        box_label_boost(tp, ctx.fonts, ls, (fs, lhr, ar))
+    };
+    let first_ascent = first_ascent + label_boost;
     let descent = if inline_imgs.is_empty() {
         0.0
     } else {
@@ -316,16 +374,20 @@ fn layout_box_paragraph(
         line_h,
         font_size: fs,
         first_ascent,
+        label_boost,
         metrics: (picture_ascent, descent),
-        grid: LineGrid::new(
-            ctx.page_height.get(),
-            first_ascent,
-            ls,
-            line_h,
-            fs * lhr.unwrap_or(1.2),
-            text_ascent,
-            tp.space_after,
-        ),
+        grid: LineGrid {
+            label_boost,
+            ..LineGrid::new(
+                ctx.page_height.get(),
+                first_ascent,
+                ls,
+                line_h,
+                fs * lhr.unwrap_or(1.2),
+                text_ascent,
+                tp.space_after,
+            )
+        },
     }
 }
 
@@ -386,6 +448,31 @@ fn blocks_fitting(
 }
 
 /// An effect raster over `frame` (x, bottom, w, h) grown by `pad` on every side.
+/// A shape's `a:outerShdw` under the box `frame` (x, bottom, w, h): Word
+/// exports it as a masked picture of the shape (mechanical_engineering_
+/// programme_spec's boxes: black at 40%, 6pt down-left, no blur). Draw it
+/// before anything else the shape draws.
+/// ponytail: filled shapes only; an unfilled one shadows its outline and text
+/// in Word.
+pub(super) fn draw_shape_shadow(
+    content: &mut Content,
+    tb: &Textbox,
+    frame: (f32, f32, f32, f32),
+    ctx: &RenderContext,
+) {
+    let Some(shadow) = tb
+        .shadow
+        .as_ref()
+        .filter(|_| tb.fill.is_some() || tb.picture_fill.is_some())
+    else {
+        return;
+    };
+    let (x, y, w, h) = frame;
+    let (name, pad) = ctx.shape_rasters.borrow_mut().shadow(tb, (w, h), shadow);
+    let at = (x + shadow.offset_x, y - shadow.offset_y, w, h);
+    draw_padded_raster(content, &name, at, pad);
+}
+
 fn draw_padded_raster(
     content: &mut Content,
     name: &str,
@@ -456,17 +543,48 @@ pub(super) fn stroke_textbox_outline(
         return;
     };
     content.save_state();
-    content.set_line_width(tb.stroke_width);
     if !tb.stroke_dash.is_empty() {
         content.set_dash_pattern(tb.stroke_dash.iter().map(|d| d * tb.stroke_width), 0.0);
     }
     stroke_rgb(content, stroke);
-    if tb.shape_type.preset.as_deref() == Some("rect") && tb.shape_type.custom.is_none() {
-        content.rect(x, y, width, height);
-    } else {
-        super::shape_path::draw_shape_stroke_path(content, x, y, width, height, &tb.shape_type);
+    let is_rect = tb.shape_type.preset.as_deref() == Some("rect") && tb.shape_type.custom.is_none();
+    // Each line of a compound outline strokes the geometry grown by its
+    // offset: exact for a rectangle (Word's own rings), and for curves close
+    // to the offset outline Word flattens.
+    // An open path (an elbow connector) has no inside to grow from: each
+    // line runs parallel to it instead, mitred at the corners.
+    let open = (tb.stroke_compound != crate::model::CompoundLine::Single)
+        .then(|| super::shape_path::open_stroke_polylines(&tb.shape_type, width, height))
+        .flatten();
+    for &(offset, thickness) in tb.stroke_compound.lines() {
+        let o = offset * tb.stroke_width;
+        content.set_line_width(thickness * tb.stroke_width);
+        if let Some(lines) = &open {
+            // Where a curve is tighter than the offset, the parallel line
+            // folds back on itself; a low limit keeps those folds from
+            // stroking into spikes while right-angle elbows stay mitred.
+            content.set_miter_limit(2.0);
+            for line in lines {
+                let shifted = super::shape_path::offset_polyline(line, o);
+                for (i, &(px, py)) in shifted.iter().enumerate() {
+                    if i == 0 {
+                        content.move_to(x + px, y + py);
+                    } else {
+                        content.line_to(x + px, y + py);
+                    }
+                }
+            }
+            content.stroke();
+            continue;
+        }
+        let (x, y, width, height) = (x - o, y - o, width + 2.0 * o, height + 2.0 * o);
+        if is_rect {
+            content.rect(x, y, width, height);
+        } else {
+            super::shape_path::draw_shape_stroke_path(content, x, y, width, height, &tb.shape_type);
+        }
+        content.stroke();
     }
-    content.stroke();
     content.restore_state();
 }
 
@@ -496,6 +614,7 @@ pub(super) fn render_single_textbox(
     slot_top: f32,
     content: &mut Content,
     gradient_specs: &mut Vec<GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
     ctx: &RenderContext,
     page_links: &mut Vec<LinkAnnotation>,
     // Tags its text, otherwise an artifact, in a Sect hoisted after the anchor
@@ -514,14 +633,16 @@ pub(super) fn render_single_textbox(
         return;
     }
     let sect = tags.hoist(StructType::Sect, tb.anchor_seq);
+    let tb_w = textbox_width(tb, ctx);
     let tb_x = resolve_h_position(
         tb.h_relative_from,
         &tb.h_position,
-        tb.h_span(),
+        tb.effect_extent.horizontal(tb_w),
         sp,
         col_x,
         col_w,
         text_width,
+        ctx.sheet(page),
     );
     let tb_height = textbox_height(tb, ctx);
     let story = story_window(tb, tb_height, ctx);
@@ -534,34 +655,34 @@ pub(super) fn render_single_textbox(
     );
     log::debug!(
         "TEXTBOX x={tb_x:.1} top={tb_y_top:.1} w={:.1} h={tb_height:.1} rot={} paras={}",
-        tb.width_pt,
+        tb_w,
         tb.rotation_deg,
         story.paragraphs.len()
     );
-    let rotated = rotate_about_center(
-        content,
-        tb.rotation_deg,
-        tb_x,
-        tb_y_top,
-        tb.width_pt,
-        tb_height,
-    );
-    let grid_shift = (!rotated).then(|| ctx.valign_offsets.get(page).copied().unwrap_or(0.0));
+    let rotated = rotate_about_center(content, tb.rotation_deg, tb_x, tb_y_top, tb_w, tb_height);
+    let warped = tb
+        .text_warp
+        .as_ref()
+        .is_some_and(|w| w.preset != "textNoShape");
+    // Vertical text lays out in the turned frame and is drawn turned back
+    // onto the box.
+    let turn = tb.text_turn_deg();
+    let grid_shift =
+        (!rotated && turn == 0.0).then(|| ctx.valign_offsets.get(page).copied().unwrap_or(0.0));
+    let _frame = grid_shift.is_none().then(|| ctx.turned_frame());
 
-    let frame = (tb_x, tb_y_top - tb_height, tb.width_pt, tb_height);
+    let frame = (tb_x, tb_y_top - tb_height, tb_w, tb_height);
+    let (tx, ty_top, tw, th) = tb.text_frame(tb_x, tb_y_top, tb_w, tb_height);
+    let [ml, mr, mt, mb] = tb.insets();
     // Lay text out within the shape's text rectangle (e.g. an arrow's body,
     // not its head). For plain rectangles this is the full box, so non-shape
     // textboxes are unaffected. Body-margin insets apply within the text rect.
-    let (txt_l, txt_b, txt_w, txt_h) = super::shape_path::shape_text_rect(
-        &tb.shape_type,
-        tb.width_pt,
-        tb_height,
-    )
-    .unwrap_or((0.0, 0.0, tb.width_pt, tb_height));
-    let text_top = tb_y_top - tb_height + txt_b + txt_h;
+    let (txt_l, txt_b, txt_w, txt_h) =
+        super::shape_path::shape_text_rect(&tb.shape_type, tw, th).unwrap_or((0.0, 0.0, tw, th));
+    let text_top = ty_top - th + txt_b + txt_h;
 
-    let content_x = tb_x + txt_l + tb.margin_left;
-    let natural_w = (txt_w - tb.margin_left - tb.margin_right).max(0.0);
+    let content_x = tx + txt_l + ml;
+    let natural_w = (txt_w - ml - mr).max(0.0);
     // no_text_wrap uses a huge width for line-breaking to prevent wrapping,
     // but alignment still uses the natural textbox width
     let content_w = if tb.no_text_wrap { 10000.0 } else { natural_w };
@@ -573,32 +694,34 @@ pub(super) fn render_single_textbox(
             .paragraphs
             .iter()
             .any(|tp| exact_picture_line(tp, ctx));
-    let warped = tb
-        .text_warp
-        .as_ref()
-        .is_some_and(|w| w.preset != "textNoShape");
-    let inner_bottom = tb_y_top - tb_height + txt_b + tb.margin_bottom;
-    let inner_h = (text_top - tb.margin_top - inner_bottom).max(0.0);
+    let inner_bottom = ty_top - th + txt_b + mb;
+    let inner_h = (text_top - mt - inner_bottom).max(0.0);
     let picture_clip =
         (needs_clip && !tb.in_group).then_some((content_x, inner_bottom, natural_w, inner_h));
 
-    let available = txt_h - tb.margin_top - tb.margin_bottom;
+    let available = txt_h - mt - mb;
     let anchor_offset = anchor_offset(tb, &story, content_w, natural_w, available, ctx);
-    let text_start = text_top - tb.margin_top - anchor_offset;
+    let text_start = text_top - mt - anchor_offset;
 
-    // For fixed-size textboxes, stop rendering content below the textbox bounds
-    let clip_bottom = needs_clip.then_some(tb_y_top - tb_height);
     let box_text = BoxText {
         story: &story,
         content_x,
         content_w,
         align_w,
         start_y: text_start,
-        clip_bottom,
+        stop_below: needs_clip.then_some(0.0),
         hf_sub: None,
         picture_clip,
         grid_shift,
     };
+    // Only the tagged pass needs the overflow; the glow, shadow and
+    // reflection passes would draw it clipped away.
+    let ghost_text = BoxText {
+        stop_below: needs_clip.then_some(tb_y_top - tb_height),
+        ..box_text
+    };
+
+    draw_shape_shadow(content, tb, frame, ctx);
 
     // Word paints the reflection first: its mirrored glow lies under the
     // shape's own glow.
@@ -610,14 +733,16 @@ pub(super) fn render_single_textbox(
         // The text as drawn, read back: only layout knows where its glyphs
         // go. ponytail: warped text, tables and list labels are left out.
         let mut text = ShapeText::default();
-        if !warped {
+        // ponytail: vertical text's mirror is left out, as warped text's is.
+        if !warped && turn == 0.0 {
             let mut drawn = Content::recorded();
             render_textbox_paragraphs(
-                &box_text,
+                &ghost_text,
                 TextPass::ghost((0.0, 0.0), None, &mut Vec::new()),
                 &mut drawn,
                 ctx,
                 &mut Vec::new(),
+                change_bars,
             );
             text.layers = super::display_list::filled_outlines(
                 ctx.fonts,
@@ -678,38 +803,57 @@ pub(super) fn render_single_textbox(
         draw_padded_raster(content, &name, frame, pad);
     } else {
         if let Some(ref fill) = tb.fill {
+            if let Some(alpha) = tb.fill_alpha {
+                content.save_state();
+                set_fill_alpha(content, alpha, alpha_states);
+            }
             render_shape_fill(
                 content,
                 fill,
                 tb_x,
                 tb_y_top - tb_height,
-                tb.width_pt,
+                tb_w,
                 tb_height,
                 &tb.shape_type,
                 gradient_specs,
             );
+            if tb.fill_alpha.is_some() {
+                content.restore_state();
+            }
         }
         render_picture_fill(content, tb, frame, ctx);
 
-        stroke_textbox_outline(
-            content,
-            tb,
-            tb_x,
-            tb_y_top - tb_height,
-            tb.width_pt,
-            tb_height,
-        );
+        stroke_textbox_outline(content, tb, tb_x, tb_y_top - tb_height, tb_w, tb_height);
     }
 
+    let turned = rotate_about_center(content, turn, tx, ty_top, tw, th);
     if needs_clip {
         content.save_state();
-        content.rect(tb_x, tb_y_top - tb_height, tb.width_pt, tb_height);
+        content.rect(tx, ty_top - th, tw, th);
         content.clip_nonzero();
         content.end_path();
     }
 
     // Text warp: render glyphs as warped paths instead of normal text
-    if warped && wordart::render_wordart(tb, content, ctx.fonts, tb_x, tb_y_top, align_w) {
+    let inner = wordart::WarpRect {
+        x: content_x,
+        top: text_top - tb.margin_top,
+        w: natural_w,
+        h: inner_h,
+    };
+    if warped
+        && wordart::render_wordart(
+            tb,
+            content,
+            ctx.fonts,
+            wordart::WarpRect::of(tb, inner, tb_x, tb_y_top),
+            wordart::WarpPaint {
+                gradient_specs: &mut *gradient_specs,
+                alpha_states: Some(&mut *alpha_states),
+            },
+            Some((tb_x, tb_y_top, align_w)),
+        )
+    {
         // The outlines stay artifacts; the text reads as one P (Word:
         // Sect > P with the text).
         let p = tags.add(sect, StructType::P);
@@ -730,7 +874,7 @@ pub(super) fn render_single_textbox(
     // and a standalone box's pictures to the text area, insets on all sides
     // (a group draws them out to the box's left and right edges).
     if needs_clip {
-        content.rect(tb_x, inner_bottom, tb.width_pt, inner_h);
+        content.rect(tx, inner_bottom, tw, inner_h);
         content.clip_nonzero();
         content.end_path();
     }
@@ -745,22 +889,19 @@ pub(super) fn render_single_textbox(
         content.set_line_join(pdf_writer::types::LineJoinStyle::RoundJoin);
         content.set_text_rendering_mode(pdf_writer::types::TextRenderingMode::Stroke);
         let pass = TextPass::ghost((0.0, 0.0), None, &mut discard_links);
-        render_textbox_paragraphs(&box_text, pass, content, ctx, gradient_specs);
+        render_textbox_paragraphs(&ghost_text, pass, content, ctx, gradient_specs, change_bars);
         content.restore_state();
     }
 
     // Shadow pass: render all text offset by shadow distance in shadow color
     if let Some(shadow) = wordart::find_text_shadow(tb) {
         content.save_state();
-        let [sr, sg, sb] = shadow.color;
-        let shadow_color = [
-            (sr as f32 * shadow.alpha) as u8,
-            (sg as f32 * shadow.alpha) as u8,
-            (sb as f32 * shadow.alpha) as u8,
-        ];
+        if shadow.alpha < 1.0 {
+            set_fill_alpha(content, shadow.alpha, alpha_states);
+        }
         let offset = (shadow.offset_x, shadow.offset_y);
-        let pass = TextPass::ghost(offset, Some(shadow_color), &mut discard_links);
-        render_textbox_paragraphs(&box_text, pass, content, ctx, gradient_specs);
+        let pass = TextPass::ghost(offset, Some(shadow.color), &mut discard_links);
+        render_textbox_paragraphs(&ghost_text, pass, content, ctx, gradient_specs, change_bars);
         content.restore_state();
     }
 
@@ -771,9 +912,12 @@ pub(super) fn render_single_textbox(
         links: page_links,
         tag: Some(StoryTag { tags, page, sect }),
     };
-    render_textbox_paragraphs(&box_text, pass, content, ctx, gradient_specs);
+    render_textbox_paragraphs(&box_text, pass, content, ctx, gradient_specs, change_bars);
 
     if needs_clip {
+        content.restore_state();
+    }
+    if turned {
         content.restore_state();
     }
     if rotated {
@@ -825,7 +969,11 @@ pub(super) struct BoxText<'a> {
     pub(super) content_w: f32,
     pub(super) align_w: f32,
     pub(super) start_y: f32,
-    pub(super) clip_bottom: Option<f32>,
+    /// Text past a fixed-size box's bottom is still laid out, clipped out of
+    /// sight, until it runs off the page: Word extracts and tags it
+    /// (wine_viticulture's address line) and drops only what falls below the
+    /// page (air_pollution's last lines).
+    pub(super) stop_below: Option<f32>,
     pub(super) hf_sub: Option<&'a super::table_layout::HfSubstitution<'a>>,
     /// (x, y, w, h) a paragraph holding a picture is clipped to.
     pub(super) picture_clip: Option<(f32, f32, f32, f32)>,
@@ -871,6 +1019,7 @@ pub(super) fn render_textbox_paragraphs(
     content: &mut Content,
     ctx: &RenderContext,
     gradient_specs: &mut Vec<GradientSpec>,
+    change_bars: &mut super::layout::ChangeBars,
 ) {
     let BoxText {
         story,
@@ -878,7 +1027,7 @@ pub(super) fn render_textbox_paragraphs(
         content_w,
         align_w,
         start_y,
-        clip_bottom,
+        stop_below,
         hf_sub,
         picture_clip,
         grid_shift,
@@ -897,7 +1046,7 @@ pub(super) fn render_textbox_paragraphs(
         for (_, table) in story.tables.iter().filter(|(at, _)| *at == tp_idx) {
             cursor_y -= prev_space_after;
             prev_space_after = 0.0;
-            if clip_bottom.is_some_and(|bottom| cursor_y < bottom) {
+            if stop_below.is_some_and(|bottom| cursor_y < bottom) {
                 return;
             }
             let layout = TextboxTable::layout(table, align_w, ctx, hf_sub);
@@ -910,6 +1059,7 @@ pub(super) fn render_textbox_paragraphs(
                     content,
                     ctx,
                     gradient_specs,
+                    change_bars,
                     links,
                     tag,
                     hf_sub,
@@ -925,10 +1075,19 @@ pub(super) fn render_textbox_paragraphs(
         let inter_gap = if tp_idx == 0 {
             tp.space_before
         } else {
-            prev_space_after.max(tp.space_before)
+            let prev = story
+                .tables
+                .iter()
+                .all(|(at, _)| *at != tp_idx)
+                .then(|| &story.paragraphs[tp_idx - 1]);
+            let after = if prev.is_some_and(|p| drops_space_after(p, Some(tp))) {
+                0.0
+            } else {
+                prev_space_after
+            };
+            after.max(effective_space_before(tp, prev))
         };
-        // Stop rendering when content overflows the textbox bounds
-        if let Some(bottom) = clip_bottom
+        if let Some(bottom) = stop_below
             && cursor_y - inter_gap < bottom
         {
             break;
@@ -948,7 +1107,9 @@ pub(super) fn render_textbox_paragraphs(
         let para_tag = tag_nodes.map(|(_, text)| text);
         let tp_text_w = (content_w - tp.indent_left - tp.indent_right).max(1.0);
         let tp_align_w = (align_w - tp.indent_left - tp.indent_right).max(1.0);
-        let text_hanging = if !tp.list_label.is_empty() {
+        let text_hanging = if let Some(hang) = untabbed_label_hanging(tp, ctx.fonts) {
+            hang
+        } else if !tp.list_label.is_empty() {
             if let Some(nts) = tp.num_level_tab_stop {
                 (tp.indent_left - nts).max(0.0)
             } else if tp.indent_first_line > 0.0 && tp.indent_hanging == 0.0 {
@@ -974,7 +1135,12 @@ pub(super) fn render_textbox_paragraphs(
                     + x_offset
                     + align_offset(tp.alignment, (tp_align_w - img.box_width()).max(0.0))
                     + img.effect_left;
-                let img_y = cursor_y - inter_gap - foot_drop - img.display_height - y_offset;
+                let img_y = cursor_y
+                    - inter_gap
+                    - foot_drop
+                    - img.layout_extra_top
+                    - img.display_height
+                    - y_offset;
                 // The paragraph's P stays empty and the picture follows it as
                 // a Figure in the Sect, as in the body.
                 let figure = tag.as_mut().filter(|_| !img.decorative);
@@ -983,6 +1149,15 @@ pub(super) fn render_textbox_paragraphs(
                     tags.begin(content, *page, figure);
                 }
                 let clipped = super::layout::push_clip(content, picture_clip);
+                let rect = (img_x, img_y, img.display_width, img.display_height);
+                let img_fx = ctx.effect_textbox_names.get(&img.id);
+                super::color::draw_image_halo(
+                    content,
+                    img.shadow.as_ref(),
+                    img.glow.as_ref(),
+                    rect,
+                    img_fx,
+                );
                 super::shape_path::render_image_with_clip(
                     content,
                     pdf_name,
@@ -991,6 +1166,24 @@ pub(super) fn render_textbox_paragraphs(
                     img.display_width,
                     img.display_height,
                     img.clip_geometry.as_ref(),
+                );
+                if let Some(outline) = img.outline {
+                    super::shape_path::stroke_image_border(
+                        content,
+                        img_x,
+                        img_y,
+                        img.display_width,
+                        img.display_height,
+                        outline,
+                        img.clip_geometry.as_ref(),
+                    );
+                }
+                super::color::draw_image_afterglow(
+                    content,
+                    img.inner_shadow.as_ref(),
+                    img.reflection.as_ref(),
+                    rect,
+                    img_fx,
                 );
                 if clipped {
                     content.restore_state();
@@ -1020,6 +1213,7 @@ pub(super) fn render_textbox_paragraphs(
             line_h: tb_line_h,
             font_size: tb_fs,
             first_ascent,
+            label_boost,
             metrics: tb_metrics,
             grid,
         } = layout_box_paragraph(tp, runs, tp_text_w, text_hanging, ctx);
@@ -1036,6 +1230,7 @@ pub(super) fn render_textbox_paragraphs(
             shift: shift - y_offset,
             ..grid
         });
+        let page_width = ctx.page_width.get();
         let label_baseline = super::layout::first_drawn_baseline(
             tb_baseline,
             &tb_lines,
@@ -1050,7 +1245,15 @@ pub(super) fn render_textbox_paragraphs(
         let draw_label = |content: &mut Content| {
             if render_labels {
                 let label_x = content_x + tp.indent_left - tp.indent_hanging;
-                render_list_label(content, tp, ctx.fonts, label_x, label_baseline, tb_fs);
+                render_list_label(
+                    content,
+                    tp,
+                    ctx.fonts,
+                    label_x,
+                    label_baseline,
+                    tb_fs,
+                    page_width,
+                );
             }
         };
         match tag.as_mut().zip(tag_nodes) {
@@ -1076,6 +1279,7 @@ pub(super) fn render_textbox_paragraphs(
             text_hanging,
             ctx.fonts,
             gradient_specs,
+            change_bars,
             RenderOpts {
                 link_tags: tag
                     .as_mut()
@@ -1083,13 +1287,64 @@ pub(super) fn render_textbox_paragraphs(
                     .map(|(StoryTag { tags, page, .. }, p)| LinkTagger::new(tags, *page, p)),
                 picture_clip,
                 line_grid: grid,
+                page_width,
                 ..Default::default()
             },
         );
         if para_tag.is_some() {
             Tags::end(content);
         }
-        cursor_y -= inter_gap + lines_height(&tb_lines, tb_line_h, tb_metrics);
+        cursor_y -= inter_gap + lines_height(&tb_lines, tb_line_h, tb_metrics) + label_boost;
         prev_space_after = tp.space_after;
+    }
+}
+
+#[cfg(test)]
+mod label_suffix_tests {
+    use super::*;
+
+    #[test]
+    fn untabbed_label_puts_the_text_right_after_it() {
+        let fonts = HashMap::from([("Symbol".to_string(), FontEntry::stub())]);
+        let para = |suff| Paragraph {
+            list_label: "\u{2022}".into(),
+            list_label_font: Some("Symbol".into()),
+            list_label_font_size: Some(10.0),
+            list_label_suff: suff,
+            ..Default::default()
+        };
+        // The stub's 500/1000 em bullet at 10pt is 5pt wide.
+        assert_eq!(
+            untabbed_label_hanging(&para(LabelSuffix::Nothing), &fonts),
+            Some(-5.0)
+        );
+        assert_eq!(
+            untabbed_label_hanging(&para(LabelSuffix::Tab), &fonts),
+            None
+        );
+    }
+
+    #[test]
+    fn symbol_bullet_lowers_the_first_box_baseline_by_its_extra_ascent() {
+        let symbol = FontEntry {
+            ascender_ratio: Some(1.005),
+            ..FontEntry::stub()
+        };
+        let fonts = HashMap::from([("Symbol".to_string(), symbol)]);
+        let para = |label: &str| Paragraph {
+            list_label: label.into(),
+            list_label_font: Some("Symbol".into()),
+            ..Default::default()
+        };
+        // Calibri 11 (ascent 0.9521, line 1.2207): the bullet reaches 0.58pt
+        // higher, Word's 14.0 bullet step against 13.5.
+        let calibri = (11.0, Some(1.2207), Some(0.9521));
+        let bullet = para("\u{2022}");
+        let boost = box_label_boost(&bullet, &fonts, LineSpacing::Auto(1.0), calibri);
+        assert!((boost - 0.582).abs() < 0.01, "{boost}");
+        let exact = box_label_boost(&bullet, &fonts, LineSpacing::Exact(14.0), calibri);
+        assert_eq!(exact, 0.0);
+        let plain = box_label_boost(&para(""), &fonts, LineSpacing::Auto(1.0), calibri);
+        assert_eq!(plain, 0.0);
     }
 }

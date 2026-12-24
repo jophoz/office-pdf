@@ -88,7 +88,7 @@ pub(super) fn size_lines_by_own_runs(
         for c in line
             .chunks
             .iter()
-            .filter(|c| c.math.is_none() && !c.text.trim().is_empty())
+            .filter(|c| c.math.is_none() && (c.form_field || !c.text.trim().is_empty()))
         {
             let Some(entry) = by_pdf_name.get(c.pdf_font.as_str()) else {
                 continue;
@@ -205,7 +205,7 @@ pub(super) fn line_text_box(
 ) -> Option<(f32, f32)> {
     line.chunks
         .iter()
-        .filter(|c| c.math.is_none() && !c.text.trim().is_empty())
+        .filter(|c| c.math.is_none() && (c.form_field || !c.text.trim().is_empty()))
         .filter_map(|c| {
             let entry = by_pdf_name.get(c.pdf_font.as_str())?;
             let (above, below) =
@@ -293,7 +293,7 @@ fn align_metrics(c: &WordChunk, by_pdf_name: &FastMap<&str, &FontEntry>) -> Opti
 /// sits where the baseline would under exact spacing (0.8 × the height). A
 /// multiple adds the text's extra leading below; an at-least minimum adds
 /// its slack above, under bottom alignment below. On a line grid the line
-/// takes the whole cells it needs (`picture_grid_cells`) with its content
+/// takes the whole cells it needs (`grid_cells`) with its content
 /// centred in them, whatever the alignment. Lines without a picture keep
 /// their box; only the shorter runs move.
 fn align_line(
@@ -420,7 +420,7 @@ fn align_line(
     let natural = above + below;
     let (advance, at) = match (grid, line_spacing) {
         (Some((pitch, _)), ls) => {
-            let cells = picture_grid_cells(natural, pitch);
+            let cells = grid_cells(natural, pitch);
             let advance = match ls {
                 LineSpacing::Auto(m) => cells.max(m * pitch),
                 _ => cells,
@@ -549,7 +549,7 @@ pub(super) fn is_text_empty(runs: &[Run]) -> bool {
 pub(super) fn line_max_image_h(line: &TextLine) -> f32 {
     line.chunks
         .iter()
-        .map(|c| c.inline_image_height + c.inline_image_extra_height)
+        .map(|c| c.inline_image_height)
         .fold(0.0f32, f32::max)
 }
 
@@ -729,18 +729,60 @@ pub(super) fn rule_on_grid(y: f32, page_top: f32, band: f32) -> f32 {
     page_top - writer_stretched(top_edge + band / 2.0, page_top)
 }
 
+/// Where Word draws a vertical rule of width `band` on the column boundary
+/// `x` of a table laid out from `origin` (its page column, text box or host
+/// cell), or the end of a horizontal one (`band` 0), stretched over the page
+/// width (case193's column rules at 172.08 and 272.13 for grid lines at 172
+/// and 272 on A4). Word puts the origin and the boundary's offset from it on
+/// the 0.25pt grid apart and centres the band on that grid line, an odd
+/// band's extra cell to the left; a horizontal rule ends on the line:
+/// lithuanian_income_tax_committee's 0.75pt rule 5.4pt left of a 57.6pt
+/// margin covers 51.5-52.25, not 51.75-52.5 as from rounding 52.2.
+pub(super) fn rule_x_on_grid(x: f32, origin: f32, page_width: f32, band: f32) -> f32 {
+    let cells = |v: f32| v as f64 * 4.0;
+    // 1e-3 keeps float noise in a half cell or a whole band from rounding the wrong way.
+    let edge = (cells(origin) + 0.5).floor() + (cells(x - origin) + 0.5 + 1e-3).floor();
+    let half_band = if band > 0.0 {
+        (cells(band) / 2.0 - 1e-3).ceil()
+    } else {
+        0.0
+    };
+    let left_edge = ((edge - half_band) / 4.0) as f32;
+    writer_stretched(left_edge, page_width) + band / 2.0
+}
+
 /// How far below the page top Word's PDF writer puts a baseline or rule the
 /// layout drew `y` below it: it stretches the page by one grid cell (0.25pt)
 /// over its height, the page first rounded to the grid (A4's 841.9pt box is
 /// 842), so a line 700pt down an A4 page lands 0.21pt lower (Word for Mac
 /// probes, fixture line-grid: 1pt lines down pages 500-1000pt tall). Pictures
-/// keep their place (case181's header pictures).
+/// keep their place (case181's header pictures). It stretches x the same way
+/// over the page width, from the left edge (probes at eight page widths,
+/// 300-1584pt: lines and table rules within 0.03pt).
 fn writer_stretched(y: f32, page_height: f32) -> f32 {
     let page = quarter_pt(page_height);
     if page <= 0.25 {
         return y;
     }
     y * page / (page - 0.25)
+}
+
+/// Where the writer starts text whose device place is `x` points from the page's
+/// left edge: stretched like a baseline, then set on steps of a tenth of a
+/// device pixel (0.025pt), the next one from 0.44 of a step on. Over the
+/// fixture references that places 97-98% of the text starts of A4, Letter and
+/// the other widths alike (plain rounding: 90-97%); the rest are one step off,
+/// within 2pt of where the step changes.
+pub(super) fn writer_text_x(x: f32, page_width: f32) -> f32 {
+    const STEP: f32 = 0.025;
+    let stretch = writer_stretched(x, page_width) - x;
+    x + (stretch / STEP + 0.56).floor() * STEP
+}
+
+/// Where a list label or line number laid out at `x` is drawn: on the device
+/// grid, then as `writer_text_x`.
+pub(super) fn drawn_text_x(x: f32, page_width: f32) -> f32 {
+    writer_text_x(quarter_pt(x), page_width)
 }
 
 /// How far an inline picture lowers its line's baseline. Word sits the picture on
@@ -957,7 +999,7 @@ pub(super) fn picture_line_bottom(
     let glyph_runs = text_runs().filter(|r| {
         r.text
             .chars()
-            .any(|c| !c.is_whitespace() && c != '\u{200B}')
+            .any(|c| !c.is_whitespace() && !crate::fonts::is_non_drawing_format_char(c))
     });
     // An underlined picture keeps its run font's descent: the underline goes there.
     let underlined_pictures = shown().filter(|r| r.underlined_picture());
@@ -1060,16 +1102,11 @@ pub(super) fn grid_snapped_line_h(
     }
 }
 
-/// Whole docGrid cells for a line `h` tall, at least one. Tolerance so an
-/// exact fit stays one cell despite f32 error.
+/// Whole docGrid cells for a line `h` tall, at least one. Word takes another
+/// cell for text 0.2pt over (14pt MS Mincho, 1.3 × 14 = 18.2pt, takes two
+/// 18pt cells), a picture line 0.01pt over (online probes: 31.04pt takes
+/// two 15.6pt cells, 31.21pt three).
 pub(super) fn grid_cells(h: f32, pitch: f32) -> f32 {
-    ((h / pitch) - 0.02).ceil().max(1.0) * pitch
-}
-
-/// Whole docGrid cells for a picture line `h` tall: Word rounds up from
-/// 0.01pt over (online probes: 31.04pt takes two 15.6pt cells, 31.21pt
-/// three), where `grid_cells` lets text overshoot by a fiftieth of a cell.
-pub(super) fn picture_grid_cells(h: f32, pitch: f32) -> f32 {
     ((h - 0.001) / pitch).ceil().max(1.0) * pitch
 }
 
@@ -1103,7 +1140,7 @@ pub(super) fn size_grid_lines(
         for c in line
             .chunks
             .iter()
-            .filter(|c| c.math.is_none() && !c.text.trim().is_empty())
+            .filter(|c| c.math.is_none() && (c.form_field || !c.text.trim().is_empty()))
         {
             let Some(e) = by_pdf_name.get(c.pdf_font.as_str()) else {
                 continue;
@@ -1148,6 +1185,15 @@ pub(super) fn grid_baseline_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_rules_snap_origin_and_offset_apart() {
+        // Word's band centres: a 0.75pt rule 5.4pt left of a 57.6pt margin
+        // (lithuanian_income_tax_committee, page 841.7 wide) and a 0.5pt one
+        // 0.25pt right of a text box's 47.2pt text edge (text-box-table-header).
+        assert!((rule_x_on_grid(52.2, 57.6, 841.7, 0.75) - 51.9).abs() < 0.02);
+        assert!((rule_x_on_grid(47.45, 47.2, 612.0, 0.5) - 47.52).abs() < 0.02);
+    }
 
     #[test]
     fn line_text_box_spans_the_tallest_runs() {
@@ -1307,8 +1353,10 @@ mod tests {
         // is measured as if the first baseline sat at 11.2pt, not 12.36pt.
         let grid = laid(TextAlignment::Center, Some((15.6, 12.36)));
         assert!(close(grid, (46.8, 23.4 - 1.16, -4.31, -15.825)), "{grid:?}");
-        assert!((picture_grid_cells(31.21, 15.6) - 46.8).abs() < 0.01);
-        assert!((picture_grid_cells(31.2, 15.6) - 31.2).abs() < 0.01);
+        assert!((grid_cells(31.21, 15.6) - 46.8).abs() < 0.01);
+        assert!((grid_cells(31.2, 15.6) - 31.2).abs() < 0.01);
+        assert!((grid_cells(14.0 * 1.3, 18.0) - 36.0).abs() < 0.01);
+        assert!((grid_cells(12.0 * 1.5, 18.0) - 18.0).abs() < 0.01);
     }
 
     /// Word's rules in paragraph-border-indents (Letter) and
