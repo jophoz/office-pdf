@@ -1177,6 +1177,7 @@ impl PageDrawer<'_> {
                     kern: false,
                     letter_spacing: crate::grid::synthetic_bold_spacing(font),
                     rise: 0.0,
+                    advance_grid: None,
                 }
             })
             .collect();

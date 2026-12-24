@@ -219,6 +219,50 @@ Conclusões:
 - `Font2.Kerning = 12` pelo COM não grava `kern` quando o valor herdado já é
   1200.
 
+## Quebra de linha no PowerPoint
+
+Caso `pptx/probe-line-breaks`: Arial 14, margens zero, o texto
+"xx aaaa{c}bbbb" (slide 2: "xx 1234{c}5678") com 40 caracteres no lugar de
+`c`, cada um em duas caixas, uma da largura de "xx aaaa{c}" e outra da de
+"xx aaaa" (mais 1 pt, medidas pelo próprio PowerPoint com `BoundWidth`). A
+primeira linha mostra se ele quebra depois e antes de `c`.
+
+- **Só depois de espaço, `-`, `–` e `—`**, entre letras e também entre
+  dígitos ("1234-|5678", que o UAX #14 não quebra). Nunca antes de nenhum
+  dos 40, nem do `—` (o UAX #14 quebra antes e depois dele).
+- **Sem quebra** depois de `/ \ + = % ( ) [ ] { } . , : ; ! ? & _ | @ # *
+  " ' ’ « » $ € ° ~ < > · …`: o UAX #14 quebra depois de `/`, `}`, `!`,
+  `?`, `|` e `…` antes de letra ("Auxiliar Adm/|Fin" no deck B; o
+  PowerPoint põe "Adm/Fin" inteiro na linha seguinte).
+- O U+2010 (hífen) falta na Arial e sai em outra fonte: não conta.
+- Medido em texto latino. Outras escritas (CJK, tailandês …) seguem o
+  UAX #14 (`BreakRules::PowerPoint` só filtra entre caracteres abaixo de
+  U+0590 e dos blocos U+2000–U+2BFF).
+
+## Avanços no PowerPoint
+
+Caso `pptx/probe-advance-grid`: Arial, Calibri e Times New Roman a 7, 9,
+11, 13,5, 18 e 24 pt, sem kerning, numa linha só com "iiiiiiiiii",
+"mmmmmmmmmm", o pangrama e os dígitos. O PDF exportado arredonda o corpo
+ao pixel de 600 dpi (7 → 6,96, 11 → 11,04, 14 → 14,04) e posiciona os
+glifos com `Tc` e `TJ`.
+
+- **Grade de 576 dpi** (8 por ponto, a unidade mestre do PowerPoint): somar
+  os avanços sem hinting **arredondados um a um** a 1/8 pt reproduz as
+  origens melhor que os avanços exatos. O erro médio das origens cai de
+  0,45 para 0,29 pt, e no fim da linha de 0,69 para 0,37 pt. As outras
+  grades testadas (96, 144, 288, 600, 1152 dpi; arredondar a posição
+  acumulada; o `hdmx` no ppem de 600 dpi) dão erros maiores.
+- **Exato sem hinting**: na Fauna One embutida do deck B (o EOT sai sem
+  instruções), as origens das palavras de uma página inteira ficam a 0,08 pt
+  do modelo, contra 0,76 com os avanços exatos. Nas fontes com hinting
+  sobra um resto de até 1 pt por linha (a Calibri a 18 pt erra mais com a
+  grade): os avanços com hinting que o modelo não executa.
+- **Espaços absorvem a diferença**: nas linhas do deck B, as letras saem
+  com o avanço nominal (±0,06 pt) e os espaços 0,14 pt mais largos em
+  média; nas tabelas em Calibri 11, 0,15 pt mais estreitos.
+- Corpus: B 0,966 → 0,987 (SSIM 0,955 → 0,988), C 0,982 → 0,984.
+
 ## Formatos de número
 
 Caso `xlsx/probe-number-formats`: 71 formatos (os embutidos e códigos

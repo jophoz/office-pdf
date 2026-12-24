@@ -1,7 +1,8 @@
 //! Simple paragraph layout for XLSX cells and PPTX text boxes, over
-//! `office-fonts` measurements: greedy line breaking at UAX #14 opportunities,
-//! alignment (with justification), indents, paragraph spacing and line
-//! spacing.
+//! `office-fonts` measurements: greedy line breaking at UAX #14 opportunities
+//! (or PowerPoint's, [`BreakRules`]), alignment (with justification),
+//! indents, paragraph spacing and line spacing, with advances exact or on
+//! PowerPoint's grid ([`Span::advance_grid`]).
 //!
 //! This is not Word's layout engine (docxide-pdf `pdf/layout.rs`): there are
 //! no tab stops, floats, grids or CJK compression. Where Excel and PowerPoint
@@ -111,7 +112,16 @@ pub struct Span<'a> {
     /// (superscript; negative for subscript). The line box is the caller's:
     /// shift it with the text.
     pub rise: f32,
+    /// Units per point that every glyph advance and kerning move is rounded
+    /// to: PowerPoint lays text out in its 576-dpi master units
+    /// ([`POWERPOINT_ADVANCE_GRID`]). None: exact advances.
+    pub advance_grid: Option<f32>,
 }
+
+/// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
+/// rounds to it (`pptx/probe-advance-grid`, docs/MEASUREMENTS.md "Avanços
+/// no PowerPoint").
+pub const POWERPOINT_ADVANCE_GRID: f32 = 8.0;
 
 impl<'a> Span<'a> {
     /// Black, unkerned, with the font's own line box.
@@ -125,6 +135,7 @@ impl<'a> Span<'a> {
             kern: false,
             letter_spacing: 0.0,
             rise: 0.0,
+            advance_grid: None,
         }
     }
 }
@@ -184,6 +195,77 @@ pub struct ParagraphStyle {
     /// also keeps the baseline of a line shorter than its natural box from
     /// rising above that fraction.
     pub tall_line_baseline: Option<f32>,
+    /// Where a line may break.
+    pub breaks: BreakRules,
+}
+
+/// Where a line may break, besides mandatory breaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreakRules {
+    /// The Unicode line breaking algorithm (UAX #14).
+    #[default]
+    Unicode,
+    /// PowerPoint's: between Latin letters, digits and punctuation, only
+    /// after spaces and after a hyphen or dash (`-`, `–`, `—`), also
+    /// between digits ("1234-|5678"), never after `/`, `!`, `?`, `}`, `|`
+    /// or `…`, nor before `—` (`pptx/probe-line-breaks`, docs/MEASUREMENTS.md
+    /// "Quebra de linha no PowerPoint"). Other scripts keep UAX #14.
+    PowerPoint,
+}
+
+/// The dashes a line may break after under [`BreakRules::PowerPoint`].
+fn is_break_dash(c: char) -> bool {
+    matches!(c, '-' | '\u{2013}' | '\u{2014}')
+}
+
+/// Latin, Greek and Cyrillic letters, digits, Latin punctuation and the
+/// general punctuation and symbol blocks: where PowerPoint's rules were
+/// measured.
+fn is_western(c: char) -> bool {
+    (c as u32) < 0x0590 || ('\u{2000}'..='\u{2BFF}').contains(&c)
+}
+
+/// The break opportunities of `text` under `rules`: (end of the segment,
+/// mandatory).
+fn break_opportunities(text: &str, rules: BreakRules) -> Vec<(usize, bool)> {
+    let unicode = linebreaks(text).map(|(at, o)| (at, o == BreakOpportunity::Mandatory));
+    if rules == BreakRules::Unicode {
+        return unicode.collect();
+    }
+    let before = |at: usize| text[..at].chars().next_back();
+    let after = |at: usize| text[at..].chars().next();
+    let powerpoint = |at: usize| {
+        let (Some(b), Some(a)) = (before(at), after(at)) else {
+            return true;
+        };
+        if !(is_western(b) && is_western(a)) {
+            return true;
+        }
+        b.is_whitespace() || is_break_dash(b)
+    };
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    // A dash between letters or digits, which UAX #14 keeps from breaking
+    // before a digit.
+    let dashes = text.char_indices().filter_map(|(i, c)| {
+        let end = i + c.len_utf8();
+        let joined = before(i).is_some_and(char::is_alphanumeric)
+            && after(end).is_some_and(|a| !a.is_whitespace());
+        (is_break_dash(c) && joined).then_some(end)
+    });
+    let mut dashes = dashes.peekable();
+    for (at, mandatory) in unicode {
+        while let Some(&d) = dashes.peek().filter(|&&d| d < at) {
+            out.push((d, false));
+            dashes.next();
+        }
+        if dashes.peek() == Some(&at) {
+            dashes.next();
+        }
+        if mandatory || powerpoint(at) {
+            out.push((at, mandatory));
+        }
+    }
+    out
 }
 
 /// PowerPoint's baseline in a line taller than its natural one: 0.9 em of a
@@ -283,17 +365,42 @@ fn is_trailing_space(ch: char) -> bool {
 fn space_width(span: &Span, text: &str) -> f32 {
     text.chars()
         .map(|ch| match ch {
-            '\t' => span.font.space_width(span.size) + span.letter_spacing,
+            '\t' => snap(span, span.font.space_width(span.size) + span.letter_spacing),
             ch if is_line_break(ch) => 0.0,
-            ch => span.font.char_width_1000(ch) * span.size / 1000.0 + span.letter_spacing,
+            ch => snap(
+                span,
+                span.font.char_width_1000(ch) * span.size / 1000.0 + span.letter_spacing,
+            ),
         })
         .sum()
+}
+
+/// `width` rounded to the span's advance grid.
+fn snap(span: &Span, width: f32) -> f32 {
+    match span.advance_grid {
+        Some(g) if g > 0.0 => (width * g).round() / g,
+        _ => width,
+    }
+}
+
+/// The advance of `ch` as drawn before kerning: its width in the PDF's
+/// font dictionary plus the letter spacing (`Tc`).
+fn pen_advance(span: &Span, ch: &str) -> f32 {
+    let w: f32 = ch.chars().map(|c| span.font.pen_width_1000(c)).sum();
+    w * span.size / 1000.0 + span.letter_spacing
 }
 
 /// Width of `text` as [`draw_paragraph`] draws it: the widths the PDF's
 /// font dictionary holds (`FontEntry::pen_width_1000`) plus the kerning
 /// adjustments of [`kern_moves`].
 fn measure(span: &Span, text: &str) -> f32 {
+    if span.advance_grid.is_some() {
+        return kern_moves(span, text)
+            .map(|(ch, adjust)| {
+                snap(span, pen_advance(span, ch)) + snap(span, -adjust * span.size / 1000.0)
+            })
+            .sum();
+    }
     let advances: f32 = text.chars().map(|ch| span.font.pen_width_1000(ch)).sum();
     let adjusts: f32 = kern_moves(span, text).map(|(_, adjust)| adjust).sum();
     (advances - adjusts) * span.size / 1000.0 + span.letter_spacing * text.chars().count() as f32
@@ -320,7 +427,18 @@ fn show_kerned(content: &mut Content, span: &Span, text: &str) {
     let mut items = Vec::new();
     let mut start = 0;
     let mut at = 0;
-    for (ch, adjust) in kern_moves(span, text) {
+    // On a grid, each move also takes the previous glyph's rounding.
+    let mut prev_pen: Option<f32> = None;
+    for (ch, kern_adjust) in kern_moves(span, text) {
+        let adjust = match (span.advance_grid, prev_pen) {
+            (Some(_), Some(pen)) if span.size > 0.0 => {
+                let wanted = snap(span, pen) + snap(span, -kern_adjust * span.size / 1000.0);
+                let tj = (pen - wanted) * 1000.0 / span.size;
+                if tj.abs() < 1e-3 { 0.0 } else { tj }
+            }
+            _ => kern_adjust,
+        };
+        prev_pen = Some(pen_advance(span, ch));
         if adjust != 0.0 {
             items.push(TjItem::Text(span.font.encode(&text[start..at])));
             items.push(TjItem::Adjust(adjust));
@@ -374,7 +492,7 @@ fn atom(pieces: Vec<Piece>, hard_break: bool) -> Atom {
 }
 
 /// The text split at its break opportunities.
-fn segments(spans: &[Span]) -> Vec<Atom> {
+fn segments(spans: &[Span], rules: BreakRules) -> Vec<Atom> {
     let text: String = spans.iter().map(|s| s.text).collect();
     let mut starts = Vec::with_capacity(spans.len());
     let mut at = 0;
@@ -384,7 +502,7 @@ fn segments(spans: &[Span]) -> Vec<Atom> {
     }
     let mut out = Vec::new();
     let mut prev = 0;
-    for (end, opportunity) in linebreaks(&text) {
+    for (end, mandatory) in break_opportunities(&text, rules) {
         if end == prev {
             continue;
         }
@@ -395,8 +513,7 @@ fn segments(spans: &[Span]) -> Vec<Atom> {
                 (a < b).then(|| piece(spans, i, a - s0..b - s0))
             })
             .collect();
-        let hard_break =
-            opportunity == BreakOpportunity::Mandatory && text[prev..end].ends_with(is_line_break);
+        let hard_break = mandatory && text[prev..end].ends_with(is_line_break);
         out.push(atom(pieces, hard_break));
         prev = end;
     }
@@ -451,7 +568,7 @@ pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle) ->
     let mut current: Vec<Atom> = Vec::new();
     // Width of the atoms in `current`, trailing whitespace included.
     let mut used = 0.0;
-    let mut queue: std::collections::VecDeque<Atom> = segments(spans).into();
+    let mut queue: std::collections::VecDeque<Atom> = segments(spans, style.breaks).into();
     while let Some(a) = queue.pop_front() {
         let room = avail(lines.len());
         let fits = !wrap || used + a.visible <= room + FIT_EPSILON;
@@ -812,6 +929,51 @@ mod tests {
         // "ab" 10 + 2, the space 5 + 1, "cd" 10 + 2.
         assert_eq!(p.lines[0].width, 30.0);
         assert_eq!(p.lines[0].fragments[1].x, 18.0);
+    }
+
+    #[test]
+    fn powerpoint_breaks_only_after_spaces_and_dashes() {
+        let f = font();
+        let unicode = ParagraphStyle::default();
+        let powerpoint = ParagraphStyle {
+            breaks: BreakRules::PowerPoint,
+            ..ParagraphStyle::default()
+        };
+        // UAX #14 breaks after the slash; PowerPoint keeps "aaaa/bbbb".
+        let spans = [span("xx aaaa/bbbb", &f)];
+        let p = layout(&spans, 45.0, true, &unicode);
+        assert_eq!(texts(&p, &spans), ["xx|aaaa/", "bbbb"]);
+        let p = layout(&spans, 45.0, true, &powerpoint);
+        assert_eq!(texts(&p, &spans), ["xx", "aaaa/bbbb"]);
+        // A hyphen between digits, where UAX #14 does not break.
+        let spans = [span("xx 1234-5678", &f)];
+        let p = layout(&spans, 40.0, true, &powerpoint);
+        assert_eq!(texts(&p, &spans), ["xx|1234-", "5678"]);
+        // Nor before an em dash.
+        let spans = [span("xx aaaa\u{2014}bb", &f)];
+        let p = layout(&spans, 35.0, true, &powerpoint);
+        assert_eq!(texts(&p, &spans)[0], "xx");
+    }
+
+    #[test]
+    fn advances_round_to_the_grid() {
+        let f = font();
+        // 500/1000 of 9.1 pt is 4.55 pt: 36.4 eighths, drawn as 36.
+        let exact = [Span::new("abcd", &f, 9.1)];
+        let p = layout(&exact, 100.0, true, &ParagraphStyle::default());
+        assert!((p.lines[0].width - 18.2).abs() < 1e-4);
+        let snapped = [Span {
+            advance_grid: Some(POWERPOINT_ADVANCE_GRID),
+            ..Span::new("abcd", &f, 9.1)
+        }];
+        let p = layout(&snapped, 100.0, true, &ParagraphStyle::default());
+        assert!((p.lines[0].width - 18.0).abs() < 1e-4);
+        // The drawing moves each glyph back by the rounding: 0.05 pt of
+        // 9.1 pt is 5.49/1000 em.
+        let mut content = Content::new();
+        draw_paragraph(&mut content, &p, &snapped, 0.0, 100.0);
+        let ops = String::from_utf8_lossy(&content.finish()).into_owned();
+        assert!(ops.contains("5.49"), "{ops}");
     }
 
     #[test]

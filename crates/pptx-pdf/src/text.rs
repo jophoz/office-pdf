@@ -39,8 +39,8 @@ use pdf_writer::{Name, Ref, Str};
 use pptx::EmbeddedFont;
 use pptx::text::ResolvedText;
 use text_layout::{
-    Align, LineBox, LineSpacing, POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span,
-    draw_paragraph, layout, powerpoint_kerns,
+    Align, BreakRules, LineBox, LineSpacing, POWERPOINT_ADVANCE_GRID,
+    POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span, draw_paragraph, layout, powerpoint_kerns,
 };
 
 use crate::place::Placement;
@@ -632,6 +632,7 @@ fn span<'a>(text: &'a str, style: &Style, fonts: &'a Fonts) -> Option<Span<'a>> 
         kern: style.kern,
         letter_spacing: style.letter_spacing,
         rise: style.rise,
+        advance_grid: Some(POWERPOINT_ADVANCE_GRID),
         ..Span::new(text, font, style.size)
     })
 }
@@ -770,6 +771,7 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
             },
             line_spacing: p.line_spacing,
             tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
+            breaks: BreakRules::PowerPoint,
         };
         let para = layout(&spans, width, text.wrap, &style);
         total += para.height;

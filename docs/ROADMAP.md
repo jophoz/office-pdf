@@ -234,8 +234,16 @@ de gradiente.
   no PowerPoint e no Excel; o Excel soma 0,12 pt a cada glifo em negrito
   sintético (docs/MEASUREMENTS.md "Negrito e itálico sintéticos"). Falta
   o marcador de lista (desenhado à parte) numa fonte sem a face.
-- [ ] Piores páginas do corpus real (0,78–0,84, A e B): quebras de linha
-  em caixas estreitas e o desenho das linhas da rede de A.
+- [x] **Quebra de linha e avanços do PowerPoint**: quebra só depois de
+  espaço e de `-`, `–` e `—`, também entre dígitos (`BreakRules`); avanços
+  arredondados à grade de 576 dpi (`advance_grid`). Corpus: B 0,966 →
+  0,987 (docs/MEASUREMENTS.md "Quebra de linha no PowerPoint" e "Avanços
+  no PowerPoint").
+- [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
+  finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
+  (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam
+  até 1 pt por linha fora da grade; a quebra no Excel não foi medida (o
+  XLSX segue o UAX #14).
 
 ## Pendências pequenas
 
