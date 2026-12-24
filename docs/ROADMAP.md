@@ -276,8 +276,10 @@ de gradiente.
   impressa das linhas erra 1 px em parte das alturas (24,6 pt
   na Calibri sai 206 px no Excel e 207 aqui: nem arredondar nem truncar
   o fator da fonte Normal explica as 15 fontes de `probe-print-scale`); a
-  largura do texto no Excel
-  usa avanços com hinting (o centralizado sai até 0,6 pt deslocado);
+  posição de linhas centralizadas ou à direita que quebram (`probe-wrap`:
+  +0,41 pt à direita, +0,2 pt no centro; MEASUREMENTS, "Desenho das
+  células"); a seção direita "sublinhado fim tachado" de
+  `probe-header-footer` sai 0,94 pt à direita;
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
   média das paradas; rotação de texto, `shrinkToFit`, `fill` e
   `centerContinuous` reais; títulos de linha e coluna impressos

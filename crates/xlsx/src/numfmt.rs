@@ -610,6 +610,16 @@ impl Parts {
         self.text(c.encode_utf8(&mut [0; 4]));
     }
 
+    /// A digit placeholder's text: `?`'s blank is as wide as a digit
+    /// (Excel lines the digits up with it: `xlsx/probe-number-formats`).
+    fn slot(&mut self, s: &str) {
+        if s == " " {
+            self.0.push(Part::Space('0'));
+        } else {
+            self.text(s);
+        }
+    }
+
     /// A token that is not a number placeholder, as text.
     fn literal(&mut self, t: &Tok) {
         match t {
@@ -903,11 +913,11 @@ fn render_number(sec: &Section, v: f64, locale: &Locale) -> (Parts, bool) {
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Digit(_) if point.is_none_or(|p| i < p) => {
-                parts.text(&int_text[ii]);
+                parts.slot(&int_text[ii]);
                 ii += 1;
             }
             Tok::Digit(_) => {
-                parts.text(&frac_text[fi]);
+                parts.slot(&frac_text[fi]);
                 fi += 1;
             }
             Tok::Point => {
@@ -976,7 +986,7 @@ fn render_exponent(sec: &Section, v: f64, locale: &Locale) -> (Parts, bool) {
     for (i, t) in toks.iter().enumerate() {
         match t {
             Tok::Digit(_) if i < int_end => {
-                parts.text(&int_text[ii]);
+                parts.slot(&int_text[ii]);
                 ii += 1;
             }
             Tok::Digit(_) if i < e_at => {
@@ -984,7 +994,7 @@ fn render_exponent(sec: &Section, v: f64, locale: &Locale) -> (Parts, bool) {
                 fi += 1;
             }
             Tok::Digit(_) => {
-                parts.text(&exp_text[ei]);
+                parts.slot(&exp_text[ei]);
                 ei += 1;
             }
             Tok::Point => parts.push(locale.decimal),
@@ -1083,24 +1093,33 @@ fn render_fraction(sec: &Section, slash: usize, v: f64) -> (Parts, bool) {
     for t in &toks[..num_start] {
         match t {
             Tok::Digit(_) => {
-                parts.text(&int_text[ii]);
+                parts.slot(&int_text[ii]);
                 ii += 1;
             }
             other => parts.literal(other),
         }
     }
-    let frac_width = num_text.concat().chars().count() + 1 + den_width.max(den_s.len());
     if zero_frac {
-        parts.text(&" ".repeat(frac_width));
+        // Blanks as wide as the digits and the slash they stand for.
+        let num_width = num_text.concat().chars().count();
+        parts
+            .0
+            .extend(std::iter::repeat_n(Part::Space('0'), num_width));
+        parts.0.push(Part::Space('/'));
+        let den_blank = den_width.max(den_s.len());
+        parts
+            .0
+            .extend(std::iter::repeat_n(Part::Space('0'), den_blank));
     } else {
-        parts.text(&num_text.concat());
+        for t in &num_text {
+            parts.slot(t);
+        }
         parts.push('/');
-        let pad = if fixed.is_some() {
-            String::new()
-        } else {
-            " ".repeat(den_width.saturating_sub(den_s.len()))
-        };
-        parts.text(&format!("{den_s}{pad}"));
+        parts.text(&den_s);
+        if fixed.is_none() {
+            let pad = den_width.saturating_sub(den_s.len());
+            parts.0.extend(std::iter::repeat_n(Part::Space('0'), pad));
+        }
     }
     for t in &toks[den_end..] {
         parts.literal(t);

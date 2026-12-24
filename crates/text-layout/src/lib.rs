@@ -130,6 +130,9 @@ pub struct Span<'a> {
     /// (docs/MEASUREMENTS.md "Avanços no Excel"). None: PowerPoint's, the
     /// PDF width rounded.
     pub device_widths: Option<&'a HashMap<char, u8>>,
+    /// Measured but not drawn: Excel's `_x` number format blank, as wide as
+    /// the character.
+    pub hidden: bool,
 }
 
 /// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
@@ -152,6 +155,7 @@ impl<'a> Span<'a> {
             advance_grid: None,
             face_box: None,
             device_widths: None,
+            hidden: false,
         }
     }
 }
@@ -244,6 +248,12 @@ pub struct ParagraphStyle {
     pub tall_line_baseline: Option<f32>,
     /// Where a line may break.
     pub breaks: BreakRules,
+    /// Count the spaces that end a line in its width, for alignment. Off,
+    /// they hang past the edge (a wrapped line in Excel, PowerPoint); on, a
+    /// line of Excel text that does not wrap ("Centro   " right aligned
+    /// ends three spaces short of the edge: `xlsx/probe-center`,
+    /// docs/MEASUREMENTS.md "Desenho das células").
+    pub count_trailing_spaces: bool,
 }
 
 /// Where a line may break, besides mandatory breaks.
@@ -350,7 +360,8 @@ pub struct Fragment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub fragments: Vec<Fragment>,
-    /// Width of the text, trailing whitespace excluded.
+    /// Width of the text, trailing whitespace excluded unless the style
+    /// counts it (`ParagraphStyle::count_trailing_spaces`).
     pub width: f32,
     /// Top of the line, down from the paragraph's top edge.
     pub top: f32,
@@ -784,7 +795,12 @@ fn place_line(
 
     let width = match atoms.split_last() {
         Some((last, rest)) => {
-            rest.iter().map(|a| a.visible + a.trailing).sum::<f32>() + last.visible
+            let end = if style.count_trailing_spaces && !last.hard_break {
+                last.trailing
+            } else {
+                0.0
+            };
+            rest.iter().map(|a| a.visible + a.trailing).sum::<f32>() + last.visible + end
         }
         None => 0.0,
     };
@@ -865,7 +881,7 @@ pub fn draw_paragraph(
         let drawn: Vec<&Fragment> = line
             .fragments
             .iter()
-            .filter(|f| !f.range.is_empty())
+            .filter(|f| !f.range.is_empty() && !spans[f.span].hidden)
             .collect();
         if drawn.is_empty() {
             continue;
@@ -1149,6 +1165,29 @@ mod tests {
             "{}",
             p.lines[0].width
         );
+    }
+
+    #[test]
+    fn excel_counts_trailing_spaces_when_asked() {
+        let f = font();
+        let spans = [span("ab  ", &f)];
+        let right = ParagraphStyle {
+            align: Align::Right,
+            ..ParagraphStyle::default()
+        };
+        let hung = layout(&spans, 100.0, false, &right);
+        let counted = layout(
+            &spans,
+            100.0,
+            false,
+            &ParagraphStyle {
+                count_trailing_spaces: true,
+                ..right
+            },
+        );
+        let space = hung.lines[0].fragments[0].x - counted.lines[0].fragments[0].x;
+        assert!(space > 0.0, "{space}");
+        assert!((counted.lines[0].width - hung.lines[0].width - space).abs() < 1e-4);
     }
 
     #[test]

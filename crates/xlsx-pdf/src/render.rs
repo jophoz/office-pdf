@@ -55,6 +55,25 @@ impl Shown {
 const TOP_PAD: f32 = 0.48;
 /// Text is clipped this far inside the cell's edges (inside a thin border).
 const EDGE_INSET: f32 = 0.48;
+/// Centred text sits this many printer pixels right of the middle of its
+/// cell, in any font, size, column width and print scale (docs/MEASUREMENTS.md,
+/// "Desenho das células"; `xlsx/probe-center`).
+const CENTER_SHIFT_PX: f32 = 4.0;
+
+/// Excel's centring: the line's blank on the left half of the room's, in
+/// whole printer pixels (the half pixel dropped), plus [`CENTER_SHIFT_PX`].
+/// `px` is one printer pixel in grid units.
+fn center_on_pixels(para: &mut text_layout::Paragraph, room: f32, px: f32) {
+    for line in &mut para.lines {
+        let blank = room - line.width;
+        let half = ((blank / px).round() / 2.0).floor() * px;
+        let shift = half + CENTER_SHIFT_PX * px - blank / 2.0;
+        for f in &mut line.fragments {
+            f.x += shift;
+        }
+    }
+}
+
 /// One indent level, in Normal-font digit widths: 51 printer pixels with
 /// Aptos Narrow 11's 47 (one font measured).
 const INDENT_PER_DIGIT: f32 = 51.0 / 47.0;
@@ -112,6 +131,8 @@ struct TextStyle {
     color: [u8; 3],
     underline: Underline,
     strike: bool,
+    /// Measured but not drawn: a number format's `_x` or `?` blank.
+    blank: bool,
 }
 
 /// A font size as printed at `scale`, in grid units: Excel rounds the
@@ -142,6 +163,7 @@ fn text_style(font: Option<&Font>, wb: &Workbook, normal: &str, scale: f32) -> T
         color: color::resolve(f.color.as_ref(), Role::Foreground, &wb.styles, &wb.theme),
         underline: f.underline,
         strike: f.strike,
+        blank: false,
     }
 }
 
@@ -163,6 +185,7 @@ fn run_style(run: &Font, cell: &TextStyle, wb: &Workbook, scale: f32) -> TextSty
         }),
         underline: run.underline,
         strike: run.strike,
+        blank: false,
     }
 }
 
@@ -408,7 +431,27 @@ impl Ctx<'_> {
                         })
                         .collect()
                 } else {
-                    vec![(f.plain(), style.clone())]
+                    // Blanks (`_x`) as their characters, measured but not
+                    // drawn; fills dropped.
+                    let mut runs: Vec<(String, TextStyle)> = Vec::new();
+                    for p in &f.parts {
+                        let (t, blank) = match p {
+                            Part::Text(t) => (t.clone(), false),
+                            Part::Space(c) => (c.to_string(), true),
+                            Part::Fill(_) => continue,
+                        };
+                        match runs.last_mut() {
+                            Some((r, s)) if s.blank == blank => r.push_str(&t),
+                            _ => runs.push((
+                                t,
+                                TextStyle {
+                                    blank,
+                                    ..style.clone()
+                                },
+                            )),
+                        }
+                    }
+                    runs
                 };
                 Some(Shown::Text(
                     runs.into_iter()
@@ -1305,8 +1348,18 @@ impl PageDrawer<'_> {
                 general,
                 style,
             } => {
-                let text = self.fit_value(&parts, general, &style, inner);
-                (vec![(text, style)], (x, x + w))
+                let runs = self
+                    .fit_value(&parts, general, &style, inner)
+                    .into_iter()
+                    .map(|(text, blank)| {
+                        let s = TextStyle {
+                            blank,
+                            ..style.clone()
+                        };
+                        (text, s)
+                    })
+                    .collect();
+                (runs, (x, x + w))
             }
         };
         clip.0 += EDGE_INSET;
@@ -1348,15 +1401,25 @@ impl PageDrawer<'_> {
                     advance_grid: Some(advance_grid(self.scale)),
                     face_box: None,
                     device_widths: self.fonts.device_widths(font, s.size * self.scale),
+                    hidden: s.blank,
                 }
             })
             .collect();
+        let wraps = wrap && !numeric;
         let style = ParagraphStyle {
             align: halign,
             breaks: BreakRules::Excel,
+            // A line that does not wrap keeps its trailing spaces in the
+            // alignment (`xlsx/probe-center`).
+            count_trailing_spaces: !wraps,
             ..ParagraphStyle::default()
         };
-        let para = layout(&spans, inner, wrap && !numeric, &style);
+        let mut para = layout(&spans, inner, wraps, &style);
+        // Measured on lines that do not wrap; wrapped lines sit elsewhere
+        // (docs/ROADMAP.md).
+        if halign == Align::Center && !wraps {
+            center_on_pixels(&mut para, inner, PX / self.scale);
+        }
         let Some(first) = para.lines.first() else {
             return;
         };
@@ -1412,14 +1475,15 @@ impl PageDrawer<'_> {
     }
 
     /// A number's text, or what Excel shows when it does not fit: General
-    /// with fewer digits, else `#` repeated across the cell.
+    /// with fewer digits, else `#` repeated across the cell. In runs, true
+    /// for the blanks (`_x`, `?`): their characters, measured but not drawn.
     fn fit_value(
         &self,
         parts: &[Part],
         general: Option<f64>,
         style: &TextStyle,
         room: f32,
-    ) -> String {
+    ) -> Vec<(String, bool)> {
         let (font, _) = self.fonts.get(&style.key);
         let spacing = crate::grid::synthetic_bold_spacing(font);
         let width =
@@ -1435,7 +1499,7 @@ impl PageDrawer<'_> {
             .sum();
         let hashes = || {
             let n = (room / char_w('#').max(0.1)).floor().max(1.0) as usize;
-            "#".repeat(n.min(255))
+            vec![("#".repeat(n.min(255)), false)]
         };
         if parts == [Part::Fill('#')] {
             return hashes();
@@ -1446,26 +1510,26 @@ impl PageDrawer<'_> {
                     if let Some(s) = numfmt::general_number(v, chars, self.ctx.locale)
                         && width(&s) <= room + 0.01
                     {
-                        return s;
+                        return vec![(s, false)];
                     }
                 }
             }
             return hashes();
         }
-        let mut out = String::new();
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let mut put = |c: char, blank: bool| match out.last_mut() {
+            Some((t, b)) if *b == blank => t.push(c),
+            _ => out.push((c.to_string(), blank)),
+        };
         let mut filled = false;
         for p in parts {
             match p {
-                Part::Text(t) => out.push_str(t),
-                // Blank as wide as the character: spaces come close.
-                Part::Space(c) => {
-                    let n = (char_w(*c) / char_w(' ').max(0.1)).round().max(1.0) as usize;
-                    out.extend(std::iter::repeat_n(' ', n));
-                }
+                Part::Text(t) => t.chars().for_each(|c| put(c, false)),
+                Part::Space(c) => put(*c, true),
                 Part::Fill(c) if !filled => {
                     filled = true;
                     let n = ((room - fixed) / char_w(*c).max(0.1)).floor().max(0.0) as usize;
-                    out.extend(std::iter::repeat_n(*c, n.min(512)));
+                    (0..n.min(512)).for_each(|_| put(*c, false));
                 }
                 Part::Fill(_) => {}
             }

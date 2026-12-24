@@ -393,9 +393,17 @@ Conclusões (Excel pt-BR):
   omite o `+`.
 - **Frações**: a mais próxima com denominador de até tantos dígitos quantos
   `?` (`# ?/?`: 0,5678 → `4/7`; `# ??/??` → `46/81`); denominador fixo sem
-  simplificar (`?/8`: 0,75 → `6/8`). Fração zero vira espaços da mesma
+  simplificar (`?/8`: 0,75 → `6/8`). Fração zero vira brancos da mesma
   largura, e a parte inteira zero aparece como `0` só nesse caso (`0    `,
   mas ` 1/8`).
+- **Brancos no PDF**: o branco de `?` tem a largura de um dígito (não a de
+  um espaço), o de uma fração zero a dos dígitos e da barra que ele
+  substitui, e o de `_x` a do caractere `x`; todos entram no alinhamento
+  (`#,##0 ;(#,##0)` alinhado à direita termina um espaço antes da borda; o
+  `_)` também numa seção de texto, `_(@_)`). Desenhamos o caractere como
+  um span medido e não desenhado. No `probe-number-formats` as frações
+  erravam até 6,8 pt e os `_)` 0,9 pt; agora sobra só o desvio das
+  colunas.
 - **Datas**: serial 0 é `00/01/1900` e 60 é `29/02/1900`; o dia da semana
   conta o serial 1 como domingo. Fora de 0 ≤ serial < 2958466 (31/12/9999),
   `####` na largura da célula. O tempo arredonda para a menor unidade
@@ -482,6 +490,20 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   (106: 31) a 20 pt, e Century a 11 e 40 pt (`probe-synthetic-styles`).
   É metade da folga da coluna (`2·⌈MDW/4⌉ + 1`), mais 3,5 px. Um nível de
   recuo soma 6,12 pt (51 px, com MDW 47).
+- **Espaços no fim**: numa linha que não quebra eles contam no alinhamento
+  ("Centro   " alinhado à direita termina três espaços antes da folga; no
+  centro, um espaço e meio à esquerda). Na linha quebrada eles ficam para
+  fora, como no PowerPoint. Caso `xlsx/probe-center` (Calibri 11, Arial 11
+  e 24; "i", "Centro", "Texto centralizado" e "Centro   " à esquerda, no
+  centro e à direita em colunas de largura 10 e 25; a folha 2 centraliza
+  "i" em 24 larguras, de 8 a 19,5; a folha 3 repete a 1 a 50 %).
+- **Centro**: numa linha que não quebra, a sobra à esquerda é metade da
+  sobra da célula em pixels inteiros (o meio pixel cai), **mais 4 px**: o
+  texto fica 3,5 ou 4 px à direita do meio, alternando com a paridade da
+  largura, em qualquer fonte, tamanho, texto e largura, e os mesmos 4 px
+  (0,48 pt) a 50 %, onde a folga escala e isto não. Linhas quebradas não
+  seguem isso (`probe-wrap`: à direita +0,41 pt, no centro +0,20 a
+  0,26 pt do meio exato; não achamos a regra).
 - **Texto na vertical** (`probe-text-vertical`: linhas fixas de 90 pt,
   Calibri e Arial de 8 a 60 pt, Normal Calibri 11; repetido com a Normal
   em Times New Roman 14, com os mesmos resultados em cima e no meio). Em
@@ -583,8 +605,13 @@ o trabalho. Em pixels de 600 dpi, com a margem truncada:
   mais para fora nos dois casos. As linhas avançam pela linha padrão da
   fonte (altura do texto + 8 px; 121 px na Calibri 11).
 - **Horizontal**: esquerda e direita a 8 px para dentro das margens; sem
-  `alignWithMargins`, a 0,75" das bordas do papel. Centro: no meio das
-  margens (só medido com margens simétricas).
+  `alignWithMargins`, a 0,75" das bordas do papel. Centro, numa seção de
+  uma linha: a sobra entre as margens à esquerda é a metade em pixels
+  inteiros, o meio pixel para cima, **menos 4 px** (o espelho das células;
+  9 seções de `probe-header-footer` e as de `probe-pagination`, a 0,07 pt).
+  Seção de várias linhas: cada linha no meio exato. Só medido com margens
+  simétricas. Parte das linhas sai 1 px mais larga no Excel e o centro, meio
+  pixel à esquerda.
 - **Escala**: com `scaleWithDoc` o tamanho escala como o das células
   (11 pt a 50 % → 5,52); folgas e margens não.
 - **Primeira página diferente**: só na primeira página do trabalho; a

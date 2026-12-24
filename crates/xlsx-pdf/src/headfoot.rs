@@ -27,6 +27,10 @@ use crate::page::margin_points;
 use crate::render::{FontKey, Fonts, set_fill};
 
 const PX: f32 = 72.0 / PRINT_DPI;
+/// A centred section sits this many printer pixels left of the middle
+/// between the margins (cells: [`crate::render`]'s `CENTER_SHIFT_PX`, to
+/// the right).
+const HEADER_CENTER_SHIFT_PX: f32 = 4.0;
 
 /// The side margin of headers and footers not aligned with the page
 /// margins: 0.75" (probe-header-footer, "Pagina").
@@ -307,6 +311,7 @@ fn draw_section(
                 advance_grid: Some(crate::render::advance_grid(1.0)),
                 face_box: None,
                 device_widths: fonts.device_widths(fonts.face(&s.key, r), s.size),
+                hidden: false,
             })
             .collect();
         let para = layout(&spans, f32::MAX, false, &ParagraphStyle::default());
@@ -315,7 +320,15 @@ fn draw_section(
         };
         let x = match align {
             0 => left + 8.0 * PX,
-            1 => (left + page_w - right - l.width) / 2.0,
+            // A section of several lines centres each on the middle.
+            1 if lines.len() > 1 => (left + page_w - right - l.width) / 2.0,
+            // One line: centred in whole printer pixels, the half pixel
+            // rounded up, then 4 pixels left (`xlsx/probe-header-footer`,
+            // docs/MEASUREMENTS.md "Cabeçalho e rodapé").
+            1 => {
+                let blank = ((page_w - right - left - l.width) / PX).round();
+                left + ((blank / 2.0).ceil() - HEADER_CENTER_SHIFT_PX) * PX
+            }
             _ => page_w - right - 8.0 * PX - l.width,
         };
         draw_paragraph(content, &para, &spans, x, y + l.baseline);

@@ -904,6 +904,7 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
         };
         let style = ParagraphStyle {
             align: p.align,
+            count_trailing_spaces: false,
             indent_left: margin,
             indent_right: p.margin_right,
             first_line: first_start - margin,
