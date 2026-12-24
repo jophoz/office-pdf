@@ -141,6 +141,57 @@ impl Painter<'_> {
         self.content.restore_state();
     }
 
+    /// Draw `paths`, given in the own space of the box `place` (y up, from
+    /// its bottom-left corner): `fill` inside them (a gradient spans the
+    /// box), then `stroke` along them.
+    pub fn paths(
+        &mut self,
+        place: &Placement,
+        paths: Vec<Vec<ResolvedCommand>>,
+        fill: Option<&Paint>,
+        stroke: Option<&Stroke>,
+    ) {
+        if !place.is_drawable() || paths.is_empty() || (fill.is_none() && stroke.is_none()) {
+            return;
+        }
+        let finite = |c: &ResolvedCommand| match *c {
+            ResolvedCommand::MoveTo(x, y) | ResolvedCommand::LineTo(x, y) => {
+                x.is_finite() && y.is_finite()
+            }
+            ResolvedCommand::CubicTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            } => [x1, y1, x2, y2, x, y].iter().all(|v| v.is_finite()),
+            ResolvedCommand::Close => true,
+        };
+        let eval = EvaluatedShape {
+            paths: paths
+                .into_iter()
+                .filter(|p| p.iter().all(finite))
+                .map(|commands| EvaluatedPath {
+                    commands,
+                    fill: PathFill::Norm,
+                    stroke: true,
+                })
+                .collect(),
+            text_rect: None,
+        };
+        let matrix = place.matrix(self.page_height);
+        self.content.save_state();
+        self.content.transform(matrix);
+        if let Some(fill) = fill {
+            self.fill(&eval, None, fill, place, matrix);
+        }
+        if let Some(stroke) = stroke {
+            self.stroke(&eval, stroke);
+        }
+        self.content.restore_state();
+    }
+
     /// Draw a picture over its box, clipped to `clip` when it is not a
     /// rectangle, then its outline.
     pub fn picture(

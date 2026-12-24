@@ -11,8 +11,8 @@
 //! is drawn right after it ([`crate::text`]); the fonts of every slide are
 //! embedded once, before the first page. Tables ([`crate::table`], P6) draw
 //! where their frame stands; a SmartArt draws the shapes of its drawing
-//! (P7) inside its frame, each one's text in its own text box; charts are a
-//! later step.
+//! (P7) inside its frame, each one's text in its own text box, and a chart
+//! ([`crate::chart`]) fills its frame.
 
 use std::collections::HashSet;
 
@@ -30,7 +30,7 @@ use crate::Options;
 use crate::error::{Deadline, Error};
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
-use crate::{table, text};
+use crate::{chart, table, text};
 
 /// The width PowerPoint gives an outline that names none.
 const DEFAULT_LINE_WIDTH: f32 = 0.75;
@@ -38,7 +38,7 @@ const DEFAULT_LINE_WIDTH: f32 = 0.75;
 /// Colour resolution for one slide.
 pub(crate) struct Colors<'a> {
     map: ColorMap,
-    theme: &'a Theme,
+    pub(crate) theme: &'a Theme,
     styles: &'a StyleMatrix,
 }
 
@@ -70,7 +70,7 @@ impl Colors<'_> {
             .map(|(rgb, _)| rgb)
     }
 
-    fn paint(
+    pub(crate) fn paint(
         &self,
         fill: &Fill,
         placeholder: Option<[u8; 3]>,
@@ -187,7 +187,7 @@ impl Colors<'_> {
     }
 
     /// An outline as drawn, with `placeholder` standing for `phClr`.
-    fn line_stroke(&self, line: &Line, placeholder: Option<[u8; 3]>) -> Option<Stroke> {
+    pub(crate) fn line_stroke(&self, line: &Line, placeholder: Option<[u8; 3]>) -> Option<Stroke> {
         let (rgb, alpha) = match self.paint(line.fill.as_ref()?, placeholder, None)? {
             Paint::Solid { rgb, alpha } => (rgb, alpha),
             // ponytail: a gradient outline drawn in its first colour.
@@ -283,7 +283,7 @@ fn walk(
             ShapeKind::GraphicFrame { diagram, .. } if !diagram.is_empty() => {
                 let frame = Xfrm {
                     child: Some([0.0, 0.0, xfrm.w, xfrm.h]),
-                    ..xfrm.clone()
+                    ..*xfrm
                 };
                 let t = GroupTransform::new(place, &frame);
                 walk(diagram, Some((&t, None)), None, visit);
@@ -327,8 +327,8 @@ fn paint_shape(
                 None => painter.shape(place, &geometry, None, stroke.as_ref()),
             }
         }
-        // Tables draw on their own (crate::table), a diagram's shapes in its
-        // place (walk); charts: later.
+        // Tables and charts draw on their own (crate::table, crate::chart), a
+        // diagram's shapes in its place (walk).
         ShapeKind::GraphicFrame { .. } | ShapeKind::Group { .. } => {}
     }
 }
@@ -375,6 +375,24 @@ fn shape_table<'s>(
     table::prepare(p, slide, &env, table)
 }
 
+/// A chart frame's chart, prepared for its slide.
+fn shape_chart<'s>(
+    number: usize,
+    colors: &Colors,
+    shape: &'s Shape,
+) -> Option<chart::Prepared<'s>> {
+    let ShapeKind::GraphicFrame { chart: Some(c), .. } = &shape.kind else {
+        return None;
+    };
+    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+    let env = text::Env {
+        theme: colors.theme,
+        color: &color,
+        slide_number: number,
+    };
+    Some(chart::prepare(c, colors, &env))
+}
+
 fn geometry_of(shape: &Shape) -> ShapeGeometry {
     match &shape.kind {
         ShapeKind::Shape { props }
@@ -419,6 +437,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             if let Some(t) = shape_table(p, slide, number, &colors, shape) {
                 t.collect(&mut keys, &mut chars);
             }
+            if let Some(c) = shape_chart(number, &colors, shape) {
+                c.collect(&mut keys, &mut chars);
+            }
         });
     }
     let index = FontIndex::for_setup(&options.font_setup);
@@ -458,6 +479,10 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 && let Some(t) = shape_table(p, slide, number, &colors, shape)
             {
                 table::draw(&mut painter, &colors, &fonts, &t, place);
+                return;
+            }
+            if let Some(c) = shape_chart(number, &colors, shape) {
+                chart::draw(&mut painter, &fonts, &c, place);
                 return;
             }
             paint_shape(&mut painter, &colors, shape, place, group_fill);

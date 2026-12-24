@@ -811,6 +811,7 @@ dependencies = [
  "pdf-writer",
  "pptx",
  "text-layout",
+ "xlsx",
  "zip",
 ]
 

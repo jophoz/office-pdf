@@ -1,9 +1,10 @@
-//! PPTX to PDF over the `pptx` reader. So far (roadmap P2–P6) the slide's
+//! PPTX to PDF over the `pptx` reader. So far (roadmap P2–P7) the slide's
 //! background and shape tree: shapes, connectors, pictures and groups with
 //! their fills and outlines ([`paint`]), placed through the groups'
-//! transforms ([`place`]), their text ([`text`]) and tables ([`table`]); one
-//! page per shown slide ([`render`]). Charts come in P7.
+//! transforms ([`place`]), their text ([`text`]), tables ([`table`]),
+//! SmartArt and charts ([`chart`]); one page per shown slide ([`render`]).
 
+pub mod chart;
 pub mod error;
 pub mod paint;
 pub mod place;

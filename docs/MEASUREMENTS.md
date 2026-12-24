@@ -752,3 +752,66 @@ itálicos) e o `otherStyle` (verdes e sublinhados) foram mudados no XML.
 Conversor (`pptx-pdf`): Jaccard 0,9945 e SSIM 0,9973 neste caso; o slide
 do `corpus-features` dá 1,0000. O que sobra é texto: 0,15 pt nos centrados
 e 0,7 pt no subitem com `lnSpc` 90 %, ancorado em cima.
+
+## Gráficos
+
+Caso `pptx/probe-charts`: nove gráficos criados pelo `AddChart2` com os
+dados que o PowerPoint dá a um gráfico novo (três séries, quatro
+categorias), 600 × 360 pt, um de 360 × 220 pt, e o slide 8 de
+`pptx/corpus-features`. Geometria pelo `mutool trace`, texto pelo
+`pdf-probe ops`. O texto dos eixos e da legenda tem 11,97 pt (`sz="1197"`)
+e o título, 18,62 pt. As distâncias são as mesmas nos dois tamanhos: são
+fixas, não proporcionais ao quadro.
+
+- **Margem**: 11 pt em volta do gráfico (de cima, da direita, de baixo e
+  dos rótulos que passam da borda da plotagem).
+- **Título**: faixa de 31,73 pt sob a margem, com a linha de base 14,28 pt
+  abaixo dela, centrado no quadro. Sem `c:title`, um gráfico de uma série
+  só (pizza, rosca, dispersão) mostra o nome dela como título, se
+  `autoTitleDeleted` não for 1. É kerned como o texto de forma (a partir de
+  12 pt).
+- **Legenda embaixo**: faixa de 26,46 pt acima da margem, a linha de base
+  1,71 pt abaixo da borda da margem. Chave quadrada de 6,57 pt centrada
+  3,48 pt acima da linha de base, texto 2,95 pt depois dela; chave de
+  linha de 19,2 pt com o marcador no meio e o texto 2,06 pt depois. Entre
+  entradas, 10,55 pt (11,3 depois de uma chave de linha). O conjunto fica
+  ~2,2 pt à direita do centro do quadro (nos quatro gráficos medidos). A
+  dispersão sem linha usa a chave quadrada, só com o marcador.
+- **Legenda à direita**: entradas a 20,47 pt, centradas na altura que
+  sobra sob o título; o texto termina 1,06 pt além da margem e a
+  plotagem para 16,54 pt antes da chave.
+- **Ordem da legenda**: invertida nas barras horizontais e nas pilhas com
+  legenda vertical (bate com a ordem da pilha).
+- **Eixo vertical**: os rótulos começam 4,49 pt dentro da margem esquerda
+  e terminam 11,06 pt antes da plotagem, alinhados à direita; o centro da
+  linha (3,48 pt acima da linha de base) fica na marca. Com rótulos de
+  valor, a plotagem desce 1,31 pt.
+- **Eixo horizontal**: faixa de 17,71 pt; linha de base 19,08 pt abaixo da
+  plotagem. Rótulos nas bordas (eixo de valores, datas em `midCat`)
+  empurram a plotagem para que fiquem na margem (as datas da área, a
+  dispersão e as barras).
+- **Escala automática**: começa em zero, soma 5 % da faixa ao maior valor
+  e usa o primeiro passo de 1, 2 ou 5 × 10ⁿ com até 10 intervalos (5 → 0 a
+  6 de 1; 12,3 empilhado → 0 a 14 de 2; 32 → 0 a 35 de 5; 3,2 → 0 a 3,5 de
+  0,5; 2,6 → 0 a 3 de 0,5).
+- **Barras**: largura = categoria ÷ (n − (n − 1) × overlap + gapWidth),
+  com `gapWidth` 219 e `overlap` −27 nas agrupadas; a primeira começa meio
+  vão depois do início da categoria. Na pilha, uma barra por categoria.
+- **Ordem de desenho**: grade, séries preenchidas (barras, áreas), linhas
+  de eixo e marcas, séries de linha e marcadores, texto. A linha de grade
+  onde passa uma linha de eixo visível não é desenhada.
+- **Linhas e marcadores**: linha de 2,25 pt com pontas e junções
+  redondas; marcador círculo de 5 pt preenchido e contornado (0,75 pt) na
+  cor da série. Marcas de eixo "out" de 3,8 pt.
+- **Pizza e rosca**: o círculo inscrito na área que sobra (largura da
+  margem, altura sob o título e sobre a legenda), começando às 12 h no
+  sentido horário; contorno branco de 1,5 pt em cada fatia e chave. O furo
+  da rosca é `holeSize` % do raio.
+- **Números**: os rótulos seguem o `numFmt` do eixo ou o formato dos dados
+  (`General` com vírgula: 0,5); `m/d/yyyy` é a data curta do idioma
+  (05/01/2002).
+
+Conversor (`pptx-pdf`): Jaccard 0,9874 e SSIM 0,9915 neste caso; o
+gráfico do `corpus-features` dá 0,9921. Os caminhos batem a 0,05 pt; o que
+sobra são as legendas (até 0,5 pt, larguras de texto) e a página de
+dispersão, quase vazia, onde qualquer meio ponto pesa.

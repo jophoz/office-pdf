@@ -447,6 +447,76 @@ impl Prepared {
     }
 }
 
+/// One line of text in one style, placed by its caller (a chart's labels).
+#[derive(Clone, Debug)]
+pub struct Label {
+    text: String,
+    style: Style,
+}
+
+impl Label {
+    pub fn new(text: &str, props: &RunProps, env: &Env) -> Self {
+        let style = style(props, env, 1.0);
+        let text = match props.caps.as_deref() {
+            Some("all") => text.to_uppercase(),
+            _ => text.to_string(),
+        };
+        Self { text, style }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn size(&self) -> f32 {
+        self.style.size
+    }
+
+    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut HashSet<char>) {
+        keys.insert(self.style.key.clone());
+        chars.extend(self.text.chars());
+    }
+
+    /// The line laid out on its own (kerning as PowerPoint applies it).
+    fn laid<'a>(&'a self, fonts: &'a Fonts) -> Option<(text_layout::Paragraph, Span<'a>)> {
+        let span = span(&self.text, &self.style, fonts)?;
+        let para = layout(
+            std::slice::from_ref(&span),
+            f32::MAX,
+            false,
+            &ParagraphStyle::default(),
+        );
+        Some((para, span))
+    }
+
+    /// The advance of the whole line.
+    pub fn width(&self, fonts: &Fonts) -> f32 {
+        self.laid(fonts)
+            .and_then(|(p, _)| p.lines.first().map(|l| l.width))
+            .unwrap_or(0.0)
+    }
+
+    /// Draw the line from `x` on the baseline `y`, in the current space.
+    pub fn draw(&self, content: &mut Content, fonts: &Fonts, x: f32, y: f32) {
+        if self.text.is_empty() || ![x, y].iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some((para, span)) = self.laid(fonts) else {
+            return;
+        };
+        let Some(line) = para.lines.first() else {
+            return;
+        };
+        draw_paragraph(
+            content,
+            &para,
+            std::slice::from_ref(&span),
+            x,
+            y + line.baseline,
+        );
+    }
+}
+
 /// The fonts registered for the document, with their line split.
 pub struct Fonts {
     entries: Vec<(FontEntry, f32)>,

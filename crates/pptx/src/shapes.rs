@@ -7,17 +7,21 @@
 //! ([`drawingml::text`]); [`crate::text`] resolves what it inherits. A
 //! graphic frame keeps its kind and, for a table, the table ([`crate::table`],
 //! P6); for SmartArt, the shapes of the diagram's drawing (P7, see
-//! [`read_diagram`]); charts are a later step.
+//! [`read_diagram`]); for a chart, its chart part ([`drawingml::chart`]).
 
+use drawingml::chart::ChartSpace;
 use drawingml::props::{Fill, Line, PictureSource, ShapeStyle, Xfrm};
 use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
 use crate::table::{TABLE_URI, Table};
-use crate::xml::{El, attr, bool_attr, child, rel_attr};
+use crate::xml::{El, attr, bool_attr, child, rel_attr, rel_id};
 
 /// `a:graphicData @uri` of a SmartArt diagram.
 pub const DIAGRAM_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+
+/// `a:graphicData @uri` of a chart.
+pub const CHART_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
 /// Groups nested deeper than this are left out, so a malicious file cannot
 /// exhaust the stack.
@@ -60,14 +64,16 @@ pub enum ShapeKind {
         children: Vec<Shape>,
     },
     /// `p:graphicFrame`: the `a:graphicData @uri` (table, chart, diagram)
-    /// and, for a table, its `a:tbl`; for a diagram, the relationship of its
-    /// data part (`dgm:relIds @r:dm`) and the shapes of its drawing, placed
-    /// in the frame's box (empty until the presentation reads them).
+    /// and, for a table, its `a:tbl`. `rel` is the relationship of the part
+    /// a diagram or chart is read from (`dgm:relIds @r:dm`, `c:chart
+    /// @r:id`); the presentation fills in `diagram`, the shapes of its
+    /// drawing placed in the frame's box, and `chart`.
     GraphicFrame {
         uri: String,
         table: Option<Box<Table>>,
-        data_rel: Option<String>,
+        rel: Option<String>,
         diagram: Vec<Shape>,
+        chart: Option<Box<ChartSpace>>,
     },
 }
 
@@ -187,12 +193,16 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
                     .filter(|_| uri == TABLE_URI)
                     .and_then(|d| child(d, "tbl"))
                     .map(|t| Box::new(Table::parse(t, pictures))),
-                data_rel: data
-                    .filter(|_| uri == DIAGRAM_URI)
-                    .and_then(|d| child(d, "relIds"))
-                    .and_then(|r| rel_attr(r, "dm"))
-                    .map(String::from),
+                rel: match uri {
+                    DIAGRAM_URI => data
+                        .and_then(|d| child(d, "relIds"))
+                        .and_then(|r| rel_attr(r, "dm")),
+                    CHART_URI => data.and_then(|d| child(d, "chart")).and_then(rel_id),
+                    _ => None,
+                }
+                .map(String::from),
                 diagram: Vec::new(),
+                chart: None,
                 uri: uri.to_string(),
             }
         }

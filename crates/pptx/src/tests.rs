@@ -718,3 +718,52 @@ fn broken_diagram_parts_draw_nothing() {
     let text_box = diagram[0].text_box.as_ref().unwrap();
     assert_eq!((text_box.x, text_box.w), (0.1, 0.5));
 }
+
+#[test]
+fn probe_charts_parts() {
+    use drawingml::chart::{Grouping, LegendPos, PlotKind};
+
+    let p = fixture("probe-charts");
+    let charts: Vec<&ChartSpace> = p
+        .slides
+        .iter()
+        .flat_map(|s| &s.shapes)
+        .filter_map(|s| match &s.kind {
+            ShapeKind::GraphicFrame {
+                uri,
+                chart: Some(c),
+                ..
+            } if uri == shapes::CHART_URI => Some(c.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(charts.len(), 9);
+    let kinds: Vec<&PlotKind> = charts.iter().map(|c| &c.plots[0].kind).collect();
+    assert!(matches!(
+        kinds[2],
+        PlotKind::Bar {
+            horizontal: true,
+            ..
+        }
+    ));
+    assert!(matches!(kinds[3], PlotKind::Line { markers: true }));
+    assert!(matches!(kinds[4], PlotKind::Pie { .. }));
+    assert!(matches!(kinds[7], PlotKind::Scatter));
+    assert!(matches!(kinds[8], PlotKind::Doughnut { .. }));
+    let first = &charts[0].plots[0];
+    assert_eq!(first.series.len(), 3);
+    assert_eq!(first.series[0].name.as_deref(), Some("Série 1"));
+    assert_eq!(first.series[0].values.numbers[0], Some(4.3));
+    assert_eq!(
+        first.series[0].categories.text[3].as_deref(),
+        Some("Categoria 4")
+    );
+    assert_eq!(charts[5].plots[0].grouping, Grouping::Stacked);
+    assert!(charts[5].title.is_some());
+    assert_eq!(
+        charts[5].legend.as_ref().unwrap().position,
+        LegendPos::Right
+    );
+    // The automatic title of a pie comes from its only series: no c:title.
+    assert!(charts[4].title.is_none() && !charts[4].auto_title_deleted);
+}

@@ -8,7 +8,8 @@
 //! bodies; [`placeholders`] and [`text`] resolve what a slide's shape
 //! inherits from its layout, master and the presentation (P3); each part's
 //! [`background`] is read too (P5), and tables with `ppt/tableStyles.xml`
-//! ([`table`], P6), and SmartArt as its drawing (P7). The pictures
+//! ([`table`], P6), SmartArt as its drawing and charts as their chart
+//! part (P7). The pictures
 //! are read once per image part, and the XML of every part is kept.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
@@ -27,13 +28,14 @@ use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
 
+use drawingml::chart::ChartSpace;
 use drawingml::props::StyleMatrix;
 use drawingml::text::ListStyle;
 use drawingml::{Picture, Theme};
 use opc::{Limits, Package, Relationship};
 
 use crate::background::Background;
-use crate::shapes::{DIAGRAM_URI, Shape, ShapeKind};
+use crate::shapes::{CHART_URI, DIAGRAM_URI, Shape, ShapeKind};
 use crate::table::TableStyles;
 use crate::text::TextStyles;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
@@ -306,12 +308,13 @@ fn read_shapes<R: Read + Seek>(
     root: El,
 ) -> Vec<Shape> {
     let mut shapes = shapes::read_tree(root, &mut |b| blip_picture(pkg, rels, cache, b));
-    attach_diagrams(pkg, rels, cache, &mut shapes);
+    attach_frames(pkg, rels, cache, &mut shapes);
     shapes
 }
 
-/// Reads the drawing of every SmartArt frame in `shapes` (groups too).
-fn attach_diagrams<R: Read + Seek>(
+/// Reads the drawing of every SmartArt frame and the part of every chart
+/// in `shapes` (groups too).
+fn attach_frames<R: Read + Seek>(
     pkg: &Package<R>,
     rels: &[Relationship],
     cache: &mut HashMap<String, Option<Picture>>,
@@ -319,18 +322,34 @@ fn attach_diagrams<R: Read + Seek>(
 ) {
     for shape in shapes {
         match &mut shape.kind {
-            ShapeKind::Group { children, .. } => attach_diagrams(pkg, rels, cache, children),
+            ShapeKind::Group { children, .. } => attach_frames(pkg, rels, cache, children),
             ShapeKind::GraphicFrame {
                 uri,
-                data_rel: Some(data),
+                rel: Some(rel),
                 diagram,
+                chart,
                 ..
-            } if uri == DIAGRAM_URI => {
-                *diagram = read_diagram(pkg, rels, cache, data).unwrap_or_default();
-            }
+            } => match uri.as_str() {
+                DIAGRAM_URI => *diagram = read_diagram(pkg, rels, cache, rel).unwrap_or_default(),
+                CHART_URI => *chart = read_chart(pkg, rels, rel).map(Box::new),
+                _ => {}
+            },
             _ => {}
         }
     }
+}
+
+/// A chart frame's chart part (`c:chart @r:id`, a relationship of the
+/// part holding the frame).
+fn read_chart<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    rel: &str,
+) -> Option<ChartSpace> {
+    let part = &rels.iter().find(|r| r.id == rel && !r.external)?.target;
+    let xml = pkg.text(part).ok()??;
+    let doc = opc::parse_xml(part, &xml).ok()?;
+    Some(ChartSpace::parse(doc.root_element()))
 }
 
 /// A SmartArt's drawing: its data part (`data_rel`, a relationship of the

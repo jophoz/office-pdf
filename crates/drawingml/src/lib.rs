@@ -13,10 +13,14 @@
 //!   lightened paths of the presets.
 //! - [`text`]: text bodies, list styles, paragraphs and runs, with every
 //!   property optional so it can be inherited.
+//! - [`chart`]: chart parts (`c:chartSpace`): plots, series with their
+//!   cached values, axes, title and legend.
 //!
 //! Mostly copied from docxide-pdf (Apache-2.0); see VENDORED.md at the
-//! repository root. `props`, `path_shade` and `text` are written here.
+//! repository root. `props`, `path_shade`, `text` and `chart` are written
+//! here.
 
+pub mod chart;
 pub mod color;
 pub mod geometry;
 pub mod geometry_xml;

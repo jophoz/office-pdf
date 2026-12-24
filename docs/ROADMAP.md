@@ -179,14 +179,27 @@ de gradiente.
   - `rtl`, `cell3D` e os efeitos do `tblBg`;
   - tabela num grupo escalado ou girado (fica do tamanho da grade, sem
     girar: não medido).
-- [ ] P7 Gráficos e SmartArt.
+- [x] P7 Gráficos e SmartArt.
   - [x] SmartArt pelo desenho salvo com o diagrama (`drawingN.xml`):
     formas no espaço do quadro, texto no `dsp:txXfrm`, herança própria
     (`docs/MEASUREMENTS.md`, "SmartArt"). Ficou de fora: montar o layout a
     partir de `dataN.xml` e `layoutN.xml` quando o cache falta ou está
     velho (o PowerPoint monta; arquivos de outros editores podem vir sem
     ele).
-  - [ ] Gráficos.
+  - [x] Gráficos: `drawingml::chart` lê o `c:chartSpace` (plotagens,
+    séries com os valores em cache, `c:dPt`, marcadores, eixos, título,
+    legenda, `spPr`/`txPr`); o `pptx` lê a parte de cada quadro de gráfico;
+    o `pptx-pdf` (`chart`) monta o leiaute automático com as distâncias
+    medidas no `probe-charts` e desenha colunas e barras (agrupadas,
+    empilhadas, 100 %), linhas com marcadores, áreas, dispersão, pizza e
+    rosca, com grade, linhas de eixo, marcas, rótulos (números e datas
+    pelo `xlsx::numfmt` em pt-BR), legenda e título automático
+    (`docs/MEASUREMENTS.md`, "Gráficos"). Ficou de fora: leiaute manual
+    (`c:manualLayout`), títulos de eixo, rótulos de dados, eixos
+    secundários, escala logarítmica, 3-D, rótulos girados ou pulados,
+    legenda em várias linhas, linhas de tendência, barras de erro, linhas
+    suavizadas (saem retas) e o texto de gráfico sem `txPr` (10 pt, não
+    medido).
 - [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX
   (o `visual-test` já usa o `pptx-pdf`).
 - [ ] Repetir a régua do office2pdf no corpus real de PPTX.
