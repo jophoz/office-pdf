@@ -723,6 +723,7 @@ dependencies = [
  "docxide-pdf",
  "office-fonts",
  "opc",
+ "pptx-pdf",
  "xlsx-pdf",
  "zip",
 ]

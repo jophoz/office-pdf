@@ -296,7 +296,10 @@ fn decode_png_raw(data: &[u8]) -> Option<image::DynamicImage> {
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let (w, h) = (reader.info().width, reader.info().height);
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let size = reader
+        .output_buffer_size()
+        .filter(|&n| n as u64 <= MAX_DECODED_BYTES)?;
+    let mut buf = vec![0u8; size];
     let decoded = reader.next_frame(&mut buf);
     if reader.info().interlaced {
         decoded.ok()?;
@@ -339,7 +342,10 @@ fn palette_png(data: &[u8]) -> Option<PaletteImage> {
     let palette = info.palette.as_deref()?.to_vec();
     let bits = info.bit_depth as u8;
     let (width, height) = (info.width, info.height);
-    let mut rows = vec![0u8; reader.output_buffer_size()?];
+    let size = reader
+        .output_buffer_size()
+        .filter(|&n| n as u64 <= MAX_DECODED_BYTES)?;
+    let mut rows = vec![0u8; size];
     reader.next_frame(&mut rows).ok()?;
     Some(PaletteImage {
         palette,
@@ -457,6 +463,15 @@ fn crop_matrix([l, t, r, b]: [f32; 4]) -> [f32; 6] {
     [sx, 0.0, 0.0, sy, -l * sx, -b * sy]
 }
 
+/// The most bytes a decoded picture may take: the `image` crate's default
+/// allocation limit, which its own readers already apply.
+const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The most pixels a picture may have to be decoded: [`MAX_DECODED_BYTES`]
+/// at 8-bit RGBA. A larger one is never decoded (its buffers would not fit
+/// in memory) and is drawn as the 1×1 placeholder.
+const MAX_PIXELS: u64 = MAX_DECODED_BYTES / 4;
+
 /// Write the image XObject, downscaled to `target`, and return its ref.
 fn embed_image_xobject(
     pdf: &mut Pdf,
@@ -465,6 +480,15 @@ fn embed_image_xobject(
     target: Option<(u32, u32)>,
 ) -> Ref {
     let xobj_ref = alloc();
+    if u64::from(pic.pixel_width) * u64::from(pic.pixel_height) > MAX_PIXELS {
+        log::warn!(
+            "picture of {}x{} pixels is too large to decode: writing a 1x1 placeholder",
+            pic.pixel_width,
+            pic.pixel_height
+        );
+        write_placeholder(pdf, xobj_ref);
+        return xobj_ref;
+    }
     match pic.format {
         ImageFormat::Jpeg => embed_jpeg(pdf, xobj_ref, pic, target),
         ImageFormat::Png | ImageFormat::Bmp => embed_raster(pdf, alloc, xobj_ref, pic, target),

@@ -34,10 +34,22 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   valor). Reproduz trocando `w:line="240"` por `w:line="-20000"` no
   `document.xml` do caso `hf-table-band-even-page`. Corrigir no upstream e
   trazer com `subtree pull`. O PPTX tem a mesma fronteira
-  (`pptx_pdf::error`) e o mesmo teste de mutação
-  (`crates/pptx-pdf/tests/robustness.rs`). Falta: prazo durante a leitura,
-  prazo para o DOCX (o docxide não tem), fuzz guiado por cobertura
-  (cargo-fuzz, em Linux).
+  (`pptx_pdf::error`, com o prazo conferido antes de cada forma) e o mesmo
+  teste de mutação (`crates/pptx-pdf/tests/robustness.rs`, que mira também
+  gráficos, diagramas, `tableStyles` e tema), mais casos dirigidos: imagens
+  que declaram tamanhos gigantes, numeração além do contador, texto e
+  gráficos com valores fora de faixa (256 séries de 10 000 pontos), um
+  slide de 20 000 formas sob prazo. Em 5200 conversões danificadas, nenhum
+  pânico (a mais lenta, 0,16 s em release). Os casos dirigidos acharam um
+  aborto por falta de memória (o PNG oco de 60000×60000 passava pelo
+  decodificador reserva do `png` sem teto: hoje imagens acima de 128 Mpx
+  saem como o marcador 1×1, também no XLSX) e um estouro de `u32` na
+  numeração automática (`startAt` lido em 1–32767, como o esquema). Um
+  gráfico no limite de leitura leva cerca de 2 s (uma forma: o prazo não o
+  interrompe no meio). Falta: prazo durante a leitura, prazo para o DOCX
+  (o docxide não tem), fuzz guiado por cobertura (cargo-fuzz, em Linux).
+  Um estouro de pilha ou falta de memória aborta o processo e não vira
+  erro: em produção, converta num processo à parte, com teto de memória.
 
 ## XLSX MVP (X1–X6)
 
@@ -200,8 +212,10 @@ de gradiente.
     legenda em várias linhas, linhas de tendência, barras de erro, linhas
     suavizadas (saem retas) e o texto de gráfico sem `txPr` (10 pt, não
     medido).
-- [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX
-  (o `visual-test` já usa o `pptx-pdf`).
+- [x] **P8 Robustez e testes**: a fronteira e os testes da seção
+  Robustez acima; `office_pdf::convert` (e a CLI) converte PPTX
+  (`Error::Pptx`), e `crates/office-pdf/tests/formats.rs` passa todas as
+  fixtures de XLSX e PPTX pela entrada única.
 - [ ] Repetir a régua do office2pdf no corpus real de PPTX.
 
 ## Pendências pequenas

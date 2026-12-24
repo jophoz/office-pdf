@@ -11,7 +11,7 @@ porquê, [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
 ```bash
 cargo build | cargo test --workspace | cargo clippy --workspace --all-targets | cargo fmt
-cargo run -p office-pdf -- entrada.docx|xlsx [saída.pdf]
+cargo run -p office-pdf -- entrada.docx|xlsx|pptx [saída.pdf]
 cargo run -p smoke -- target/smoke.pdf [Fonte]
 cargo test -p visual-test -- --nocapture         # compara com as referências (precisa do mutool)
 cargo test -p visual-test --test engines -- --ignored --nocapture  # o office2pdf nas mesmas fixtures

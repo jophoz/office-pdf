@@ -418,6 +418,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     let (width, height) = p.slide_size;
     let mut doc = DocumentWriter::new();
 
+    // The deadline is also checked before each shape, so one heavy slide
+    // overruns it by one shape at most.
+    let mut late = false;
     // The fonts and characters of every text, embedded once.
     let mut keys = HashSet::new();
     let mut chars: HashSet<char> = HashSet::new();
@@ -431,6 +434,10 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             styles: &styles,
         };
         walk_slide(p, slide, &mut |shape, _, _, _| {
+            if late || deadline.check().is_err() {
+                late = true;
+                return;
+            }
             if let Some(t) = shape_text(p, slide, number, &colors, shape) {
                 t.collect(&mut keys, &mut chars);
             }
@@ -441,6 +448,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 c.collect(&mut keys, &mut chars);
             }
         });
+        if late {
+            return Err(Error::Timeout);
+        }
     }
     let index = FontIndex::for_setup(&options.font_setup);
     let fonts = text::Fonts::register(&mut doc, keys, &chars, index);
@@ -475,6 +485,10 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             painter.shape(&page, &ShapeGeometry::default(), Some(&paint), None);
         }
         walk_slide(p, slide, &mut |shape, place, group_fill, text_place| {
+            if late || deadline.check().is_err() {
+                late = true;
+                return;
+            }
             if place.is_drawable()
                 && let Some(t) = shape_table(p, slide, number, &colors, shape)
             {
@@ -505,6 +519,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 );
             }
         });
+        if late {
+            return Err(Error::Timeout);
+        }
         let Painter {
             content, patterns, ..
         } = painter;

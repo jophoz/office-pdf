@@ -25,7 +25,7 @@ use error::{DEFAULT_MAX_PAGES, guard};
 pub struct Options {
     /// The most slides a presentation may show.
     pub max_pages: usize,
-    /// How long drawing may take; checked between slides.
+    /// How long drawing may take; checked before each shape.
     pub timeout: Option<Duration>,
     /// Where fonts are looked for (`OFFICE_PDF_FONTS` and the system's).
     pub font_setup: FontSetup,

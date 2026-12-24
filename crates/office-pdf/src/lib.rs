@@ -1,7 +1,7 @@
 //! Um ponto de entrada para os três formatos: [`detect`] identifica o pacote
 //! e [`convert`] chama o conversor dele. DOCX vai para o docxide-pdf
-//! (`crates/docx-pdf`, git subtree do upstream), XLSX para o `xlsx-pdf`; PPTX
-//! ainda não tem conversor.
+//! (`crates/docx-pdf`, git subtree do upstream), XLSX para o `xlsx-pdf` e PPTX
+//! para o `pptx-pdf`.
 //!
 //! As fontes vêm de `OFFICE_PDF_FONTS` e `OFFICE_PDF_NO_FONT_CACHE` nos três
 //! formatos (para o DOCX, passadas ao docxide como `font_dirs`/`font_cache`).
@@ -11,6 +11,7 @@ use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use docxide_pdf;
+pub use pptx_pdf;
 pub use xlsx_pdf;
 
 /// O formato de um pacote OOXML.
@@ -27,12 +28,12 @@ pub enum Error {
     Package(opc::Error),
     /// Um pacote, mas nem documento, nem pasta de trabalho, nem apresentação.
     UnknownFormat,
-    /// Formato reconhecido, ainda sem conversor.
-    Unsupported(Format),
     Docx(docxide_pdf::Error),
     Xlsx(xlsx_pdf::Error),
-    /// Um bug: o conversor do DOCX entrou em pânico com esta mensagem (o do
-    /// XLSX devolve [`xlsx_pdf::Error::Panic`]).
+    Pptx(pptx_pdf::Error),
+    /// Um bug: o conversor do DOCX entrou em pânico com esta mensagem (os do
+    /// XLSX e do PPTX devolvem [`xlsx_pdf::Error::Panic`] e
+    /// [`pptx_pdf::Error::Panic`]).
     Panic(String),
 }
 
@@ -41,9 +42,9 @@ impl fmt::Display for Error {
         match self {
             Error::Package(e) => e.fmt(f),
             Error::UnknownFormat => f.write_str("not a DOCX, XLSX or PPTX package"),
-            Error::Unsupported(format) => write!(f, "{format:?} conversion is not available yet"),
             Error::Docx(e) => e.fmt(f),
             Error::Xlsx(e) => e.fmt(f),
+            Error::Pptx(e) => e.fmt(f),
             Error::Panic(m) => write!(f, "the converter failed: {m}"),
         }
     }
@@ -66,6 +67,12 @@ impl From<docxide_pdf::Error> for Error {
 impl From<xlsx_pdf::Error> for Error {
     fn from(e: xlsx_pdf::Error) -> Self {
         Self::Xlsx(e)
+    }
+}
+
+impl From<pptx_pdf::Error> for Error {
+    fn from(e: pptx_pdf::Error) -> Self {
+        Self::Pptx(e)
     }
 }
 
@@ -108,7 +115,8 @@ fn format_of_content_type(content_type: &str) -> Option<Format> {
 
 /// Converte um DOCX, XLSX ou PPTX com as opções padrão de cada conversor
 /// (as do export online do Office). Para opções próprias, chame
-/// [`docxide_pdf::convert`] ou [`xlsx_pdf::convert`] diretamente.
+/// [`docxide_pdf::convert`], [`xlsx_pdf::convert`] ou [`pptx_pdf::convert`]
+/// diretamente.
 pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
     match detect(&bytes)? {
         Format::Docx => {
@@ -130,7 +138,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
             Ok(result?.pdf)
         }
         Format::Xlsx => Ok(xlsx_pdf::convert(bytes, &xlsx_pdf::Options::default())?),
-        Format::Pptx => Err(Error::Unsupported(Format::Pptx)),
+        Format::Pptx => Ok(pptx_pdf::convert(bytes, &pptx_pdf::Options::default())?),
     }
 }
 
@@ -212,13 +220,14 @@ mod tests {
         assert!(matches!(detect(b"not a zip"), Err(Error::Package(_))));
         let other = package(&[("[Content_Types].xml", "<Types/>"), ("a.txt", "x")]);
         assert!(matches!(detect(&other), Err(Error::UnknownFormat)));
+        // Detectado como PPTX, mas sem apresentação legível.
         let pptx = with_main(
             "ppt/presentation.xml",
             "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
         );
         assert!(matches!(
             convert(pptx),
-            Err(Error::Unsupported(Format::Pptx))
+            Err(Error::Pptx(pptx_pdf::Error::Read(_)))
         ));
     }
 }

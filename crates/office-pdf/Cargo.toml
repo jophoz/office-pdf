@@ -11,6 +11,7 @@ opc.workspace = true
 office-fonts.workspace = true
 docxide-pdf.workspace = true
 xlsx-pdf.workspace = true
+pptx-pdf.workspace = true
 
 [dev-dependencies]
 zip.workspace = true

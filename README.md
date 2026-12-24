@@ -11,7 +11,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
 | Crate | O que faz | Estado |
 |---|---|---|
-| `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor; CLI `office-pdf entrada [saída.pdf]` | novo, 3 testes |
+| `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor dos três formatos; CLI `office-pdf entrada [saída.pdf]` | novo, 6 testes |
 | `docx-pdf` | O docxide-pdf (DOCX → PDF no estilo do export do Word), por git subtree; workspace próprio, veja o [CLAUDE.md](CLAUDE.md) | upstream |
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
 | `office-fonts` | Descoberta de fontes instaladas e das fontes de nuvem do Office (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF | copiado do docxide, 24 testes |
@@ -21,7 +21,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | `xlsx` | Leitura do SpreadsheetML: planilhas, shared strings e rich text, `styles.xml` (formatos de número, fontes, preenchimentos, bordas, `cellXfs`), colunas, linhas, células, mesclagens, configuração de página, margens, cabeçalho e rodapé, quebras, nomes definidos (área de impressão, títulos); `numfmt`: formatos de número como o Excel pt-BR os mostra | novo (X1, X2), 19 testes |
 | `xlsx-pdf` | Conversor XLSX → PDF (`convert`): grade impressa (larguras pela largura de dígito da fonte Normal a 600 dpi, alturas pela linha padrão e pela VDMX), desenho das células (preenchimentos, bordas, texto com alinhamento, quebra e transbordo, mesclagens, cores com tint) e uma paginação inicial | novo (X3, X4), 13 testes |
 | `pptx` | Leitura do PresentationML: tamanho do slide, slides (ocultos), layouts, mestres, mapas de cor, temas e a matriz de estilos; a árvore de shapes de cada parte (`shapes`: formas, conectores, imagens, grupos); placeholders e herança de texto (`placeholders`, `text`); fundos com herança (`background`); tabelas e `tableStyles.xml`, com o estilo resolvido por célula e aresta (`table`); o desenho dos SmartArt (`drawingN.xml`) e as partes de gráfico | novo (P1–P3, P5–P7), 19 testes |
-| `pptx-pdf` | Conversor PPTX → PDF (`convert`): uma página por slide visível com o fundo (cor, gradiente, imagem esticada ou em ladrilho, padrão, referência ao tema) e as formas do mestre, do layout e do slide (placeholders com o que herdam), grupos, preenchimentos (sólido, gradiente, imagem, ladrilho, padrão), contornos com traço e pontas de seta, imagens com recorte, o texto das formas (margens internas, ancoragem, quebra, marcadores e numeração, espaçamentos, ajuste automático, sublinhado e tachado) e tabelas (linhas que crescem até o texto, preenchimentos, bordas unidas, diagonais), SmartArt pelo desenho salvo e gráficos (colunas, barras, linhas, áreas, dispersão, pizza e rosca, com eixos, escala automática, grade, legenda e título), como o PowerPoint exporta | novo (P2–P7), 22 testes |
+| `pptx-pdf` | Conversor PPTX → PDF (`convert`): uma página por slide visível com o fundo (cor, gradiente, imagem esticada ou em ladrilho, padrão, referência ao tema) e as formas do mestre, do layout e do slide (placeholders com o que herdam), grupos, preenchimentos (sólido, gradiente, imagem, ladrilho, padrão), contornos com traço e pontas de seta, imagens com recorte, o texto das formas (margens internas, ancoragem, quebra, marcadores e numeração, espaçamentos, ajuste automático, sublinhado e tachado) e tabelas (linhas que crescem até o texto, preenchimentos, bordas unidas, diagonais), SmartArt pelo desenho salvo e gráficos (colunas, barras, linhas, áreas, dispersão, pizza e rosca, com eixos, escala automática, grade, legenda e título), como o PowerPoint exporta; pânico vira erro, limite de slides e prazo conferido a cada forma | novo (P2–P8), 27 testes |
 | `visual-test` | Converte as fixtures XLSX e PPTX e compara com as referências exportadas pelo Office (mutool, Jaccard e SSIM por página) | novo, 3 testes + autoteste |
 | `pdf-probe` | Inspeciona PDFs exportados pelo Office: imagens (filtro, ppi, qualidade do JPEG), cores, fontes e posições de texto | ferramenta |
 | `smoke` | Gera um PDF de uma página com texto embutido e quebrado, duas formas e uma imagem (inteira e recortada), para provar que a base funciona de ponta a ponta | binário |
@@ -32,7 +32,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -p office-pdf -- planilha.xlsx         # ou .docx; grava planilha.pdf
+cargo run -p office-pdf -- planilha.xlsx         # ou .docx, .pptx; grava planilha.pdf
 cargo run -p smoke -- target/smoke.pdf [Fonte]   # padrão: Calibri
 ```
 

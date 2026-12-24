@@ -294,7 +294,8 @@ impl ParaProps {
                         start_at: c
                             .attribute("startAt")
                             .and_then(|v| v.trim().parse().ok())
-                            .filter(|v| *v >= 1)
+                            // ST_TextBulletStartAtNum.
+                            .filter(|v| (1..=32767).contains(v))
                             .unwrap_or(1),
                     });
                 }

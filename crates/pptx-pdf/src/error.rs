@@ -1,7 +1,7 @@
 //! The converter's boundary: what [`crate::convert`] returns when a
 //! presentation cannot be drawn. Panics are caught, and the drawing stops at
-//! a page count and a deadline. The deadline is cooperative (checked between
-//! slides) and does not cover reading, which the `opc` size limits bound.
+//! a page count and a deadline. The deadline is cooperative (checked before
+//! each shape) and does not cover reading, which the `opc` size limits bound.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};

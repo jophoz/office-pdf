@@ -230,6 +230,7 @@ fn cased(text: &str, props: &RunProps, base: &Style) -> Vec<Piece> {
 
 /// An automatic number as PowerPoint writes it for `scheme`.
 fn number(scheme: &str, n: u32) -> String {
+    let n = n.max(1);
     let alpha = |upper: bool| {
         // a … z, then aa … zz, aaa …
         let letter = (b'a' + ((n - 1) % 26) as u8) as char;
@@ -339,7 +340,9 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
             Some(Bullet::Char(c)) if has_text => Some(c.clone()),
             Some(Bullet::AutoNumber { scheme, start_at }) if has_text => {
                 let n = match &counters[level] {
-                    Some((s, start, last)) if s == scheme && start == start_at => last + 1,
+                    Some((s, start, last)) if s == scheme && start == start_at => {
+                        last.saturating_add(1)
+                    }
                     _ => *start_at,
                 };
                 counters[level] = Some((scheme.clone(), *start_at, n));
