@@ -285,11 +285,16 @@ de gradiente.
   paralelogramo das células com borda, a quebra de linha (sai numa linha
   só) e o resto de 0,2 a 0,4 pt dos ângulos negativos; o texto empilhado
   (255);
-  `shrinkToFit`, `fill` e
-  `centerContinuous` reais; títulos de linha e coluna impressos
+  o tamanho exato do `shrinkToFit` (o modelo erra 1 a 2 px de ppem em
+  5 de 13 casos; MEASUREMENTS, "Ajustar, preencher e centralizar"), com
+  rich text de tamanhos diferentes e girado (não medidos); `fill` com
+  quebra e em mesclagens (não medidos); títulos de linha e coluna impressos
   (`headings`); a linha de grade sob texto que transborda (não medido);
   gráficos;
-  o conflito entre bordas definidas nos dois lados (o Excel não grava).
+  o conflito entre bordas definidas nos dois lados (o Excel não grava);
+  a borda de baixo de uma linha na página anterior, num corte entre
+  linhas (na vertical, o Excel só desenha as bordas das células que
+  imprime: `probe-fit-fill`, `probe-cells`; entre linhas não medido).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
 - Imagens no XLSX, a fazer: formas, gráficos, grupos (`grpSp`), imagens

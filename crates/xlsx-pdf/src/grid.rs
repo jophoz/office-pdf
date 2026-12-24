@@ -58,6 +58,8 @@ pub struct FontMetrics {
     pub size: f32,
     /// The widest digit's advance.
     pub digit: f32,
+    /// The space's advance.
+    pub space: f32,
     /// OS/2 usWinAscent and usWinDescent.
     pub ascent: f32,
     pub descent: f32,
@@ -86,6 +88,10 @@ impl FontMetrics {
             .filter_map(|c| face.glyph_index(c))
             .filter_map(|g| face.glyph_hor_advance(g))
             .max()?;
+        let space = face
+            .glyph_index(' ')
+            .and_then(|g| face.glyph_hor_advance(g))
+            .unwrap_or(0);
         let hhea = face.tables().hhea;
         let (win_ascent, win_descent) = match face.tables().os2 {
             Some(os2) => (
@@ -100,6 +106,7 @@ impl FontMetrics {
         Some(Self {
             size,
             digit: f32::from(digit) / units,
+            space: f32::from(space) / units,
             ascent: win_ascent / units,
             descent: win_descent / units,
             ext_leading: ext / units,
@@ -134,6 +141,7 @@ impl FontMetrics {
         Self {
             size,
             digit: 1139.0 / 2048.0,
+            space: 569.0 / 2048.0,
             ascent: 1854.0 / 2048.0,
             descent: 434.0 / 2048.0,
             ext_leading: 67.0 / 2048.0,
@@ -158,6 +166,11 @@ impl FontMetrics {
     /// The maximum digit width in pixels at `dpi`.
     pub fn max_digit_width(&self, dpi: f32) -> u32 {
         ((self.digit * self.ppem(dpi)).round() as u32).max(1)
+    }
+
+    /// The space's width in pixels at `dpi`.
+    pub fn space_width(&self, dpi: f32) -> u32 {
+        (self.space * self.ppem(dpi)).round() as u32
     }
 
     /// GDI's ascent and descent in pixels at `dpi`: the VDMX entry for
@@ -366,6 +379,12 @@ mod tests {
             (arial.max_digit_width(120.0), arial.max_digit_width(600.0)),
             (9, 46)
         );
+    }
+
+    #[test]
+    fn space_width_at_printer_dpi() {
+        // Arial's space is 569/2048 em: 26 px at 92 ppem (11 pt, 600 dpi).
+        assert_eq!(FontMetrics::arial(11.0).space_width(600.0), 26);
     }
 
     #[test]

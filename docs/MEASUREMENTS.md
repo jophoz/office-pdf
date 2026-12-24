@@ -534,7 +534,11 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   Century, Microsoft Sans Serif (93: 28), Tahoma (91: 27) e Tahoma Bold
   (106: 31) a 20 pt, e Century a 11 e 40 pt (`probe-synthetic-styles`).
   É metade da folga da coluna (`2·⌈MDW/4⌉ + 1`), mais 3,5 px. Um nível de
-  recuo soma 6,12 pt (51 px, com MDW 47).
+  recuo soma **três espaços da fonte Normal** a 600 dpi, qualquer que seja
+  a fonte da célula: 51 px sob Aptos Narrow 11 (espaço de 17 px), 63 sob
+  Calibri 11 (21 px), medido em texto Calibri 11 e 20 e Arial 11
+  (`probe-fit-fill`, linhas 16, 19 e 20). À direita o recuo conta da
+  borda direita.
 - **Espaços no fim**: numa linha que não quebra eles contam no alinhamento
   ("Centro   " alinhado à direita termina três espaços antes da folga; no
   centro, um espaço e meio à esquerda). Na linha quebrada eles ficam para
@@ -651,6 +655,43 @@ quais células ela recebeu:
   `firstPageNumber` a planilha conta a partir dele. Pares e ímpares seguem
   a página do trabalho, não o `&P` (`firstPageNumber` 5 na página 16 usou o
   rodapé par).
+
+## Ajustar, preencher e centralizar
+
+Caso `xlsx/probe-fit-fill` (Calibri 11): `shrinkToFit` em colunas de
+largura 10 e 25 nos três alinhamentos, com quebra, recuo e numa linha alta;
+`fill`; `centerContinuous` ("Centralizar seleção"). Em pixels de 600 dpi,
+com P o recuo do texto (⌈MDW/4⌉ + 4) e W a largura da célula.
+
+- **Reduzir para caber**: o texto que não cabe sai numa fonte menor, de
+  ppem inteiro; a altura da linha não muda. O modelo é
+  **⌊ppem · (W − 2·P − recuo) / largura⌋**, com P e a largura do texto na
+  fonte original: acerta 8 de 13 casos, os outros erram 1 a 2 px de ppem
+  (Calibri 11 "Texto um pouco longo" em W 507: 52 contra 51; Calibri 20 em
+  W 507: 50 contra 48 e 24 contra 23). Nenhum modelo linear, de avanços
+  arredondados ou medido na tela a 96 ou 120 dpi serve a todos: na Calibri
+  20 em W 507, o número "1234567,891" pede uma largura disponível maior que
+  as frases com espaços. Depois de reduzido, o texto se alinha com o P da
+  fonte nova. Na vertical, embaixo a linha de base fica onde ficaria a da
+  fonte original; em cima e no meio, conta a fonte nova. Um número reduzido
+  aparece inteiro (sem o Geral encurtado nem `###`). Com quebra, a quebra
+  vence e nada se reduz. O texto reduzido não transborda.
+- **Preencher** (`fill`): o texto se repete **⌊(W − 2·P) / largura⌋**
+  vezes, no mínimo uma, a partir de P à esquerda; os espaços do fim contam
+  ("x " sete vezes). Não transborda: o que passa da célula é cortado.
+  Acerta 15 de 16 casos; o hífen da Calibri em W 507 dá 16,96 cópias e o
+  Excel desenha 17. Números também se repetem ("1212121212").
+- **Centralizar seleção** (`centerContinuous`): o texto se centraliza na
+  sequência que vai da sua célula até a última vazia à direita com o mesmo
+  alinhamento (uma célula vazia à esquerda não entra: "De C a E"; um
+  segundo texto na sequência começa a sua). Números também. As bordas
+  verticais dentro da sequência somem, como numa mesclagem. A área impressa
+  vai até o fim da sequência, e um texto mais largo que ela transborda
+  para os dois lados como o centralizado.
+- **Bordas no corte entre colunas**: a borda direita de uma célula da
+  página anterior não aparece na seguinte (F16, F19 e F20 com bordas, a
+  página 2 com a coluna G sem nenhuma); o Excel só desenha as bordas das
+  células que imprime.
 
 ## Texto girado
 

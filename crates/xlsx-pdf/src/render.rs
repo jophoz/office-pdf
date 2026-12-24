@@ -50,6 +50,10 @@ impl Shown {
     }
 }
 
+/// Most copies of a cell's text that `fill` alignment repeats: a zero-width
+/// character would otherwise repeat without end.
+const MAX_FILL_COPIES: usize = 1024;
+
 /// From a top-aligned cell's edge to the text's external leading (4 printer
 /// pixels; the ascent follows the leading).
 const TOP_PAD: f32 = 0.48;
@@ -109,9 +113,11 @@ fn place_on_pixels(
     }
 }
 
-/// One indent level, in Normal-font digit widths: 51 printer pixels with
-/// Aptos Narrow 11's 47 (one font measured).
-const INDENT_PER_DIGIT: f32 = 51.0 / 47.0;
+/// One indent level, in spaces of the Normal font at 600 dpi, whatever the
+/// cell's own font: 63 printer pixels under Calibri 11 (21 px spaces, in
+/// Calibri 11 and 20 and Arial 11 text), 51 under Aptos Narrow 11 (17;
+/// `xlsx/probe-fit-fill`, `xlsx/probe-cells`).
+const INDENT_SPACES: f32 = 3.0;
 /// Printer pixels a font's text line adds to its GDI height (the default
 /// row of that font, `grid`).
 const LINE_PADDING: f32 = 8.0;
@@ -889,7 +895,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         options.now,
         options.locale,
     );
-    let indent = normal_metrics.max_digit_width(PRINT_DPI) as f32 * PX * INDENT_PER_DIGIT;
+    let indent = normal_metrics.space_width(PRINT_DPI) as f32 * PX * INDENT_SPACES;
 
     let mut pages = 0;
     let mut sheet_page = 0;
@@ -1040,6 +1046,27 @@ fn picture_range(
     last
 }
 
+/// The last column of the run of cells that text in `at`, aligned
+/// `centerContinuous`, centres across: `at` and the empty cells right of it
+/// aligned the same way (`xlsx/probe-fit-fill`). Only cells the sheet
+/// stores count (Excel stores each cell it centres across), so a row or
+/// column style does not run the line out to the last column.
+fn center_run_end(ctx: &Ctx, sheet: &SheetData, at: CellRef) -> u32 {
+    let mut end = at.col;
+    while end + 1 < xlsx::refs::MAX_COLS {
+        let next = CellRef::new(at.row, end + 1);
+        let across = sheet.cell(next).is_some_and(|c| {
+            c.value == CellValue::Empty
+                && ctx.wb.styles.xf(c.style).alignment.horizontal == HAlign::CenterContinuous
+        });
+        if !across || sheet.merge_at(next).is_some() {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
 /// The print range grown to the columns that unwrapped text overflows
 /// into: Excel prints them (probe-cells: "Times" in I8 puts its "s" on a
 /// second page).
@@ -1060,10 +1087,19 @@ fn overflow_range(
         let align = ctx.wb.styles.xf(cell.style).alignment;
         let leftish = matches!(
             align.horizontal,
-            HAlign::General | HAlign::Left | HAlign::Center
+            HAlign::General | HAlign::Left | HAlign::Center | HAlign::CenterContinuous
         );
         if align.wrap_text || !leftish {
             continue;
+        }
+        // Centred across the empty cells after it that are centred across
+        // too, which the range takes in even with nothing to show.
+        let mut start_w = grid.col_width(sheet, at.col);
+        let mut c = at.col;
+        if align.horizontal == HAlign::CenterContinuous {
+            c = center_run_end(ctx, sheet, *at);
+            start_w = (at.col..=c).map(|k| grid.col_width(sheet, k)).sum();
+            range.last.col = range.last.col.max(c);
         }
         let Some(Shown::Text(runs)) = ctx.shown(cell) else {
             continue;
@@ -1076,11 +1112,10 @@ fn overflow_range(
             .map(|(t, s)| fonts.width(t.trim_end(), &s.key, s.size, ctx.scale))
             .sum::<f32>()
             + pad;
-        if align.horizontal == HAlign::Center {
-            need = (need + grid.col_width(sheet, at.col)) / 2.0;
+        if matches!(align.horizontal, HAlign::Center | HAlign::CenterContinuous) {
+            need = (need + start_w) / 2.0;
         }
-        let mut have = grid.col_width(sheet, at.col);
-        let mut c = at.col;
+        let mut have = start_w;
         while have < need && c + 1 < xlsx::refs::MAX_COLS && empty(CellRef::new(at.row, c + 1)) {
             c += 1;
             have += grid.col_width(sheet, c);
@@ -1331,12 +1366,19 @@ impl PageDrawer<'_> {
                 let toward = if at.col < r.first.col {
                     matches!(
                         align.horizontal,
-                        HAlign::General | HAlign::Left | HAlign::Center
+                        HAlign::General | HAlign::Left | HAlign::Center | HAlign::CenterContinuous
                     )
                 } else {
-                    matches!(align.horizontal, HAlign::Right | HAlign::Center)
+                    matches!(
+                        align.horizontal,
+                        HAlign::Right | HAlign::Center | HAlign::CenterContinuous
+                    )
                 };
-                if !inside && (matches!(shown, Shown::Value { .. }) || align.wrap_text || !toward) {
+                // Shrunk or repeated text keeps to its cell.
+                let keeps = align.shrink_to_fit || align.horizontal == HAlign::Fill;
+                if !inside
+                    && (matches!(shown, Shown::Value { .. }) || align.wrap_text || keeps || !toward)
+                {
                     continue;
                 }
                 if align.vertical == VAlign::Bottom && !align.wrap_text {
@@ -1381,6 +1423,38 @@ impl PageDrawer<'_> {
             .all(|c| self.is_empty(CellRef::new(at.row, c)))
     }
 
+    /// The layout spans of a cell's runs, each in its own font or the rescue
+    /// face `rescues` names.
+    fn cell_spans<'a>(
+        &'a self,
+        src: &'a [(String, TextStyle)],
+        rescues: &[Option<usize>],
+    ) -> Vec<Span<'a>> {
+        src.iter()
+            .zip(rescues)
+            .map(|((t, s), &r)| {
+                let (own, metrics) = self.fonts.get(&s.key);
+                let font = self.fonts.face(&s.key, r);
+                let (lb, _) = line_box(metrics, s.size, self.scale);
+                Span {
+                    text: t,
+                    font,
+                    size: s.size,
+                    color: s.color,
+                    line_box: lb,
+                    kern: false,
+                    letter_spacing: crate::grid::synthetic_bold_spacing(own),
+                    rise: 0.0,
+                    advance_grid: Some(advance_grid(self.scale)),
+                    face_box: None,
+                    device_widths: self.fonts.device_widths(font, s.size * self.scale),
+                    hidden: s.blank,
+                    overhang: italic_overhang(metrics, s.size, self.scale),
+                }
+            })
+            .collect()
+    }
+
     fn is_empty(&self, at: CellRef) -> bool {
         self.sheet
             .cell(at)
@@ -1396,7 +1470,7 @@ impl PageDrawer<'_> {
         align: Alignment,
         row_descent: f32,
     ) {
-        let (x, y, w, h) = self.rect(at);
+        let (x, y, mut w, h) = self.rect(at);
         let numeric = matches!(shown, Shown::Value { .. });
         let halign = match align.horizontal {
             // General: numbers and dates right, booleans and errors centred,
@@ -1414,7 +1488,7 @@ impl PageDrawer<'_> {
             HAlign::Justify | HAlign::Distributed => Align::Justify,
         };
         let indent = align.indent as f32 * self.indent;
-        let pad = shown.first_style().map_or(0.0, |s| {
+        let mut pad = shown.first_style().map_or(0.0, |s| {
             text_pad(&self.fonts.get(&s.key).1, s.size, self.ctx.scale)
         });
         // Turned a quarter: up (90) or down (180, that is -90).
@@ -1429,24 +1503,40 @@ impl PageDrawer<'_> {
             d @ 91..=179 => Some(90.0 - d as f32),
             _ => None,
         };
-        let inner = match quarter {
+        let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
+        let level = quarter.is_none() && oblique.is_none() && !wrap;
+        // Shrunk to its cell, repeated across it, or centred across the
+        // empty cells after it that are centred across too.
+        let shrink = level && align.shrink_to_fit && align.horizontal != HAlign::Fill;
+        let fill = level && align.horizontal == HAlign::Fill;
+        let across = level && align.horizontal == HAlign::CenterContinuous;
+        let mut run_end = at.col;
+        if across && self.merge(at).is_none() {
+            run_end = center_run_end(self.ctx, self.sheet, at);
+            w += (at.col + 1..=run_end).map(|c| self.col_w(c)).sum::<f32>();
+            // Like a merged cell, the run hides the edges inside it.
+            let mut hidden = self.hidden_edges.borrow_mut();
+            for c in at.col + 1..=run_end {
+                hidden.insert((at.row, c));
+            }
+        }
+        let mut inner = match quarter {
             Some(_) => (h - 2.0 * pad + QUARTER_BOTTOM_PX * PX / self.scale).max(0.0),
             None => (w - 2.0 * pad - indent).max(0.0),
         };
-        let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
 
         let (spans_src, mut clip) = match shown {
             Shown::Text(runs) => {
                 // Unwrapped text runs on into empty neighbours.
                 let mut left = x;
                 let mut right = x + w;
-                if !wrap && self.merge(at).is_none() {
+                if !wrap && !shrink && !fill && self.merge(at).is_none() {
                     // Across the whole print range: text from a cell on
                     // another page continues on this one.
                     let page_first = self.sizes.first_col;
                     let page_last = page_first + self.sizes.cols.len() as u32 - 1;
                     if matches!(halign, Align::Left | Align::Center) {
-                        let mut c = at.col + 1;
+                        let mut c = run_end + 1;
                         while c <= page_last && self.is_empty(CellRef::new(at.row, c)) {
                             right += self.col_w(c);
                             c += 1;
@@ -1467,8 +1557,10 @@ impl PageDrawer<'_> {
                 general,
                 style,
             } => {
+                // Shrunk, a number shows whole.
+                let room = if shrink { f32::MAX } else { inner };
                 let runs = self
-                    .fit_value(&parts, general, &style, inner)
+                    .fit_value(&parts, general, &style, room)
                     .into_iter()
                     .map(|(text, blank)| {
                         let s = TextStyle {
@@ -1501,30 +1593,42 @@ impl PageDrawer<'_> {
                 (t, s)
             })
             .collect();
-        let spans: Vec<Span> = spans_src
-            .iter()
-            .zip(&rescues)
-            .map(|((t, s), &r)| {
-                let (own, metrics) = self.fonts.get(&s.key);
-                let font = self.fonts.face(&s.key, r);
-                let (lb, _) = line_box(metrics, s.size, self.scale);
-                Span {
-                    text: t,
-                    font,
-                    size: s.size,
-                    color: s.color,
-                    line_box: lb,
-                    kern: false,
-                    letter_spacing: crate::grid::synthetic_bold_spacing(own),
-                    rise: 0.0,
-                    advance_grid: Some(advance_grid(self.scale)),
-                    face_box: None,
-                    device_widths: self.fonts.device_widths(font, s.size * self.scale),
-                    hidden: s.blank,
-                    overhang: italic_overhang(metrics, s.size, self.scale),
+        let mut spans_src = spans_src;
+        // The text's width on one line, trailing spaces included.
+        let natural = |src: &[(String, TextStyle)], rescues: &[Option<usize>]| {
+            let style = ParagraphStyle {
+                count_trailing_spaces: true,
+                ..ParagraphStyle::default()
+            };
+            let para = layout(&self.cell_spans(src, rescues), f32::MAX, false, &style);
+            para.lines.first().map_or(0.0, |l| l.width)
+        };
+        if fill {
+            // As many whole copies as fit between the pads, at least one.
+            let one = natural(&spans_src, &rescues);
+            if one > 0.0 {
+                let copies = ((inner / one).floor() as usize).clamp(1, MAX_FILL_COPIES);
+                let n = spans_src.len() * copies;
+                spans_src = spans_src.iter().cloned().cycle().take(n).collect();
+                rescues = rescues.repeat(copies);
+            }
+        }
+        if shrink {
+            let wide = natural(&spans_src, &rescues);
+            if wide > inner && wide > 0.0 {
+                let ratio = inner / wide;
+                let px = PX / self.scale;
+                for (_, s) in &mut spans_src {
+                    let ppem = (s.size / px).round();
+                    s.size = (ppem * ratio).floor().max(1.0) * px;
                 }
-            })
-            .collect();
+                if let Some((_, s)) = spans_src.first() {
+                    pad = text_pad(&self.fonts.get(&s.key).1, s.size, self.ctx.scale);
+                }
+                inner = (w - 2.0 * pad - indent).max(0.0);
+            }
+        }
+        let spans = self.cell_spans(&spans_src, &rescues);
         let wraps = wrap && !numeric;
         if let Some(up) = quarter {
             self.draw_quarter(
@@ -2121,8 +2225,13 @@ impl PageDrawer<'_> {
                     continue;
                 }
                 let y = self.y(row);
-                let a = prev(col).map(|c| CellRef::new(row, c));
-                let b = Some(CellRef::new(row, col));
+                // A cell on the next or previous page across leaves its
+                // edge there: Excel draws the edges of the cells it prints
+                // (`xlsx/probe-fit-fill`, page 2).
+                let a = prev(col)
+                    .filter(|&c| c >= r.first.col)
+                    .map(|c| CellRef::new(row, c));
+                let b = (col <= r.last.col).then(|| CellRef::new(row, col));
                 let edge = if hidden.contains(&(row, col)) {
                     None
                 } else {
