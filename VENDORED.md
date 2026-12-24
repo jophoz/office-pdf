@@ -11,8 +11,8 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 
 ## `crates/docx-pdf`: o docxide-pdf inteiro (git subtree)
 
-- **Origem:** `sverrejb/docxide-pdf` `main`, commit `e5f47d47` (versão 0.23.0),
-  2026-12-03, com o histórico (`git log -- crates/docx-pdf`).
+- **Origem:** `sverrejb/docxide-pdf` `main`, commit `a4f7f499` (versão 0.23.3
+  e mais commits), 2026-12-23, com o histórico (`git log -- crates/docx-pdf`).
 - **Atualizar:** `git subtree pull --prefix=crates/docx-pdf docxide-upstream main`
   e trocar o commit acima.
 - **Modificações locais:** nenhuma.
