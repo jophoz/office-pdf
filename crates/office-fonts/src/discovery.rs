@@ -367,6 +367,15 @@ pub(super) fn probe_face<T>(path: &Path, face_index: u32, f: impl FnOnce(&Face) 
 }
 
 impl FontIndex {
+    /// Whether a face of the family `font_name` (any of its localized
+    /// names, case ignored) is installed, without a fallback family.
+    pub fn has_family(&self, font_name: &str) -> bool {
+        let key = font_name.to_lowercase();
+        [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .any(|(b, i)| self.lookup.contains_key(&(key.clone(), b, i)))
+    }
+
     /// Look up a font file by family name and style using the OS/2 table metadata index.
     /// Falls back to the regular variant if the requested bold/italic is not available.
     /// Returns `(path, face_index, face_bold, face_italic)`.

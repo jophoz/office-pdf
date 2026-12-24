@@ -71,6 +71,11 @@ enum Stroke {
 #[derive(Clone, Debug)]
 struct Style {
     key: FontKey,
+    /// The run's East Asian font, for its East Asian characters.
+    east_asian: Option<FontKey>,
+    /// The run's Latin font when the piece is drawn in its East Asian one:
+    /// the line keeps the Latin font's box.
+    line_key: Option<FontKey>,
     size: f32,
     color: [u8; 3],
     rise: f32,
@@ -117,6 +122,8 @@ pub struct Env<'a> {
     pub color: &'a dyn Fn(&Color) -> Option<[u8; 3]>,
     /// The slide's number, for `slidenum` fields.
     pub slide_number: usize,
+    /// The machine's fonts: an East Asian font that is not there gives way.
+    pub fonts: &'a FontIndex,
 }
 
 impl Env<'_> {
@@ -139,7 +146,32 @@ impl Env<'_> {
             .unwrap_or("Calibri")
             .to_string()
     }
+
+    /// The font a run draws its East Asian characters in, as PowerPoint
+    /// picks it (`pptx/probe-east-asian-font`, docs/MEASUREMENTS.md "Fonte
+    /// para o que falta"): the run's `ea` typeface, else the theme's font
+    /// for the run's language (`ja-JP` 游ゴシック, `ko-KR` 맑은 고딕), else
+    /// MS Gothic; each only when installed. None when none is.
+    fn east_asian_name(&self, props: &RunProps) -> Option<String> {
+        let installed = |name: &&str| self.fonts.has_family(name);
+        props
+            .east_asian
+            .as_deref()
+            .filter(|f| !f.is_empty() && !f.starts_with('+'))
+            .filter(installed)
+            .or_else(|| {
+                self.theme
+                    .east_asian_typeface("+mn-ea", props.lang.as_deref())
+                    .filter(installed)
+            })
+            .or_else(|| Some(DEFAULT_EAST_ASIAN).filter(installed))
+            .map(str::to_string)
+    }
 }
+
+/// PowerPoint's East Asian font when neither the run nor the theme names
+/// one that is installed (and Excel's for Han characters).
+const DEFAULT_EAST_ASIAN: &str = "MS Gothic";
 
 /// `fontScale` applied to a size: PowerPoint draws whole points.
 fn scaled(size: f32, scale: f32) -> f32 {
@@ -176,12 +208,17 @@ fn style(props: &RunProps, env: &Env, scale: f32) -> Style {
     } else {
         (size, 0.0)
     };
+    let (bold, italic) = (props.bold.unwrap_or(false), props.italic.unwrap_or(false));
     Style {
         key: FontKey {
             name: env.font_name(props.latin.as_deref()),
-            bold: props.bold.unwrap_or(false),
-            italic: props.italic.unwrap_or(false),
+            bold,
+            italic,
         },
+        east_asian: env
+            .east_asian_name(props)
+            .map(|name| FontKey { name, bold, italic }),
+        line_key: None,
         size: draw_size,
         color: env.fill_color(props.fill.as_ref()),
         rise,
@@ -228,6 +265,37 @@ fn cased(text: &str, props: &RunProps, base: &Style) -> Vec<Piece> {
             style: base.clone(),
         }],
     }
+}
+
+/// `piece` cut where its East Asian characters go to the run's East Asian
+/// font; the line keeps the Latin font's box.
+fn east_asian_pieces(piece: Piece) -> Vec<Piece> {
+    let Some(ea) = piece
+        .style
+        .east_asian
+        .clone()
+        .filter(|ea| *ea != piece.style.key)
+    else {
+        return vec![piece];
+    };
+    let mut out: Vec<Piece> = Vec::new();
+    for c in piece.text.chars() {
+        let east = office_fonts::script::is_east_asian_char(c);
+        match out.last_mut() {
+            Some(p) if p.style.line_key.is_some() == east => p.text.push(c),
+            _ => {
+                let mut style = piece.style.clone();
+                if east {
+                    style.line_key = Some(std::mem::replace(&mut style.key, ea.clone()));
+                }
+                out.push(Piece {
+                    text: c.to_string(),
+                    style,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// An automatic number as PowerPoint writes it for `scheme`.
@@ -328,7 +396,11 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
                 continue;
             }
             let base = style(&r.props, env, scale);
-            pieces.extend(cased(&text, &r.props, &base));
+            pieces.extend(
+                cased(&text, &r.props, &base)
+                    .into_iter()
+                    .flat_map(east_asian_pieces),
+            );
         }
         let end = style(&p.end, env, scale);
         let first = pieces.first().map_or(&end, |piece| &piece.style).clone();
@@ -670,18 +742,31 @@ fn span_in<'a>(
     fonts: &'a Fonts,
     rescue: Option<usize>,
 ) -> Option<Span<'a>> {
-    let (own, split) = fonts.get(&style.key)?;
+    let (own, own_split) = fonts.get(&style.key)?;
     let font = match rescue {
         Some(i) => fonts.rescue.get(i).map_or(own, |(e, _)| e),
         None => own,
+    };
+    // Drawn in the East Asian font: the line is the Latin font's, and the
+    // East Asian font moves its baseline unless a rescue face draws instead.
+    let (split, east_split) = match style.line_key.as_ref().and_then(|k| fonts.get(k)) {
+        Some((_, line)) => (line, rescue.is_none().then_some(*own_split)),
+        None => (own_split, None),
     };
     let raised = |b: LineBox| LineBox {
         ascent: b.ascent + style.rise,
         descent: (b.descent - style.rise).max(0.0),
     };
+    // The faces the line does not come from: they move its baseline.
     let face_box = rescue
         .and_then(|i| fonts.rescue_split.get(i))
-        .map(|&s| raised(LineBox::office(style.size, s)));
+        .into_iter()
+        .chain(east_split.as_ref())
+        .map(|&s| raised(LineBox::office(style.size, s)))
+        .reduce(|a, b| LineBox {
+            ascent: a.ascent.max(b.ascent),
+            descent: a.descent.max(b.descent),
+        });
     Some(Span {
         color: style.color,
         line_box: raised(LineBox::office(style.size, *split)),

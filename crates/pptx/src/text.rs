@@ -166,14 +166,17 @@ impl TextChain<'_> {
 }
 
 /// `+mj-lt`, `+mn-ea` … as the theme's typefaces (None when the theme has
-/// none for that slot).
+/// none for that slot); an empty `ea` slot names the theme's font for the
+/// run's language.
 fn theme_fonts(mut run: RunProps, theme: &Theme) -> RunProps {
-    for face in [
-        &mut run.latin,
-        &mut run.east_asian,
-        &mut run.complex,
-        &mut run.symbol,
-    ] {
+    if let Some(f) = run.east_asian.as_deref()
+        && f.starts_with('+')
+    {
+        run.east_asian = theme
+            .east_asian_typeface(f, run.lang.as_deref())
+            .map(str::to_string);
+    }
+    for face in [&mut run.latin, &mut run.complex, &mut run.symbol] {
         if let Some(f) = face.as_deref()
             && f.starts_with('+')
         {

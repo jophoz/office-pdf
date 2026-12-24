@@ -36,6 +36,13 @@ pub struct Theme {
     /// Complex-script fonts (`a:cs`).
     pub major_cs: String,
     pub minor_cs: String,
+    /// Each group's own `a:ea` (empty when it defers to a script font) and
+    /// its `a:font` typefaces by script (`Jpan`, `Hang`, …), for
+    /// [`Theme::east_asian_typeface`].
+    pub major_ea_own: String,
+    pub minor_ea_own: String,
+    pub major_scripts: HashMap<String, String>,
+    pub minor_scripts: HashMap<String, String>,
     /// `a:clrScheme` by slot name (`dk1`, `lt1`, `accent1`, `hlink`, …).
     pub colors: HashMap<String, [u8; 3]>,
     /// `a:fillStyleLst`, which a shape's `fillRef idx` (1-3) picks.
@@ -54,6 +61,10 @@ impl Default for Theme {
             minor_east_asia: String::new(),
             major_cs: String::new(),
             minor_cs: String::new(),
+            major_ea_own: String::new(),
+            minor_ea_own: String::new(),
+            major_scripts: HashMap::new(),
+            minor_scripts: HashMap::new(),
             colors: HashMap::new(),
             fill_styles: Vec::new(),
             line_widths: Vec::new(),
@@ -87,6 +98,8 @@ impl Theme {
                     }
                     theme.major_east_asia = group_typeface(node, "ea", Some(script));
                     theme.major_cs = group_typeface(node, "cs", bidi_script);
+                    theme.major_ea_own = group_typeface(node, "ea", None);
+                    theme.major_scripts = script_fonts(node);
                 }
                 "minorFont" => {
                     if let Some(tf) = dml_typeface(node, "latin") {
@@ -94,6 +107,8 @@ impl Theme {
                     }
                     theme.minor_east_asia = group_typeface(node, "ea", Some(script));
                     theme.minor_cs = group_typeface(node, "cs", bidi_script);
+                    theme.minor_ea_own = group_typeface(node, "ea", None);
+                    theme.minor_scripts = script_fonts(node);
                 }
                 "clrScheme" => {
                     for child in node
@@ -176,6 +191,30 @@ impl Theme {
         };
         Some(font).filter(|f| !f.is_empty())
     }
+
+    /// The East Asian typeface of a run in `lang`: a theme reference
+    /// (`+mn-ea`, `+mj-ea`) names the group's `a:ea`, or when that is empty
+    /// its `a:font` for the script of `lang` (PowerPoint:
+    /// docs/MEASUREMENTS.md "Fonte para o que falta"). None for an empty
+    /// result or a language with no script font.
+    pub fn east_asian_typeface<'a>(
+        &'a self,
+        typeface: &'a str,
+        lang: Option<&str>,
+    ) -> Option<&'a str> {
+        let (own, scripts) = match typeface {
+            "+mj-ea" => (&self.major_ea_own, &self.major_scripts),
+            "+mn-ea" => (&self.minor_ea_own, &self.minor_scripts),
+            other => return self.typeface(other),
+        };
+        Some(own.as_str())
+            .filter(|f| !f.is_empty())
+            .or_else(|| {
+                let script = lang.and_then(lang_to_script)?;
+                scripts.get(script).map(String::as_str)
+            })
+            .filter(|f| !f.is_empty())
+    }
 }
 
 fn dml_typeface<'a>(node: roxmltree::Node<'a, 'a>, element: &str) -> Option<&'a str> {
@@ -195,6 +234,20 @@ fn group_typeface<'a>(
         .or_else(|| script.and_then(|s| script_font_typeface(font_group, s)))
         .unwrap_or("")
         .to_string()
+}
+
+/// A theme font group's `a:font` typefaces by script.
+fn script_fonts(font_group: roxmltree::Node) -> HashMap<String, String> {
+    font_group
+        .children()
+        .filter(|n| n.has_tag_name((DML_NS, "font")))
+        .filter_map(|n| {
+            Some((
+                n.attribute("script")?.to_string(),
+                n.attribute("typeface")?.to_string(),
+            ))
+        })
+        .collect()
 }
 
 fn script_font_typeface<'a>(font_group: roxmltree::Node<'a, 'a>, script: &str) -> Option<&'a str> {
@@ -316,6 +369,31 @@ mod tests {
     fn east_asian_language_picks_script_font() {
         let t = Theme::parse(THEME, Some("ko-KR"), None);
         assert_eq!(t.minor_east_asia, "맑은 고딕");
+    }
+
+    #[test]
+    fn east_asian_typeface_follows_the_run_language() {
+        let t = Theme::parse(THEME, None, None);
+        assert_eq!(
+            t.east_asian_typeface("+mn-ea", Some("ja-JP")),
+            Some("游ゴシック")
+        );
+        assert_eq!(
+            t.east_asian_typeface("+mn-ea", Some("ko-KR")),
+            Some("맑은 고딕")
+        );
+        assert_eq!(
+            t.east_asian_typeface("+mj-ea", Some("ja-JP")),
+            Some("游ゴシック Light")
+        );
+        // No script font for the language: none (the theme has no Hans).
+        assert_eq!(t.east_asian_typeface("+mn-ea", Some("zh-CN")), None);
+        assert_eq!(t.east_asian_typeface("+mn-ea", Some("en-US")), None);
+        assert_eq!(t.east_asian_typeface("+mn-ea", None), None);
+        assert_eq!(
+            t.east_asian_typeface("MS Mincho", Some("ko-KR")),
+            Some("MS Mincho")
+        );
     }
 
     #[test]

@@ -339,6 +339,7 @@ fn shape_text(
     slide: &Slide,
     number: usize,
     colors: &Colors,
+    fonts: &FontIndex,
     shape: &Shape,
 ) -> Option<text::Prepared> {
     let resolved = p.resolve_text(slide, shape)?;
@@ -347,6 +348,7 @@ fn shape_text(
         theme: colors.theme,
         color: &color,
         slide_number: number,
+        fonts,
     };
     let prepared = text::prepare(&resolved, &env);
     (!prepared.is_empty()).then_some(prepared)
@@ -358,6 +360,7 @@ fn shape_table<'s>(
     slide: &Slide,
     number: usize,
     colors: &Colors,
+    fonts: &FontIndex,
     shape: &'s Shape,
 ) -> Option<table::Prepared<'s>> {
     let ShapeKind::GraphicFrame {
@@ -371,6 +374,7 @@ fn shape_table<'s>(
         theme: colors.theme,
         color: &color,
         slide_number: number,
+        fonts,
     };
     table::prepare(p, slide, &env, table)
 }
@@ -379,6 +383,7 @@ fn shape_table<'s>(
 fn shape_chart<'s>(
     number: usize,
     colors: &Colors,
+    fonts: &FontIndex,
     shape: &'s Shape,
 ) -> Option<chart::Prepared<'s>> {
     let ShapeKind::GraphicFrame { chart: Some(c), .. } = &shape.kind else {
@@ -389,6 +394,7 @@ fn shape_chart<'s>(
         theme: colors.theme,
         color: &color,
         slide_number: number,
+        fonts,
     };
     Some(chart::prepare(c, colors, &env))
 }
@@ -421,6 +427,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     // The deadline is also checked before each shape, so one heavy slide
     // overruns it by one shape at most.
     let mut late = false;
+    let index = FontIndex::for_setup(&options.font_setup);
     // The fonts and characters of every text, embedded once.
     let mut keys = HashSet::new();
     let mut chars: HashSet<char> = HashSet::new();
@@ -438,13 +445,13 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 late = true;
                 return;
             }
-            if let Some(t) = shape_text(p, slide, number, &colors, shape) {
+            if let Some(t) = shape_text(p, slide, number, &colors, index, shape) {
                 t.collect(&mut keys, &mut chars);
             }
-            if let Some(t) = shape_table(p, slide, number, &colors, shape) {
+            if let Some(t) = shape_table(p, slide, number, &colors, index, shape) {
                 t.collect(&mut keys, &mut chars);
             }
-            if let Some(c) = shape_chart(number, &colors, shape) {
+            if let Some(c) = shape_chart(number, &colors, index, shape) {
                 c.collect(&mut keys, &mut chars);
             }
         });
@@ -452,7 +459,6 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             return Err(Error::Timeout);
         }
     }
-    let index = FontIndex::for_setup(&options.font_setup);
     let fonts = text::Fonts::register(&mut doc, keys, &chars, index, &p.embedded_fonts);
 
     let mut images = ImageEmbedder::new(None);
@@ -490,12 +496,12 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 return;
             }
             if place.is_drawable()
-                && let Some(t) = shape_table(p, slide, number, &colors, shape)
+                && let Some(t) = shape_table(p, slide, number, &colors, index, shape)
             {
                 table::draw(&mut painter, &colors, &fonts, &t, place);
                 return;
             }
-            if let Some(c) = shape_chart(number, &colors, shape) {
+            if let Some(c) = shape_chart(number, &colors, index, shape) {
                 chart::draw(&mut painter, &fonts, &c, place);
                 return;
             }
@@ -507,7 +513,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 None => (place, geometry_of(shape)),
             };
             if text_place.is_drawable()
-                && let Some(t) = shape_text(p, slide, number, &colors, shape)
+                && let Some(t) = shape_text(p, slide, number, &colors, index, shape)
             {
                 text::draw(
                     &mut painter.content,

@@ -245,10 +245,10 @@ de gradiente.
   Tahoma, MS Gothic, Malgun Gothic e Segoe UI Emoji por escrita;
   docs/MEASUREMENTS.md "Fonte para o que falta"). No PPTX a face de
   resgate move a baseline da linha dela, sem mudar a altura (Sans Serif
-  Collection: 3,96 pt a 24 pt). Falta no PPTX: o CJK pelo idioma do run
-  (`ja-JP` em Yu Gothic; hoje o 日 sai na Malgun Gothic e a linha não
-  sobe 1,08 pt), emoji coloridos, os marcadores de lista e os rótulos de
-  gráfico (ainda sem resgate).
+  Collection: 3,96 pt a 24 pt), e o texto do Leste Asiático sai na fonte
+  `ea` do run ou na do tema para o idioma dele, senão na MS Gothic. Falta
+  no PPTX: o `altLang` (não medido), emoji coloridos, os marcadores de
+  lista e os rótulos de gráfico (ainda sem resgate nem `ea`).
 - [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
   finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
   (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam

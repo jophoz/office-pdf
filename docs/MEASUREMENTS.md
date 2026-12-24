@@ -280,8 +280,21 @@ uma caixa Arial por caractere.
   Collection, o ■ que falta na Calibri da Arial.
 - **Emoji** (☑ ✔ 😀) saem como imagens coloridas da Segoe UI Emoji; aqui,
   monocromáticos da Segoe UI Symbol (o 😀, sem glifo, fica vazio).
-- **CJK** pelo idioma do run: `ja-JP` em Yu Gothic, `ko-KR` em Malgun
-  Gothic. Aqui, uma face para todo o CJK (a que mais cobre).
+- **Leste Asiático** (caso `pptx/probe-east-asian-font`: 中 あ 한 ａ 「 “
+  entre "x" em Arial 24, em runs `ja-JP`, `ko-KR`, `zh-CN`, `zh-TW`,
+  `en-US` e `pt-BR`, e com `ea` explícita). O PowerPoint grava o idioma
+  do run sozinho (中 e あ em `ja-JP`, 한 em `ko-KR`), e os caracteres
+  do Leste Asiático (`is_east_asian_char`; “ não conta) saem na fonte
+  `ea` do run. Ela é a explícita, senão a `a:ea` do tema, senão a
+  `a:font` do tema para a escrita do idioma (`ja-JP` → 游ゴシック, a Yu
+  Gothic; `ko-KR` → 맑은 고딕, a Malgun Gothic). Uma fonte que não está
+  instalada dá a vez à seguinte (a MS Mincho explícita sai na Yu Gothic;
+  o 等线 de `zh-CN` e o 新細明體 de `zh-TW` faltam aqui). Sem nenhuma, ou
+  num idioma sem escrita no tema (ａ e 「 em `en-US`), sai a **MS
+  Gothic**. Sobre ela vale o resgate: o 한 na Yu Gothic sai na Malgun
+  Gothic. A linha fica com a caixa da fonte latina, e a `ea` entra como
+  uma face de resgate (a Yu Gothic sobe a baseline 1,08 pt; a Malgun,
+  quando só resgata, não).
 - **Tailandês** (`th-TH`) sai como o glifo vazio da Calibri (a fonte de
   escrita complexa do tema); aqui também vazio.
 - **A linha muda com a face de resgate** (caso `pptx/probe-fallback-line`:
