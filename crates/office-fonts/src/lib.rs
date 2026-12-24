@@ -13,6 +13,7 @@ mod cache;
 mod discovery;
 mod embed;
 mod encoding;
+pub mod eot;
 pub mod metrics;
 mod resolve;
 pub mod script;

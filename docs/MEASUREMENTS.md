@@ -446,29 +446,61 @@ paisagem: `probe-pagination` dá 16 páginas contra 19.
 
 O corpus é sintético (um slide por recurso de P1 a P7).
 
-### Corpus real (2026-12-24, depois do P8)
+### Corpus real (2026-12-24)
 
 Quatro apresentações reais (86 slides), fora do repositório, com as
 referências exportadas pelo PowerPoint desta máquina:
 `OFFICE_PDF_CORPUS=<pasta>` no mesmo teste (uma pasta por caso com
 `input.pptx` e `reference.pdf`; saída em `target/visual-corpus/`).
-Jaccard médio / SSIM médio, todas com o número de páginas do PowerPoint:
+Jaccard médio / SSIM médio, todas com o número de páginas do PowerPoint;
+"depois do P8" é antes das fontes embutidas:
 
-| Apresentação | Nosso | office2pdf |
-|---|---|---|
-| A: 11 slides, fontes embutidas (Exo 2, Roboto Condensed Light) | 0,7719 / 0,8960 | 0,7242 / 0,8702 |
-| B: 54 slides, fontes embutidas (Josefin Sans, Fauna One, Calibri) | 0,9227 / 0,8785 | 0,7560 / 0,8368 |
-| C: 12 slides, fontes embutidas (Poppins só em negrito), 42 MB de imagens | 0,9176 / 0,9160 | 0,8904 / 0,8842 |
-| D: 9 slides, fontes instaladas (Arial Nova) | 0,9944 / 0,9892 | 0,9836 / 0,9394 |
+| Apresentação | Depois do P8 | Nosso | office2pdf |
+|---|---|---|---|
+| A: 11 slides, fontes embutidas (Exo 2, Roboto Condensed Light) | 0,7719 / 0,8960 | 0,9081 / 0,9637 | 0,7242 / 0,8702 |
+| B: 54 slides, fontes embutidas (Josefin Sans, Fauna One, Calibri) | 0,9227 / 0,8785 | 0,9660 / 0,9553 | 0,7560 / 0,8368 |
+| C: 12 slides, fontes embutidas (Poppins só em negrito), 42 MB de imagens | 0,9176 / 0,9160 | 0,9817 / 0,9782 | 0,8904 / 0,8842 |
+| D: 9 slides, fontes instaladas (Arial Nova) | 0,9944 / 0,9892 | 0,9944 / 0,9892 | 0,9836 / 0,9394 |
 
-Tempo de conversão (release): 0,6 / 0,8 / 3,8 / 0,6 s, contra 1,4 /
-0,9 / 1,8 / 0,7 s do office2pdf. As piores páginas (Jaccard 0,60–0,75)
-diferem quase só no texto: as três primeiras embutem as fontes
-(`p:embeddedFontLst`, partes `ppt/fonts/*.fntdata`) e nós as
-substituímos. Os `.fntdata` são Embedded OpenType (cabeçalho com a
-assinatura `LP`) com `TTEMBED_TTCOMPRESSED` (flags 4; 5 com subconjunto):
-a fonte vem comprimida em MicroType Express. Com só o negrito embutido
-(C), o PowerPoint desenha o texto regular com ele.
+Tempo de conversão (release): 0,8 / 1,0 / 4,5 / 0,7 s, contra 0,6 /
+0,9 / 2,3 / 0,9 s do office2pdf (decodificar as fontes custa de 2 a
+40 ms cada). As piores páginas agora ficam entre 0,78 e 0,84 (A e B):
+quebras de linha diferentes em caixas estreitas, o desenho das linhas da
+rede em A e trechos em negrito sem a face negrito.
+
+### Fontes embutidas
+
+Caso `pptx/probe-embedded-fonts` (Fauna One e Poppins Bold, instaladas
+só durante a geração) e as apresentações A–C do corpus.
+
+- **Formato**: `p:embeddedFontLst` lista cada família (`p:font
+  typeface`) com até quatro faces (`p:regular`, `p:bold`, `p:italic`,
+  `p:boldItalic`), cada uma uma parte `ppt/fonts/*.fntdata`. São Embedded
+  OpenType (assinatura `LP` no byte 34) com `TTEMBED_TTCOMPRESSED`: a
+  fonte vem em MicroType Express (três blocos LZCOMP; o primeiro tem as
+  tabelas, com o `glyf` em tripletos como o do WOFF2, sem `loca`; os
+  outros dois, as instruções). O `office_fonts::eot` reconstrói um
+  TrueType sem hinting (sem `cvt`, `fpgm`, `prep`, `hdmx`, `VDMX`), que
+  basta para medir e desenhar: os contornos da Calibri embutida em B
+  saem iguais aos do `calibri.ttf` instalado (428 glifos).
+- **Qual face**: uma fonte instalada vence a cópia embutida (a Calibri
+  não é nem embutida pelo PowerPoint). Uma fonte do cache de nuvem do
+  Office (`FontCache\4\CloudFonts`) não conta como instalada para uma
+  família que o arquivo traz: com a Poppins regular e negrito nesse cache,
+  o texto sai na Poppins Bold embutida (o PowerPoint desta máquina não usa
+  o cache: a Aptos pedida sai em Calibri). Sem a face pedida, vale outra
+  face embutida da família, inclusive o negrito para o texto regular, sem
+  negrito ou itálico sintético.
+- **Proporção da linha** (onde fica a primeira baseline, ver "Texto em
+  caixa"): com `USE_TYPO_METRICS` no `fsSelection` do OS/2, o PowerPoint
+  usa as métricas typo com o `typoLineGap` em cima: `(typoAscender +
+  typoLineGap) / (typoAscender − typoDescender + typoLineGap)`. Fauna One
+  (987/243, sem gap): 0,802, primeira baseline a 38,52 pt de 40 pt
+  (medido 38,54; pelo `usWin`, 0,788, daria 37,8). Poppins Bold
+  (1050/350, gap 100): 0,767, baseline a 36,8 pt de 40 pt e 25,76 de 28
+  (medidos 36,86 e 25,82; sem o gap, 0,75, daria 36,0). Sem o bit, segue
+  o `usWin` (Calibri 0,78). A Aptos também liga o bit, mas o Office
+  daqui não a acha, e ela ficou sem medição.
 
 ## Estrutura da apresentação
 
@@ -574,7 +606,8 @@ ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
 
 - **Proporção da linha**: a Calibri põe a primeira baseline a 16,81 pt
   do topo útil (1,2 × 18 × 0,78): a proporção vem do `usWin` do OS/2
-  (1950/550), não do hhea (1536/512, 0,75).
+  (1950/550), não do hhea (1536/512, 0,75). Uma fonte com
+  `USE_TYPO_METRICS` usa as métricas typo (ver "Fontes embutidas").
 - **Margens internas** padrão 7,2 pt dos lados e 3,6 pt em cima e embaixo;
   `lIns` etc. trocam cada uma.
 - **Ancoragem**: `ctr` centra o bloco de linhas na área útil e transborda

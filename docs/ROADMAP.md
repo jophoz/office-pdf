@@ -221,10 +221,20 @@ de gradiente.
   `engines`): o nosso fica à frente nas quatro (Jaccard 0,77–0,99 contra
   0,72–0,98), docs/MEASUREMENTS.md "Corpus real". O que mais falta são
   as fontes embutidas.
-- [ ] Fontes embutidas do PPTX (`p:embeddedFontLst`): Embedded OpenType
-  com compressão MicroType Express (`ppt/fonts/*.fntdata`); três das
-  quatro apresentações reais dependem delas. Com só o negrito embutido,
-  o PowerPoint usa o negrito para o texto regular.
+- [x] **Fontes embutidas do PPTX** (`p:embeddedFontLst`): o
+  `office_fonts::eot` decodifica o Embedded OpenType com MicroType Express
+  (`ppt/fonts/*.fntdata`) num TrueType sem hinting; a família embutida
+  entra quando não está instalada (uma fonte de nuvem do Office não
+  conta), e a face que falta cai em outra embutida da família, como o
+  negrito para o texto regular. A proporção da linha segue as métricas
+  typo quando a fonte liga `USE_TYPO_METRICS`. Corpus real: A 0,77 → 0,91,
+  B 0,92 → 0,97, C 0,92 → 0,98 (docs/MEASUREMENTS.md "Fontes embutidas").
+- [ ] Negrito e itálico sintéticos: o `FontEntry` marca `synthetic_bold` e
+  `synthetic_italic`, mas o `pptx-pdf` e o `xlsx-pdf` não os desenham (o
+  PowerPoint engrossa e inclina a face regular quando falta a pedida e
+  nenhuma da família está embutida). Falta medir no PDF do PowerPoint.
+- [ ] Piores páginas do corpus real (0,78–0,84, A e B): quebras de linha
+  em caixas estreitas e o desenho das linhas da rede de A.
 
 ## Pendências pequenas
 

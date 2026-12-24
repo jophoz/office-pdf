@@ -453,7 +453,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
         }
     }
     let index = FontIndex::for_setup(&options.font_setup);
-    let fonts = text::Fonts::register(&mut doc, keys, &chars, index);
+    let fonts = text::Fonts::register(&mut doc, keys, &chars, index, &p.embedded_fonts);
 
     let mut images = ImageEmbedder::new(None);
     for &(number, slide) in &shown {

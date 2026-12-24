@@ -54,9 +54,8 @@ impl LineBox {
         }
     }
 
-    /// PowerPoint's single line: 1.2 × `size`, split at `split` =
-    /// ascent / (ascent + descent) of the font's Windows metrics
-    /// ([`office_split`]). Measured with Arial and Times New Roman at 20 pt
+    /// PowerPoint's single line: 1.2 × `size`, split at `split`, the share
+    /// above the baseline of the font's metrics ([`office_split`]). Measured with Arial and Times New Roman at 20 pt
     /// (first baselines 19.46 and 19.34 pt under the box top, 24 pt apart)
     /// and Calibri at 18 pt (16.81: its `usWin` split, 0.78, not its hhea
     /// 0.75); docs/MEASUREMENTS.md.
@@ -76,21 +75,17 @@ impl LineBox {
 /// PowerPoint's single line spacing in ems, whatever the font.
 const OFFICE_LINE: f32 = 1.2;
 
-/// The share of a line above the baseline in [`LineBox::office`]: the
-/// font's `usWinAscent / (usWinAscent + usWinDescent)`, else its hhea
-/// split, read from its file once (cache it per font). Arial's when the
-/// font has no file.
+/// The share of a line above the baseline in [`LineBox::office`], from the
+/// font's metrics ([`office_fonts::metrics::line_split`]), read once (cache
+/// it per font) from its file or from the copy the document embeds. Arial's
+/// when the font has neither.
 pub fn office_split(font: &FontEntry) -> f32 {
-    let Some(path) = font.font_path.as_deref() else {
-        return UNMEASURED_SPLIT;
+    let measured = match (&font.font_path, &font.embedded_data) {
+        (Some(path), _) => office_fonts::metrics::file_line_split(path, font.face_index),
+        (None, Some(data)) => office_fonts::metrics::data_line_split(data, font.face_index),
+        (None, None) => None,
     };
-    office_fonts::metrics::win_split(path, font.face_index)
-        .or_else(|| {
-            office_fonts::hhea_box(path, font.face_index)
-                .filter(|(a, d)| a + d > 0.0)
-                .map(|(a, d)| a / (a + d))
-        })
-        .unwrap_or(UNMEASURED_SPLIT)
+    measured.unwrap_or(UNMEASURED_SPLIT)
 }
 
 /// Arial's ascent / (ascent + descent) (its hhea and Windows metrics agree).

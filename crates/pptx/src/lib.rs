@@ -186,6 +186,25 @@ pub struct Presentation {
     pub default_text_style: ListStyle,
     /// `ppt/tableStyles.xml` (empty when missing).
     pub table_styles: TableStyles,
+    /// `p:embeddedFontLst`: the fonts the file carries.
+    pub embedded_fonts: Vec<EmbeddedFont>,
+}
+
+/// `p:embeddedFont`: a family the file carries, as the `.fntdata` part
+/// (Embedded OpenType, undone by `office_fonts::eot`) of each style it has.
+#[derive(Clone, Debug)]
+pub struct EmbeddedFont {
+    /// `p:font @typeface`, the name the text asks for.
+    pub typeface: String,
+    /// Regular, bold, italic and bold italic, as written.
+    pub faces: [Option<Arc<Vec<u8>>>; 4],
+}
+
+impl EmbeddedFont {
+    /// The style's slot in [`EmbeddedFont::faces`].
+    pub fn slot(bold: bool, italic: bool) -> usize {
+        usize::from(bold) + 2 * usize::from(italic)
+    }
 }
 
 #[derive(Debug)]
@@ -637,10 +656,27 @@ impl Presentation {
             _ => TableStyles::default(),
         };
 
+        let embedded_fonts = child(root, "embeddedFontLst")
+            .into_iter()
+            .flat_map(|l| children(l, "embeddedFont"))
+            .filter_map(|f| {
+                let typeface = attr(child(f, "font")?, "typeface")?.trim();
+                let faces = ["regular", "bold", "italic", "boldItalic"].map(|style| {
+                    let part = target(rel_id(child(f, style)?)?)?;
+                    pkg.bytes(&part).ok().flatten().map(Arc::new)
+                });
+                (!typeface.is_empty() && faces.iter().any(Option::is_some)).then(|| EmbeddedFont {
+                    typeface: typeface.to_string(),
+                    faces,
+                })
+            })
+            .collect();
+
         Ok(Self {
             slide_size,
             slides,
             table_styles,
+            embedded_fonts,
             layouts: reader.layouts,
             masters: reader.masters,
             default_text_style: child(root, "defaultTextStyle")

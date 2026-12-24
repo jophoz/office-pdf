@@ -23,6 +23,7 @@
 //!   horizontal flip leaves it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use drawingml::props::{Color, Fill};
 use drawingml::text::{
@@ -35,6 +36,7 @@ use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, register_fo
 use pdf_out::canvas::Content;
 use pdf_out::document::DocumentWriter;
 use pdf_writer::{Name, Ref, Str};
+use pptx::EmbeddedFont;
 use pptx::text::ResolvedText;
 use text_layout::{
     Align, LineBox, LineSpacing, POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span,
@@ -520,6 +522,34 @@ impl Label {
     }
 }
 
+/// The embedded faces of the families `keys` name, decoded from Embedded
+/// OpenType, keyed as `office_fonts` looks them up. A face that does not
+/// decode is left out (the text falls back as if it were not there).
+fn embedded_fonts(keys: &[FontKey], carried: &[EmbeddedFont]) -> EmbeddedFonts {
+    let mut out = EmbeddedFonts::new();
+    for font in carried {
+        let family = font.typeface.to_lowercase();
+        if !keys.iter().any(|k| k.name.to_lowercase() == family) {
+            continue;
+        }
+        for bold in [false, true] {
+            for italic in [false, true] {
+                let Some(eot) = &font.faces[EmbeddedFont::slot(bold, italic)] else {
+                    continue;
+                };
+                match office_fonts::eot::decode_eot(eot) {
+                    Some(ttf) => {
+                        out.entry((family.clone(), bold, italic))
+                            .or_insert_with(|| Arc::new(ttf));
+                    }
+                    None => log::warn!("embedded font {:?} does not decode", font.typeface),
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The fonts registered for the document, with their line split.
 pub struct Fonts {
     entries: Vec<(FontEntry, f32)>,
@@ -527,15 +557,19 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// Register every font the text uses. A family the machine lacks is
+    /// drawn with the presentation's embedded copy (`p:embeddedFontLst`)
+    /// when it has one.
     pub fn register(
         doc: &mut DocumentWriter,
         keys: HashSet<FontKey>,
         chars: &HashSet<char>,
         index: &FontIndex,
+        carried: &[EmbeddedFont],
     ) -> Self {
         let mut keys: Vec<FontKey> = keys.into_iter().collect();
         keys.sort();
-        let embedded = EmbeddedFonts::new();
+        let embedded = embedded_fonts(&keys, carried);
         let table = FontTable::new();
         let files = Default::default();
         let ctx = FontContext {

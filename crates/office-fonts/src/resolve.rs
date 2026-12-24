@@ -55,9 +55,18 @@ fn try_font(
     // only stands in for a font the machine lacks (online and Mac probe
     // 2026-11-09: Courier New embedded as "Times New Roman" prints in the
     // installed Times New Roman, embedded as an unknown name in Courier).
+    // An Office cloud font is not installed for this purpose: PowerPoint
+    // draws a family the file embeds from its copy even with the family in
+    // the cloud cache (2026-12-24, probe-embedded-fonts: Poppins regular in
+    // CloudFonts, the text drawn in the embedded Poppins Bold).
+    let family = candidate.to_lowercase();
+    let carried = [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .any(|(b, i)| ctx.embedded_fonts.contains_key(&(family.clone(), b, i)));
     let installed = ctx
         .font_index
         .find_font_file(candidate, bold, italic)
+        .filter(|(path, ..)| !(carried && crate::metrics::is_office_cloud_font(path)))
         .and_then(|(path, face_index, face_bold, face_italic)| {
             let data = std::fs::read(&path).ok()?;
             Some(ResolvedFont {
@@ -70,14 +79,27 @@ fn try_font(
             })
         });
     installed.or_else(|| {
-        let data = ctx
-            .embedded_fonts
-            .get(&(candidate.to_lowercase(), bold, italic))?;
+        // A missing style takes another the file carries, as the
+        // installed lookup does, but a regular request too: PowerPoint
+        // draws regular text in the only face embedded, bold included,
+        // with no synthesis (2026-12-24, a deck that embeds Poppins Bold
+        // alone).
+        let (data, face_bold, face_italic) = [
+            (bold, italic),
+            (bold, !italic),
+            (!bold, italic),
+            (!bold, !italic),
+        ]
+        .into_iter()
+        .find_map(|(b, i)| {
+            let data = ctx.embedded_fonts.get(&(family.clone(), b, i))?;
+            Some((data, b, i))
+        })?;
         let metrics = embed(data, 0)?;
         Some(ResolvedFont {
             metrics,
-            synthetic_bold: false,
-            synthetic_italic: false,
+            synthetic_bold: bold && !face_bold,
+            synthetic_italic: italic && !face_italic,
             font_path: None,
             embedded_data: Some(data.clone()),
             face_index: 0,
