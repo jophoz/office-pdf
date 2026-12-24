@@ -245,8 +245,13 @@ de gradiente.
   conflituoso: só vale se o upstream extrair as fontes num crate próprio.
   Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
   de `crates/docx-pdf`, como no upstream).
-- `xlsx_pdf::render`, a medir ou fazer: a folga do texto cresce com a
-  fonte (3,12 pt a 20 pt, contra 1,92 a 11); a largura do texto no Excel
+- `xlsx_pdf::render`, a medir ou fazer: a baseline na célula erra por
+  corpo (`probe-text-inset`, alinhado embaixo: Calibri +0,7 pt a 8 pt,
+  −0,26 a 14, +1,0 a 28, +2,3 a 60; Arial +0,8 a 8, −0,77 a 20, +0,4 a
+  60); a altura impressa das linhas erra 1 px em parte das alturas (24,6 pt
+  na Calibri sai 206 px no Excel e 207 aqui: nem arredondar nem truncar
+  o fator da fonte Normal explica as 15 fontes de `probe-print-scale`); a
+  largura do texto no Excel
   usa avanços com hinting (o centralizado sai até 0,6 pt deslocado);
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
   média das paradas; rotação de texto, `shrinkToFit`, `fill` e

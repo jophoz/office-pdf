@@ -330,10 +330,19 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   das margens, e a impressão vai de A1 até a última célula usada.
 - **Tamanho da fonte**: arredondado ao ppem da impressora (11 → 11,04;
   20 → 20,04; 8 → 8,04).
-- **Texto na horizontal**: 1,92 pt (16 px) da borda esquerda até a origem do
-  texto; à direita, a mesma folga. Um nível de recuo soma 6,12 pt (51 px,
-  com MDW 47). Um texto de 20 pt ficou com 3,12 pt de folga: a folga cresce
-  com a fonte, ainda sem regra.
+- **Texto na horizontal**: da divisa até a origem do texto (e do fim do
+  último avanço até a divisa, alinhado à direita), **⌈MDW/4⌉ + 4 px**, com
+  a maior largura de dígito da fonte do próprio texto a 600 dpi (não a da
+  fonte Normal). Aptos Narrow 11: MDW 47, 16 px (1,92 pt); a 20 pt, MDW
+  85, 26 px (3,12 pt). Caso `xlsx/probe-text-inset` (Calibri e Arial de 8
+  a 60 pt, "H", "HHHHHHHHHH" e "iiiiiiiiii", à esquerda e à direita): a
+  folga não depende do comprimento do texto e é a mesma dos dois lados;
+  Calibri 13, 16, 19, 26, 34, 47 e 68 px, Arial 14, 17, 21, 28, 37, 51 e
+  74 px, todos pela regra. Também Lucida Console (MDW 101: 30 px),
+  Century, Microsoft Sans Serif (93: 28), Tahoma (91: 27) e Tahoma Bold
+  (106: 31) a 20 pt, e Century a 11 e 40 pt (`probe-synthetic-styles`).
+  É metade da folga da coluna (`2·⌈MDW/4⌉ + 1`), mais 3,5 px. Um nível de
+  recuo soma 6,12 pt (51 px, com MDW 47).
 - **Texto na vertical**: em cima, linha de base a 0,48 pt + ascendente
   abaixo da borda; no meio, o bloco ascendente + descendente centralizado;
   embaixo, a linha de base fica a (passo da linha − ascendente) acima da

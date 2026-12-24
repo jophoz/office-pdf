@@ -27,8 +27,27 @@ use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
 use crate::page::{self, Block, Layout, Sizes, Titles};
 
-/// Blank between a cell's edge and its text: 16 printer pixels.
-const TEXT_PAD: f32 = 1.92;
+/// Blank between a cell's edge and its text, on either side:
+/// `⌈MDW / 4⌉ + 4` printer pixels, with the maximum digit width of the
+/// text's own font at 600 dpi (Calibri 13 px at 8 pt to 68 at 60, Arial 14
+/// to 74, the same for any text length; docs/MEASUREMENTS.md, "Desenho das
+/// células"). Aptos Narrow 11 gives 16 (1.92 pt). In grid units at the
+/// sheet's print `scale`, like [`line_box`].
+fn text_pad(metrics: &FontMetrics, size: f32, scale: f32) -> f32 {
+    let mdw = metrics.with_size(size * scale).max_digit_width(PRINT_DPI);
+    (mdw.div_ceil(4) + 4) as f32 * PX / scale
+}
+
+impl Shown {
+    /// The style of the text's first run, whose font sets the cell's
+    /// padding ([`text_pad`]).
+    fn first_style(&self) -> Option<&TextStyle> {
+        match self {
+            Shown::Text(runs) => runs.first().map(|(_, s)| s),
+            Shown::Value { style, .. } => Some(style),
+        }
+    }
+}
 /// From a top-aligned cell's edge to the text's ascent.
 const TOP_PAD: f32 = 0.48;
 /// Text is clipped this far inside the cell's edges (inside a thin border).
@@ -737,11 +756,14 @@ fn overflow_range(
         let Some(Shown::Text(runs)) = ctx.shown(cell) else {
             continue;
         };
+        let pad = runs.first().map_or(0.0, |(_, s)| {
+            text_pad(&fonts.get(&s.key).1, s.size, ctx.scale)
+        });
         let mut need: f32 = runs
             .iter()
             .map(|(t, s)| fonts.get(&s.key).0.word_width(t.trim_end(), s.size, false))
             .sum::<f32>()
-            + TEXT_PAD;
+            + pad;
         if align.horizontal == HAlign::Center {
             need = (need + grid.col_width(sheet, at.col)) / 2.0;
         }
@@ -1072,7 +1094,10 @@ impl PageDrawer<'_> {
             HAlign::Justify | HAlign::Distributed => Align::Justify,
         };
         let indent = align.indent as f32 * self.indent;
-        let inner = (w - 2.0 * TEXT_PAD - indent).max(0.0);
+        let pad = shown.first_style().map_or(0.0, |s| {
+            text_pad(&self.fonts.get(&s.key).1, s.size, self.ctx.scale)
+        });
+        let inner = (w - 2.0 * pad - indent).max(0.0);
         let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
 
         let (spans_src, mut clip) = match shown {
@@ -1156,7 +1181,7 @@ impl PageDrawer<'_> {
             }
             VAlign::Bottom => y + h - para.height,
         };
-        let left = x + TEXT_PAD + if halign == Align::Right { 0.0 } else { indent };
+        let left = x + pad + if halign == Align::Right { 0.0 } else { indent };
 
         content.save_state();
         content.rect(clip.0, y, (clip.1 - clip.0).max(0.0), h);
@@ -1621,5 +1646,24 @@ fn fill_color(fill: &Fill, wb: &Workbook) -> Option<[u8; 3]> {
             }
             (!g.stops.is_empty()).then(|| sum.map(|v| (v / n).round() as u8))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_pad_follows_the_cell_fonts_digit_width() {
+        // probe-text-inset, Arial: 14 px at 8 pt, 28 at 20, 74 at 60.
+        let arial = FontMetrics::arial(1.0);
+        for (size, px) in [(8.04, 14.0), (11.04, 17.0), (20.04, 28.0), (60.0, 74.0)] {
+            let pad = text_pad(&arial, size, 1.0);
+            assert!((pad - px * PX).abs() < 1e-4, "{size}: {pad}");
+        }
+        // At a print scale the pixels are the scaled font's, in grid units:
+        // 20 pt at 50 % prints at 10.02 pt, MDW 46, 16 px.
+        let pad = text_pad(&arial, 20.04, 0.5);
+        assert!((pad - 16.0 * PX / 0.5).abs() < 1e-4, "{pad}");
     }
 }
