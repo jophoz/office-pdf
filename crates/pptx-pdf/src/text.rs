@@ -617,7 +617,10 @@ struct Laid<'a> {
     bullet: Option<(Span<'a>, f32)>,
 }
 
-/// Every paragraph laid out at `width`, and their total height.
+/// Every paragraph laid out at `width`, and their total height: the first
+/// paragraph's space before and the last one's space after are left out
+/// (probe-smartart: centred text with `a:spcAft` sits where it would
+/// without it).
 fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a>>, f32) {
     let mut laid = Vec::with_capacity(text.paragraphs.len());
     let mut total = 0.0;
@@ -653,7 +656,11 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
             indent_right: p.margin_right,
             first_line: first_start - margin,
             space_before: if i == 0 { 0.0 } else { p.before },
-            space_after: p.after,
+            space_after: if i + 1 == text.paragraphs.len() {
+                0.0
+            } else {
+                p.after
+            },
             line_spacing: p.line_spacing,
             tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
         };

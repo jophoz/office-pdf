@@ -10,11 +10,13 @@
 //! leaves out from them (`Presentation::resolved_shape`). Each shape's text
 //! is drawn right after it ([`crate::text`]); the fonts of every slide are
 //! embedded once, before the first page. Tables ([`crate::table`], P6) draw
-//! where their frame stands; charts are a later step (P7).
+//! where their frame stands; a SmartArt draws the shapes of its drawing
+//! (P7) inside its frame, each one's text in its own text box; charts are a
+//! later step.
 
 use std::collections::HashSet;
 
-use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix};
+use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix, Xfrm};
 use drawingml::{ImageEmbedder, ShapeGeometry, Theme, pattern};
 use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
@@ -233,13 +235,19 @@ fn trees<'p>(p: &'p Presentation, slide: &'p Slide) -> Vec<(&'p [Shape], bool)> 
 /// layout's trees.
 type Resolve<'r> = Option<&'r dyn Fn(&Shape) -> Shape>;
 
+/// What [`walk`] calls for each shape: the shape, where it lands, the
+/// fill `a:grpFill` takes and, for a diagram's shape, where its text box
+/// lands.
+type Visit<'v> = dyn FnMut(&Shape, &Placement, Option<&Fill>, Option<&Placement>) + 'v;
+
 /// Calls `visit` with every shape a tree draws, in drawing order, placed
-/// on the slide, with the fill `a:grpFill` takes.
+/// on the slide. A SmartArt frame stands for the shapes of its drawing,
+/// whose coordinates start at the frame's corner.
 fn walk(
     shapes: &[Shape],
     group: Option<(&GroupTransform, Option<&Fill>)>,
     resolve: Resolve,
-    visit: &mut dyn FnMut(&Shape, &Placement, Option<&Fill>),
+    visit: &mut Visit,
 ) {
     for shape in shapes {
         let resolved;
@@ -257,11 +265,14 @@ fn walk(
         let Some(xfrm) = &shape.xfrm else {
             continue;
         };
-        let own = Placement::of(xfrm);
-        let place = match group {
-            Some((t, _)) => t.apply(&own),
-            None => own,
+        let placed = |x: &Xfrm| {
+            let own = Placement::of(x);
+            match group {
+                Some((t, _)) => t.apply(&own),
+                None => own,
+            }
         };
+        let place = placed(xfrm);
         let group_fill = group.and_then(|(_, f)| f);
         match &shape.kind {
             ShapeKind::Group { fill, children } => {
@@ -269,17 +280,24 @@ fn walk(
                 let inner = fill.as_ref().or(group_fill);
                 walk(children, Some((&t, inner)), resolve, visit);
             }
-            _ => visit(shape, &place, group_fill),
+            ShapeKind::GraphicFrame { diagram, .. } if !diagram.is_empty() => {
+                let frame = Xfrm {
+                    child: Some([0.0, 0.0, xfrm.w, xfrm.h]),
+                    ..xfrm.clone()
+                };
+                let t = GroupTransform::new(place, &frame);
+                walk(diagram, Some((&t, None)), None, visit);
+            }
+            _ => {
+                let text_place = shape.text_box.as_ref().map(placed);
+                visit(shape, &place, group_fill, text_place.as_ref());
+            }
         }
     }
 }
 
 /// Every shape `slide` shows, bottom first.
-fn walk_slide(
-    p: &Presentation,
-    slide: &Slide,
-    visit: &mut dyn FnMut(&Shape, &Placement, Option<&Fill>),
-) {
+fn walk_slide(p: &Presentation, slide: &Slide, visit: &mut Visit) {
     let resolve = |shape: &Shape| p.resolved_shape(slide, shape);
     for (tree, on_slide) in trees(p, slide) {
         let resolve: Resolve = if on_slide { Some(&resolve) } else { None };
@@ -309,7 +327,8 @@ fn paint_shape(
                 None => painter.shape(place, &geometry, None, stroke.as_ref()),
             }
         }
-        // Tables draw on their own (crate::table); charts and SmartArt: P7.
+        // Tables draw on their own (crate::table), a diagram's shapes in its
+        // place (walk); charts: later.
         ShapeKind::GraphicFrame { .. } | ShapeKind::Group { .. } => {}
     }
 }
@@ -393,7 +412,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             theme: &theme,
             styles: &styles,
         };
-        walk_slide(p, slide, &mut |shape, _, _| {
+        walk_slide(p, slide, &mut |shape, _, _, _| {
             if let Some(t) = shape_text(p, slide, number, &colors, shape) {
                 t.collect(&mut keys, &mut chars);
             }
@@ -434,7 +453,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             };
             painter.shape(&page, &ShapeGeometry::default(), Some(&paint), None);
         }
-        walk_slide(p, slide, &mut |shape, place, group_fill| {
+        walk_slide(p, slide, &mut |shape, place, group_fill, text_place| {
             if place.is_drawable()
                 && let Some(t) = shape_table(p, slide, number, &colors, shape)
             {
@@ -442,15 +461,21 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 return;
             }
             paint_shape(&mut painter, &colors, shape, place, group_fill);
-            if place.is_drawable()
+            // A diagram's text fills its text box, not its geometry's
+            // text rectangle.
+            let (text_place, geometry) = match text_place {
+                Some(t) => (t, ShapeGeometry::default()),
+                None => (place, geometry_of(shape)),
+            };
+            if text_place.is_drawable()
                 && let Some(t) = shape_text(p, slide, number, &colors, shape)
             {
                 text::draw(
                     &mut painter.content,
                     &fonts,
                     &t,
-                    place,
-                    &geometry_of(shape),
+                    text_place,
+                    &geometry,
                     f64::from(height),
                 );
             }

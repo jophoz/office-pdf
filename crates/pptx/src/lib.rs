@@ -8,7 +8,7 @@
 //! bodies; [`placeholders`] and [`text`] resolve what a slide's shape
 //! inherits from its layout, master and the presentation (P3); each part's
 //! [`background`] is read too (P5), and tables with `ppt/tableStyles.xml`
-//! ([`table`], P6). The pictures
+//! ([`table`], P6), and SmartArt as its drawing (P7). The pictures
 //! are read once per image part, and the XML of every part is kept.
 //!
 //! Malformed input never panics. A missing or unreadable presentation part
@@ -33,7 +33,7 @@ use drawingml::{Picture, Theme};
 use opc::{Limits, Package, Relationship};
 
 use crate::background::Background;
-use crate::shapes::Shape;
+use crate::shapes::{DIAGRAM_URI, Shape, ShapeKind};
 use crate::table::TableStyles;
 use crate::text::TextStyles;
 use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
@@ -305,7 +305,64 @@ fn read_shapes<R: Read + Seek>(
     cache: &mut HashMap<String, Option<Picture>>,
     root: El,
 ) -> Vec<Shape> {
-    shapes::read_tree(root, &mut |b| blip_picture(pkg, rels, cache, b))
+    let mut shapes = shapes::read_tree(root, &mut |b| blip_picture(pkg, rels, cache, b));
+    attach_diagrams(pkg, rels, cache, &mut shapes);
+    shapes
+}
+
+/// Reads the drawing of every SmartArt frame in `shapes` (groups too).
+fn attach_diagrams<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    cache: &mut HashMap<String, Option<Picture>>,
+    shapes: &mut [Shape],
+) {
+    for shape in shapes {
+        match &mut shape.kind {
+            ShapeKind::Group { children, .. } => attach_diagrams(pkg, rels, cache, children),
+            ShapeKind::GraphicFrame {
+                uri,
+                data_rel: Some(data),
+                diagram,
+                ..
+            } if uri == DIAGRAM_URI => {
+                *diagram = read_diagram(pkg, rels, cache, data).unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A SmartArt's drawing: its data part (`data_rel`, a relationship of the
+/// part holding the frame) names, in `dsp:dataModelExt @relId`, the
+/// frame's part relationship to the drawing PowerPoint saved with it.
+/// PowerPoint lays the diagram out again from its data and layout when it
+/// opens the file; for a file it saved, the drawing is that layout.
+fn read_diagram<R: Read + Seek>(
+    pkg: &Package<R>,
+    rels: &[Relationship],
+    cache: &mut HashMap<String, Option<Picture>>,
+    data_rel: &str,
+) -> Option<Vec<Shape>> {
+    let target = |id: &str| {
+        rels.iter()
+            .find(|r| r.id == id && !r.external)
+            .map(|r| r.target.clone())
+    };
+    let data_part = target(data_rel)?;
+    let data_xml = pkg.text(&data_part).ok()??;
+    let data = opc::parse_xml(&data_part, &data_xml).ok()?;
+    let drawing_rel = data
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "dataModelExt")
+        .and_then(|n| attr(n, "relId"))?;
+    let drawing_part = target(drawing_rel.trim())?;
+    let xml = pkg.text(&drawing_part).ok()??;
+    let doc = opc::parse_xml(&drawing_part, &xml).ok()?;
+    let drawing_rels = pkg.relationships(&drawing_part).unwrap_or_default();
+    Some(shapes::read_diagram(doc.root_element(), &mut |b| {
+        blip_picture(pkg, &drawing_rels, cache, b)
+    }))
 }
 
 impl<R: Read + Seek> Reader<'_, R> {

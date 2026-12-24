@@ -568,7 +568,9 @@ ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
   subscrito que aumenta o descent), a baseline segue o ascent.
 - **Espaço antes e depois**: em pontos, somam ao passo; em `spcPct`, a
   fração da linha natural do primeiro trecho (50 % a 18 pt: 10,8 pt). O
-  espaço antes do primeiro parágrafo não entra.
+  espaço antes do primeiro parágrafo não entra, nem o depois do último
+  (`probe-smartart`: texto centrado com `spcAft` 35 % a 56 pt fica onde
+  ficaria sem ele; contando-o, subia 12 pt).
 - **Parágrafo vazio**: a altura do seu `endParaRPr` (36 pt: 43,2 pt).
   `a:br` abre linha no mesmo parágrafo.
 - **Tabulação**: vai à próxima parada de `defTabSz` (72 pt) a partir da
@@ -719,3 +721,34 @@ preenchimentos, as linhas e as diagonais batem a 0,01 pt; o que sobra é o
 texto, com os mesmos desvios do texto em forma (tamanho 11 contra 11,04,
 linha de base a 0,05 pt). A tabela do `corpus-features` (slide 7) dá
 0,9997.
+
+## SmartArt
+
+Caso `pptx/probe-smartart` (Calibri; lista em blocos, processo, ciclo,
+organograma, lista vertical com um subitem em marcador, e uma lista movida
+depois do layout com um nó laranja e outro em negrito) e o slide 9 de
+`pptx/corpus-features`. O `defaultTextStyle` (níveis 1 e 2 vermelhos e
+itálicos) e o `otherStyle` (verdes e sublinhados) foram mudados no XML.
+
+- **Layout refeito**: o PowerPoint monta o diagrama de novo, a partir do
+  `dataN.xml` e do `layoutN.xml`, quando abre o arquivo. Num experimento,
+  trocar a cor de uma forma e o texto de outra no `drawingN.xml` não mudou
+  nada na exportação, enquanto trocar `tx1` no `clrMap` do mestre mudou.
+  O `drawingN.xml` (`dsp:drawing`) é o último layout que ele salvou:
+  num arquivo salvo pelo PowerPoint, é o que a exportação desenha. O
+  conversor desenha esse cache; sem ele, o diagrama fica em branco.
+- **Caminho do cache**: o `dgm:relIds @r:dm` do quadro aponta o
+  `dataN.xml`, e o `dsp:dataModelExt @relId` dele é uma relação do slide
+  para o `drawingN.xml`.
+- **Posição**: o `a:xfrm` de cada `dsp:sp` conta a partir do canto do
+  quadro, sem escala (o quadro movido depois do layout leva as formas
+  junto).
+- **Texto**: fica no `dsp:txXfrm`, sem girar com a forma (as setas giradas
+  do ciclo). As margens do `bodyPr` valem dentro dele. O texto herda só o
+  próprio `lstStyle` e o `fontRef`: nem o `defaultTextStyle` nem o
+  `otherStyle` chegam ao nó (o subitem sem cor no `fontRef` sai preto, sem
+  itálico e sem sublinhado), e a cor que falta é `tx1` (segue o `clrMap`).
+
+Conversor (`pptx-pdf`): Jaccard 0,9945 e SSIM 0,9973 neste caso; o slide
+do `corpus-features` dá 1,0000. O que sobra é texto: 0,15 pt nos centrados
+e 0,7 pt no subitem com `lnSpc` 90 %, ancorado em cima.

@@ -27,9 +27,14 @@
 //! `a:lstStyle`, then the table style's `a:tcTxStyle` for the cell, then the
 //! master's `p:otherStyle`: there, not in `p:defaultTextStyle`, PowerPoint
 //! finds a table's size. Its insets and anchor are the cell's.
+//!
+//! A SmartArt node's text (P7, probe-smartart) inherits from its own
+//! `a:lstStyle`, then its `a:fontRef`, then nothing of the presentation:
+//! neither `p:defaultTextStyle` nor `p:otherStyle` reaches it, and text the
+//! font reference leaves uncoloured is `tx1`.
 
 use drawingml::Theme;
-use drawingml::props::{Fill, ShapeStyle};
+use drawingml::props::{BaseColor, Color, Fill, ShapeStyle};
 use drawingml::text::{BodyProps, ListStyle, ParaProps, Run, RunProps, TextBody};
 
 use crate::shapes::{Shape, ShapeKind, ShapeProps};
@@ -241,6 +246,28 @@ impl Presentation {
     /// text body.
     pub fn resolve_text(&self, slide: &Slide, shape: &Shape) -> Option<ResolvedText> {
         let text = shape.text.as_ref()?;
+        if shape.diagram {
+            let font_ref = font_ref_list(shape_props(shape).and_then(|p| p.style.as_ref()));
+            let base = ListStyle {
+                default: Some(ParaProps {
+                    run: RunProps {
+                        fill: Some(Fill::Solid(Color {
+                            base: BaseColor::Scheme("tx1".into()),
+                            transforms: Default::default(),
+                            alpha: 1.0,
+                        })),
+                        ..RunProps::default()
+                    },
+                    ..ParaProps::default()
+                }),
+                levels: Default::default(),
+            };
+            let chain = TextChain {
+                lists: vec![&text.list, &font_ref, &base],
+                bodies: vec![&text.body],
+            };
+            return Some(chain.resolve(text, &self.theme(slide)));
+        }
         let style = std::iter::once(shape)
             .chain(self.sources(slide, shape).iter())
             .find_map(|s| shape_props(s).and_then(|p| p.style.as_ref()));

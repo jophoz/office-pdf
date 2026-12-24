@@ -373,7 +373,7 @@ fn shape_tree() {
     ));
     assert!(matches!(
         &shapes[3].kind,
-        ShapeKind::GraphicFrame { uri, table: None } if uri.ends_with("/table")
+        ShapeKind::GraphicFrame { uri, table: None, .. } if uri.ends_with("/table")
     ));
     assert_eq!(shapes[3].xfrm.map(|x| x.x), Some(1.0));
     assert!(matches!(
@@ -595,4 +595,126 @@ fn probe_backgrounds_inherit() {
     // Hiding the master's graphics keeps the slide's background.
     assert!(!p.slides[9].show_master_shapes);
     assert_eq!(solid(9), Some([0xC0, 0xE0, 0xFF]));
+}
+
+#[test]
+fn probe_smartart_drawing() {
+    use drawingml::props::{BaseColor, Fill};
+    use drawingml::text::RunKind;
+
+    let p = fixture("probe-smartart");
+    let diagram = |slide: usize, n: usize| -> &[crate::shapes::Shape] {
+        let frames: Vec<_> = p.slides[slide]
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                ShapeKind::GraphicFrame { uri, diagram, .. } if uri == DIAGRAM_URI => {
+                    Some(diagram.as_slice())
+                }
+                _ => None,
+            })
+            .collect();
+        frames[n]
+    };
+    // Basic Block List: five rectangles in the frame's space, each with its
+    // text box.
+    let blocks = diagram(0, 0);
+    assert_eq!(blocks.len(), 5);
+    assert!(blocks.iter().all(|s| s.diagram && s.text_box.is_some()));
+    let first = blocks[0].xfrm.as_ref().unwrap();
+    assert!(first.x.abs() < 1.0 && first.y > 0.0 && first.w < 840.0);
+
+    // Text a font reference does not colour is tx1, and neither the
+    // presentation's default text style (italic) nor the master's other
+    // style (underlined) reaches a node.
+    let s = &p.slides[2];
+    let list = diagram(2, 1);
+    let mut seen = 0;
+    for shape in list {
+        let Some(t) = p.resolve_text(s, shape) else {
+            continue;
+        };
+        for r in t.paragraphs.iter().flat_map(|p| &p.runs) {
+            let RunKind::Text(text) = &r.kind else {
+                continue;
+            };
+            assert_eq!(r.props.italic, None, "{text}");
+            assert_eq!(r.props.underline, None, "{text}");
+            let Some(Fill::Solid(c)) = &r.props.fill else {
+                panic!("{text}: {:?}", r.props.fill);
+            };
+            let want = if text == "Segundo item" { "tx1" } else { "lt1" };
+            assert_eq!(c.base, BaseColor::Scheme(want.into()), "{text}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 3);
+}
+
+#[test]
+fn broken_diagram_parts_draw_nothing() {
+    let frame = |rel: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="D"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="12700" cy="12700"/></p:xfrm><a:graphic><a:graphicData uri="{DIAGRAM_URI}"><dgm:relIds xmlns:dgm="{DIAGRAM_URI}" r:dm="{rel}"/></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let slide = format!(
+        r#"<p:sld {P}><p:cSld><p:spTree>{}{}{}{}</p:spTree></p:cSld></p:sld>"#,
+        frame("rData"),
+        frame("rBadData"),
+        frame("rNoExt"),
+        frame("missing"),
+    );
+    let data = |rel: &str| {
+        format!(
+            r#"<dgm:dataModel xmlns:dgm="{DIAGRAM_URI}"><dgm:extLst><a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="{rel}"/></a:ext></dgm:extLst></dgm:dataModel>"#
+        )
+    };
+    let bytes = package(&[
+        (
+            "_rels/.rels",
+            rels(&[("rId1", "officeDocument", "ppt/presentation.xml")]),
+        ),
+        (
+            "ppt/presentation.xml",
+            format!(r#"<p:presentation {P}><p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>"#),
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            rels(&[("r1", "slide", "slides/slide1.xml")]),
+        ),
+        ("ppt/slides/slide1.xml", slide),
+        (
+            "ppt/slides/_rels/slide1.xml.rels",
+            rels(&[
+                ("rData", "diagramData", "../diagrams/data1.xml"),
+                ("rBadData", "diagramData", "../diagrams/data2.xml"),
+                ("rNoExt", "diagramData", "../diagrams/data3.xml"),
+                ("rDrawing", "diagramDrawing", "../diagrams/drawing1.xml"),
+                ("rGone", "diagramDrawing", "../diagrams/gone.xml"),
+            ]),
+        ),
+        ("ppt/diagrams/data1.xml", data("rDrawing")),
+        ("ppt/diagrams/data2.xml", data("rGone")),
+        ("ppt/diagrams/data3.xml", "<not xml".to_string()),
+        (
+            "ppt/diagrams/drawing1.xml",
+            r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:spTree><dsp:sp><dsp:nvSpPr><dsp:cNvPr id="0" name=""/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12700" cy="12700"/></a:xfrm></dsp:spPr><dsp:txXfrm><a:off x="1270" y="0"/><a:ext cx="6350" cy="12700"/></dsp:txXfrm></dsp:sp></dsp:spTree></dsp:drawing>"#.to_string(),
+        ),
+    ]);
+    let p = Presentation::from_bytes(bytes, Limits::default()).unwrap();
+    let counts: Vec<usize> = p.slides[0]
+        .shapes
+        .iter()
+        .map(|s| match &s.kind {
+            ShapeKind::GraphicFrame { diagram, .. } => diagram.len(),
+            _ => usize::MAX,
+        })
+        .collect();
+    assert_eq!(counts, [1, 0, 0, 0]);
+    let ShapeKind::GraphicFrame { diagram, .. } = &p.slides[0].shapes[0].kind else {
+        unreachable!()
+    };
+    let text_box = diagram[0].text_box.as_ref().unwrap();
+    assert_eq!((text_box.x, text_box.w), (0.1, 0.5));
 }

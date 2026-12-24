@@ -23,9 +23,14 @@ pub fn attr<'a>(node: El<'a, '_>, name: &str) -> Option<&'a str> {
 
 /// `r:id`, whatever the relationships namespace (transitional or strict).
 pub fn rel_id<'a>(node: El<'a, '_>) -> Option<&'a str> {
+    rel_attr(node, "id")
+}
+
+/// `r:<name>` (`r:id`, `r:dm` …), whatever the relationships namespace.
+pub fn rel_attr<'a>(node: El<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| {
-            a.name() == "id"
+            a.name() == name
                 && a.namespace()
                     .is_some_and(|ns| ns.ends_with("relationships"))
         })

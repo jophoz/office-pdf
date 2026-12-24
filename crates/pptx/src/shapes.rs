@@ -6,14 +6,18 @@
 //! slide's colour map. A shape's text body is read as written
 //! ([`drawingml::text`]); [`crate::text`] resolves what it inherits. A
 //! graphic frame keeps its kind and, for a table, the table ([`crate::table`],
-//! P6); charts and SmartArt are later steps.
+//! P6); for SmartArt, the shapes of the diagram's drawing (P7, see
+//! [`read_diagram`]); charts are a later step.
 
 use drawingml::props::{Fill, Line, PictureSource, ShapeStyle, Xfrm};
 use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
 use crate::table::{TABLE_URI, Table};
-use crate::xml::{El, attr, bool_attr, child};
+use crate::xml::{El, attr, bool_attr, child, rel_attr};
+
+/// `a:graphicData @uri` of a SmartArt diagram.
+pub const DIAGRAM_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 
 /// Groups nested deeper than this are left out, so a malicious file cannot
 /// exhaust the stack.
@@ -56,10 +60,14 @@ pub enum ShapeKind {
         children: Vec<Shape>,
     },
     /// `p:graphicFrame`: the `a:graphicData @uri` (table, chart, diagram)
-    /// and, for a table, its `a:tbl`.
+    /// and, for a table, its `a:tbl`; for a diagram, the relationship of its
+    /// data part (`dgm:relIds @r:dm`) and the shapes of its drawing, placed
+    /// in the frame's box (empty until the presentation reads them).
     GraphicFrame {
         uri: String,
         table: Option<Box<Table>>,
+        data_rel: Option<String>,
+        diagram: Vec<Shape>,
     },
 }
 
@@ -77,6 +85,12 @@ pub struct Shape {
     pub kind: ShapeKind,
     /// `p:txBody` of a `p:sp`.
     pub text: Option<Box<TextBody>>,
+    /// Whether the shape comes from a SmartArt drawing: its text inherits
+    /// differently ([`crate::text`]).
+    pub diagram: bool,
+    /// `dsp:txXfrm` of a diagram's shape: the box its text fills, in the
+    /// shape's space (its geometry's text rectangle does not apply).
+    pub text_box: Option<Xfrm>,
 }
 
 /// The shape tree under a part's root element (`p:sld`, `p:sldLayout`,
@@ -87,6 +101,24 @@ pub fn read_tree(root: El, pictures: &mut PictureSource) -> Vec<Shape> {
         .and_then(|c| child(c, "spTree"))
         .map(|tree| read_children(tree, pictures, 0))
         .unwrap_or_default()
+}
+
+/// The shapes of a SmartArt drawing (`dsp:drawing`, the diagram as
+/// PowerPoint last laid it out), in its frame's space.
+pub fn read_diagram(root: El, pictures: &mut PictureSource) -> Vec<Shape> {
+    fn mark(shapes: &mut [Shape]) {
+        for s in shapes {
+            s.diagram = true;
+            if let ShapeKind::Group { children, .. } = &mut s.kind {
+                mark(children);
+            }
+        }
+    }
+    let mut shapes = child(root, "spTree")
+        .map(|tree| read_children(tree, pictures, 0))
+        .unwrap_or_default();
+    mark(&mut shapes);
+    shapes
 }
 
 fn read_children(parent: El, pictures: &mut PictureSource, depth: usize) -> Vec<Shape> {
@@ -155,6 +187,12 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
                     .filter(|_| uri == TABLE_URI)
                     .and_then(|d| child(d, "tbl"))
                     .map(|t| Box::new(Table::parse(t, pictures))),
+                data_rel: data
+                    .filter(|_| uri == DIAGRAM_URI)
+                    .and_then(|d| child(d, "relIds"))
+                    .and_then(|r| rel_attr(r, "dm"))
+                    .map(String::from),
+                diagram: Vec::new(),
                 uri: uri.to_string(),
             }
         }
@@ -199,6 +237,8 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
             None
         },
         kind,
+        diagram: false,
+        text_box: child(node, "txXfrm").map(Xfrm::parse),
     })
 }
 

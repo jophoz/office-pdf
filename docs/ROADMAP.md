@@ -180,6 +180,13 @@ de gradiente.
   - tabela num grupo escalado ou girado (fica do tamanho da grade, sem
     girar: não medido).
 - [ ] P7 Gráficos e SmartArt.
+  - [x] SmartArt pelo desenho salvo com o diagrama (`drawingN.xml`):
+    formas no espaço do quadro, texto no `dsp:txXfrm`, herança própria
+    (`docs/MEASUREMENTS.md`, "SmartArt"). Ficou de fora: montar o layout a
+    partir de `dataN.xml` e `layoutN.xml` quando o cache falta ou está
+    velho (o PowerPoint monta; arquivos de outros editores podem vir sem
+    ele).
+  - [ ] Gráficos.
 - [ ] P8 Robustez e testes; `office_pdf::convert` passa a converter PPTX
   (o `visual-test` já usa o `pptx-pdf`).
 - [ ] Repetir a régua do office2pdf no corpus real de PPTX.

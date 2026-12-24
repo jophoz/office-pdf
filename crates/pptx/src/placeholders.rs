@@ -159,6 +159,8 @@ mod tests {
                 props: ShapeProps::default(),
             },
             text: None,
+            diagram: false,
+            text_box: None,
         }
     }
 
