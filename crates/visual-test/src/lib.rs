@@ -88,8 +88,30 @@ impl Fixture {
 /// Every `tests/fixtures/<format>/<case>/` holding both its input and a
 /// reference, sorted by key.
 pub fn discover_fixtures() -> Vec<Fixture> {
-    let root = workspace_root().join("tests/fixtures");
+    discover_fixtures_in(&workspace_root().join("tests/fixtures"))
+}
+
+/// Every `<root>/<format>/<case>/` holding both its input and a reference,
+/// sorted by key; or, for a root of cases (a corpus kept outside the
+/// repository), every `<root>/<case>/` with an `input.xlsx` or `input.pptx`.
+pub fn discover_fixtures_in(root: &Path) -> Vec<Fixture> {
     let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            for format in ["xlsx", "pptx"] {
+                let fixture = Fixture {
+                    format: format.into(),
+                    name: name.clone(),
+                    dir: dir.clone(),
+                };
+                if fixture.input().is_file() && fixture.reference().is_file() {
+                    out.push(fixture);
+                }
+            }
+        }
+    }
     for format in ["xlsx", "pptx"] {
         let Ok(entries) = fs::read_dir(root.join(format)) else {
             continue;

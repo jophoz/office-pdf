@@ -216,7 +216,15 @@ de gradiente.
   Robustez acima; `office_pdf::convert` (e a CLI) converte PPTX
   (`Error::Pptx`), e `crates/office-pdf/tests/formats.rs` passa todas as
   fixtures de XLSX e PPTX pela entrada única.
-- [ ] Repetir a régua do office2pdf no corpus real de PPTX.
+- [x] **Régua do office2pdf no corpus real**: quatro apresentações reais
+  (86 slides, fora do repositório; `OFFICE_PDF_CORPUS` no teste
+  `engines`): o nosso fica à frente nas quatro (Jaccard 0,77–0,99 contra
+  0,72–0,98), docs/MEASUREMENTS.md "Corpus real". O que mais falta são
+  as fontes embutidas.
+- [ ] Fontes embutidas do PPTX (`p:embeddedFontLst`): Embedded OpenType
+  com compressão MicroType Express (`ppt/fonts/*.fntdata`); três das
+  quatro apresentações reais dependem delas. Com só o negrito embutido,
+  o PowerPoint usa o negrito para o texto regular.
 
 ## Pendências pequenas
 

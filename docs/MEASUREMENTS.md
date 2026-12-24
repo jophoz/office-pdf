@@ -444,8 +444,31 @@ No XLSX ele não segue a impressão do Excel (larguras de coluna, alturas
 de linha, paginação, cabeçalhos e rodapés), e algumas páginas saem em
 paisagem: `probe-pagination` dá 16 páginas contra 19.
 
-O corpus é sintético (um slide por recurso de P1 a P7). Falta repetir no
-corpus real de PPTX.
+O corpus é sintético (um slide por recurso de P1 a P7).
+
+### Corpus real (2026-12-24, depois do P8)
+
+Quatro apresentações reais (86 slides), fora do repositório, com as
+referências exportadas pelo PowerPoint desta máquina:
+`OFFICE_PDF_CORPUS=<pasta>` no mesmo teste (uma pasta por caso com
+`input.pptx` e `reference.pdf`; saída em `target/visual-corpus/`).
+Jaccard médio / SSIM médio, todas com o número de páginas do PowerPoint:
+
+| Apresentação | Nosso | office2pdf |
+|---|---|---|
+| A: 11 slides, fontes embutidas (Exo 2, Roboto Condensed Light) | 0,7719 / 0,8960 | 0,7242 / 0,8702 |
+| B: 54 slides, fontes embutidas (Josefin Sans, Fauna One, Calibri) | 0,9227 / 0,8785 | 0,7560 / 0,8368 |
+| C: 12 slides, fontes embutidas (Poppins só em negrito), 42 MB de imagens | 0,9176 / 0,9160 | 0,8904 / 0,8842 |
+| D: 9 slides, fontes instaladas (Arial Nova) | 0,9944 / 0,9892 | 0,9836 / 0,9394 |
+
+Tempo de conversão (release): 0,6 / 0,8 / 3,8 / 0,6 s, contra 1,4 /
+0,9 / 1,8 / 0,7 s do office2pdf. As piores páginas (Jaccard 0,60–0,75)
+diferem quase só no texto: as três primeiras embutem as fontes
+(`p:embeddedFontLst`, partes `ppt/fonts/*.fntdata`) e nós as
+substituímos. Os `.fntdata` são Embedded OpenType (cabeçalho com a
+assinatura `LP`) com `TTEMBED_TTCOMPRESSED` (flags 4; 5 com subconjunto):
+a fonte vem comprimida em MicroType Express. Com só o negrito embutido
+(C), o PowerPoint desenha o texto regular com ele.
 
 ## Estrutura da apresentação
 

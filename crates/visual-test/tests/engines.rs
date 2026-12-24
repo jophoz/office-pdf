@@ -8,17 +8,23 @@
 //!
 //! The binary is `OFFICE2PDF_BIN`, or `office2pdf` on the PATH
 //! (`cargo install office2pdf-cli`). Pages and scores go to
-//! `target/visual-office2pdf/<format>/<case>/`, and the table of both engines
-//! to `target/visual-office2pdf/summary.tsv`. Nothing fails on a score: a
-//! conversion error is a row with no score.
+//! `target/visual-office2pdf/<format>/<case>/{ours,office2pdf}/`, and the
+//! table of both engines to `target/visual-office2pdf/summary.tsv`. Nothing
+//! fails on a score: a conversion error is a row with no score.
+//!
+//! `OFFICE_PDF_CORPUS=<dir>` measures, in place of the fixtures, a corpus
+//! kept outside the repository (real files are not committed): one folder
+//! per case with `input.pptx` or `input.xlsx` and the `reference.pdf` the
+//! Office exported; the output goes to `target/visual-corpus/`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use visual_test::{
-    Comparison, compare_pdfs, converter_for, discover_fixtures, mutool_available, workspace_root,
-    write_scores,
+    Comparison, compare_pdfs, converter_for, discover_fixtures, discover_fixtures_in,
+    mutool_available, workspace_root, write_scores,
 };
 
 fn office2pdf() -> Option<PathBuf> {
@@ -73,31 +79,42 @@ fn office2pdf_against_references() {
         "mutool not found (PATH or OFFICE_PDF_MUTOOL)"
     );
     let bin = office2pdf().expect("office2pdf not found (OFFICE2PDF_BIN or PATH)");
-    let root = workspace_root().join("target/visual-office2pdf");
+    let (fixtures, root) = match std::env::var_os("OFFICE_PDF_CORPUS") {
+        Some(dir) => (
+            discover_fixtures_in(Path::new(&dir)),
+            workspace_root().join("target/visual-corpus"),
+        ),
+        None => (
+            discover_fixtures(),
+            workspace_root().join("target/visual-office2pdf"),
+        ),
+    };
+    assert!(!fixtures.is_empty(), "no cases with input and reference");
     let mut table = String::from(
         "# fixture\tours pages\tours jaccard\tours ssim\toffice2pdf pages\toffice2pdf jaccard\toffice2pdf ssim\n",
     );
-    for f in discover_fixtures() {
-        let out = root.join(&f.format).join(&f.name);
-        std::fs::create_dir_all(&out).unwrap();
-        let generated = out.join("generated.pdf");
-        let _ = std::fs::remove_file(&generated);
-        let theirs = run_office2pdf(&bin, &f.input(), &generated).and_then(|()| {
+    for f in fixtures {
+        let measure = |engine: &str, run: &dyn Fn(&Path) -> Result<(), String>| {
+            let out = root.join(&f.format).join(&f.name).join(engine);
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let generated = out.join("generated.pdf");
+            let _ = std::fs::remove_file(&generated);
+            let start = Instant::now();
+            run(&generated)?;
+            eprintln!("{}: {engine} in {:.2?}", f.key(), start.elapsed());
             let cmp = compare_pdfs(&f.reference(), &generated, &out)?;
             write_scores(&out, &cmp)?;
             Ok(cmp)
-        });
+        };
         let ours = match converter_for(&f.format) {
-            Some(convert) => {
-                let dir = f.output_dir();
-                std::fs::create_dir_all(&dir).unwrap();
-                let pdf = dir.join("generated.pdf");
-                convert(&f.input(), &pdf).and_then(|()| compare_pdfs(&f.reference(), &pdf, &dir))
-            }
+            Some(convert) => measure("ours", &|pdf| convert(&f.input(), pdf)),
             None => Err("no converter".into()),
         };
-        if let Err(e) = &theirs {
-            eprintln!("{}: office2pdf: {e}", f.key());
+        let theirs = measure("office2pdf", &|pdf| run_office2pdf(&bin, &f.input(), pdf));
+        for (engine, r) in [("ours", &ours), ("office2pdf", &theirs)] {
+            if let Err(e) = r {
+                eprintln!("{}: {engine}: {e}", f.key());
+            }
         }
         let line = format!("{}\t{}\t{}", f.key(), cell(&ours), cell(&theirs));
         eprintln!("{line}");
