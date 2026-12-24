@@ -243,11 +243,12 @@ de gradiente.
   tem sai na fonte de resgate do PowerPoint (Arial, Cambria Math, Sans
   Serif Collection, Segoe UI Symbol) e do Excel (a mesma ordem, mais
   Tahoma, MS Gothic, Malgun Gothic e Segoe UI Emoji por escrita;
-  docs/MEASUREMENTS.md "Fonte para o que falta"). Falta no PPTX: a linha
-  que muda com a face de resgate (Sans Serif Collection sobe a baseline
-  4 pt a 24 pt, Yu Gothic e Malgun Gothic 1 pt), o CJK pelo idioma do run
-  (`ja-JP` em Yu Gothic), emoji coloridos, os marcadores de lista e os
-  rótulos de gráfico (ainda sem resgate).
+  docs/MEASUREMENTS.md "Fonte para o que falta"). No PPTX a face de
+  resgate move a baseline da linha dela, sem mudar a altura (Sans Serif
+  Collection: 3,96 pt a 24 pt). Falta no PPTX: o CJK pelo idioma do run
+  (`ja-JP` em Yu Gothic; hoje o 日 sai na Malgun Gothic e a linha não
+  sobe 1,08 pt), emoji coloridos, os marcadores de lista e os rótulos de
+  gráfico (ainda sem resgate).
 - [ ] Piores páginas do corpus real: A 0,78 (página 5) é a rede de linhas
   finas numa imagem que o PowerPoint reduz de 1920 para 1536 px ao exportar
   (não vale imitar); os avanços com hinting (Calibri, Arial, Times) ficam

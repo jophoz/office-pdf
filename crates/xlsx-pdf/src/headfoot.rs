@@ -305,6 +305,7 @@ fn draw_section(
                 letter_spacing: crate::grid::synthetic_bold_spacing(&fonts.get(&s.key).0),
                 rise: 0.0,
                 advance_grid: None,
+                face_box: None,
             })
             .collect();
         let para = layout(&spans, f32::MAX, false, &ParagraphStyle::default());

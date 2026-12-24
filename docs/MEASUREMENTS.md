@@ -284,13 +284,29 @@ uma caixa Arial por caractere.
   Gothic. Aqui, uma face para todo o CJK (a que mais cobre).
 - **Tailandês** (`th-TH`) sai como o glifo vazio da Calibri (a fonte de
   escrita complexa do tema); aqui também vazio.
-- **A linha muda com a face de resgate**: no slide 2 a baseline do "x" fica
-  a 27,01 pt do topo da caixa, como sem resgate, com Cambria Math e Segoe
-  UI Symbol; sobe para 23,05 com a Sans Serif Collection (typo 1621/1030
-  de 1000, `USE_TYPO_METRICS`), 26,36 com a Yu Gothic e 26,0 com a Malgun
-  Gothic. Nenhum modelo simples (a proporção da face de resgate, o máximo
-  de ascendente e descendente) dá esses valores: a linha fica com as
-  métricas da fonte do run.
+- **A linha muda com a face de resgate** (caso `pptx/probe-fallback-line`:
+  "x", "x" e o caractere, "x" em Arial, Calibri e Times a 24 pt e em Arial
+  a 12, 18 e 36 pt): a altura da linha fica a da fonte do run (os dois
+  passos somam sempre 2 × 1,2 em), e a baseline se move dentro dela. A
+  linha se divide como A / (A + D), onde A é a maior das proporções acima
+  da baseline (a de `line_split`: usWin, ou typo com o lineGap em cima
+  quando a fonte pede `USE_TYPO_METRICS`) entre a fonte do run e as
+  faces de resgate da linha, e D a maior das proporções abaixo dela. O
+  deslocamento anda em pontos inteiros de 600 dpi (0,12 pt). Em Arial a
+  24 pt a Sans Serif Collection (1621/1030) sobe a baseline 3,96 pt, a
+  Yu Gothic (usWin 2017/619) 1,08; a Cambria Math, a Segoe UI Symbol e a
+  Malgun Gothic, com proporções próximas da Arial, não a movem. Na
+  Calibri (0,78) todas descem 0,24 pt: elas têm mais acima que a Calibri
+  e menos abaixo. Os 33 casos ficam a até um ponto de 600 dpi do modelo.
+  A Arial sozinha já fica 0,08 pt abaixo do que a proporção dela dá. Só
+  a linha que tem o caractere muda: as outras linhas do mesmo run não.
+  Um run próprio para o caractere dá o mesmo resultado. Com dois
+  tamanhos numa linha, valem as caixas de 1,2 em de cada trecho (x a
+  36 pt mais x‱ a 18 pt: 0,24 pt medido, 0,12 pelo modelo).
+- **Cambria Math** tem `USE_TYPO_METRICS` num OS/2 versão 3, e o
+  PowerPoint o respeita: typo 1593/455 com gap 353 dá 0,81. Pelas usWin
+  (6383/5045) seriam 0,56. A Cambria regular (usWin 1946/455) e o hhea
+  com o gap dão o mesmo 0,81.
 
 No Excel, a mesma ordem para os símbolos, e mais quatro escolhas dele:
 o tailandês em **Tahoma**, o Han em **MS Gothic**, o Hangul em **Malgun

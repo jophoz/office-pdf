@@ -29,12 +29,16 @@ pub fn data_line_split(data: &[u8], face_index: u32) -> Option<f32> {
 /// - otherwise `usWinAscent / (usWinAscent + usWinDescent)` (Calibri 0.78,
 ///   while its hhea gives 0.75);
 /// - with no usable `OS/2`, the hhea ascender and descender.
+///
+/// PowerPoint reads `USE_TYPO_METRICS` in an `OS/2` older than version 4
+/// too: Cambria Math (version 3, usWin 6383/5045) splits a line at 0.81
+/// (docs/MEASUREMENTS.md "Fonte para o que falta").
 pub fn line_split(face: &Face) -> Option<f32> {
     let split = |ascent: f32, descent: f32| {
         (ascent > 0.0 && descent >= 0.0).then(|| ascent / (ascent + descent))
     };
     if let Some(os2) = face.tables().os2 {
-        if os2.use_typographic_metrics() {
+        if use_typo_metrics(face) {
             let gap = f32::from(os2.typographic_line_gap()).max(0.0);
             let ascent = f32::from(os2.typographic_ascender()) + gap;
             let descent = -f32::from(os2.typographic_descender());
@@ -49,6 +53,16 @@ pub fn line_split(face: &Face) -> Option<f32> {
         }
     }
     split(f32::from(face.ascender()), -f32::from(face.descender()))
+}
+
+/// Bit 7 of `OS/2` `fsSelection`, whatever the table's version
+/// (`ttf_parser` reads it from version 4 only).
+fn use_typo_metrics(face: &Face) -> bool {
+    const FS_SELECTION: usize = 62;
+    face.raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"OS/2"))
+        .and_then(|t| t.get(FS_SELECTION..FS_SELECTION + 2))
+        .is_some_and(|b| u16::from_be_bytes([b[0], b[1]]) & 0x80 != 0)
 }
 
 /// A font from Office's cloud cache (`…\Microsoft\FontCache\4\CloudFonts`),
@@ -86,6 +100,10 @@ mod tests {
         // Calibri leaves USE_TYPO_METRICS off: usWin 1950/550.
         if let Some(s) = file_line_split(Path::new("C:/Windows/Fonts/calibri.ttf"), 0) {
             assert!((s - 0.78).abs() < 1e-4, "{s}");
+        }
+        // Cambria Math sets it in a version 3 OS/2: typo 1593/455, gap 353.
+        if let Some(s) = file_line_split(Path::new("C:/Windows/Fonts/cambria.ttc"), 1) {
+            assert!((s - 1946.0 / 2401.0).abs() < 1e-4, "{s}");
         }
         assert_eq!(data_line_split(b"not a font", 0), None);
     }

@@ -558,6 +558,9 @@ pub struct Fonts {
     /// draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans Serif
     /// Collection, Segoe UI Symbol …, as PowerPoint picks them).
     rescue: Vec<(FontEntry, HashSet<char>)>,
+    /// The line split of each rescue face: it moves the baseline of the
+    /// line it draws in ([`Span::face_box`]).
+    rescue_split: Vec<f32>,
 }
 
 impl Fonts {
@@ -589,6 +592,7 @@ impl Fonts {
             entries: Vec::new(),
             by_key: HashMap::new(),
             rescue: Vec::new(),
+            rescue_split: Vec::new(),
         };
         for (i, key) in keys.into_iter().enumerate() {
             let entry = doc.with_parts(|pdf, alloc| {
@@ -621,6 +625,7 @@ impl Fonts {
             let entry = doc.with_parts(|pdf, alloc| {
                 register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
             });
+            fonts.rescue_split.push(text_layout::office_split(&entry));
             fonts.rescue.push((entry, chars));
         }
         fonts
@@ -657,7 +662,8 @@ fn span<'a>(text: &'a str, style: &Style, fonts: &'a Fonts) -> Option<Span<'a>> 
 }
 
 /// A span of `text` in `style`, drawn by the rescue face `rescue` when
-/// given; the line box stays the run font's.
+/// given: the line box stays the run font's, and the face's moves the
+/// line's baseline (docs/MEASUREMENTS.md "Fonte para o que falta").
 fn span_in<'a>(
     text: &'a str,
     style: &Style,
@@ -669,13 +675,17 @@ fn span_in<'a>(
         Some(i) => fonts.rescue.get(i).map_or(own, |(e, _)| e),
         None => own,
     };
-    let natural = LineBox::office(style.size, *split);
+    let raised = |b: LineBox| LineBox {
+        ascent: b.ascent + style.rise,
+        descent: (b.descent - style.rise).max(0.0),
+    };
+    let face_box = rescue
+        .and_then(|i| fonts.rescue_split.get(i))
+        .map(|&s| raised(LineBox::office(style.size, s)));
     Some(Span {
         color: style.color,
-        line_box: LineBox {
-            ascent: natural.ascent + style.rise,
-            descent: (natural.descent - style.rise).max(0.0),
-        },
+        line_box: raised(LineBox::office(style.size, *split)),
+        face_box,
         kern: style.kern,
         letter_spacing: style.letter_spacing,
         rise: style.rise,

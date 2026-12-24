@@ -117,6 +117,11 @@ pub struct Span<'a> {
     /// to: PowerPoint lays text out in its 576-dpi master units
     /// ([`POWERPOINT_ADVANCE_GRID`]). None: exact advances.
     pub advance_grid: Option<f32>,
+    /// The line box of the face that draws the span when it is not the one
+    /// `line_box` comes from: PowerPoint's rescue face. The line keeps the
+    /// height of the `line_box`es but splits it as the tallest ascent and
+    /// descent of both kinds of box do ([`POWERPOINT_FACE_SHIFT_GRID`]).
+    pub face_box: Option<LineBox>,
 }
 
 /// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
@@ -137,6 +142,7 @@ impl<'a> Span<'a> {
             letter_spacing: 0.0,
             rise: 0.0,
             advance_grid: None,
+            face_box: None,
         }
     }
 }
@@ -651,29 +657,59 @@ pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle) ->
     }
 }
 
+/// How finely PowerPoint moves the baseline of a line that a rescue face
+/// draws in: whole 600-dpi dots, 12 per 100 points
+/// (`pptx/probe-fallback-line`, docs/MEASUREMENTS.md "Fonte para o que
+/// falta").
+pub const POWERPOINT_FACE_SHIFT_GRID: f32 = 600.0 / 72.0;
+
 /// The line box of a line: the tallest ascent and descent of the spans it
-/// holds, or of the span its empty text sits in.
+/// holds, or of the span its empty text sits in. With [`Span::face_box`]es
+/// the height stays and the baseline moves to split it as the tallest
+/// ascent and descent of all the boxes do, by whole
+/// [`POWERPOINT_FACE_SHIFT_GRID`] dots.
 fn line_box(spans: &[Span], atoms: &[Atom], line: usize) -> LineBox {
     let mut used = atoms.iter().flat_map(|a| a.pieces.iter().map(|p| p.span));
-    let boxes: Vec<LineBox> = match used.next() {
+    let lined: Vec<&Span> = match used.next() {
         Some(first) => std::iter::once(first)
             .chain(used)
-            .map(|i| spans[i].line_box)
+            .filter_map(|i| spans.get(i))
             .collect(),
         // An empty line: after a break, the last span's; else the first's.
-        None if line > 0 => spans.last().map(|s| s.line_box).into_iter().collect(),
-        None => spans.first().map(|s| s.line_box).into_iter().collect(),
+        None if line > 0 => spans.last().into_iter().collect(),
+        None => spans.first().into_iter().collect(),
     };
-    boxes.into_iter().fold(
-        LineBox {
-            ascent: 0.0,
-            descent: 0.0,
-        },
-        |acc, b| LineBox {
-            ascent: acc.ascent.max(b.ascent),
-            descent: acc.descent.max(b.descent),
-        },
-    )
+    let tallest = |boxes: &mut dyn Iterator<Item = LineBox>| {
+        boxes.fold(
+            LineBox {
+                ascent: 0.0,
+                descent: 0.0,
+            },
+            |acc, b| LineBox {
+                ascent: acc.ascent.max(b.ascent),
+                descent: acc.descent.max(b.descent),
+            },
+        )
+    };
+    let natural = tallest(&mut lined.iter().map(|s| s.line_box));
+    if lined.iter().all(|s| s.face_box.is_none()) {
+        return natural;
+    }
+    let all = tallest(
+        &mut lined
+            .iter()
+            .flat_map(|s| std::iter::once(s.line_box).chain(s.face_box)),
+    );
+    let height = natural.height();
+    if all.height() <= 0.0 {
+        return natural;
+    }
+    let shift = natural.ascent - height * all.ascent / all.height();
+    let shift = (shift * POWERPOINT_FACE_SHIFT_GRID).round() / POWERPOINT_FACE_SHIFT_GRID;
+    LineBox {
+        ascent: natural.ascent - shift,
+        descent: natural.descent + shift,
+    }
 }
 
 fn place_line(
@@ -1126,6 +1162,55 @@ mod tests {
         assert_eq!(lines(LineSpacing::Multiple(1.5)), (18.0, 31.0, 37.0));
         assert_eq!(lines(LineSpacing::Exact(12.0)), (15.0, 25.0, 31.0));
         assert_eq!(lines(LineSpacing::AtLeast(6.0)), (13.0, 21.0, 27.0));
+    }
+
+    /// A rescue face moves the baseline of its own line only, keeping the
+    /// height: the steps between "x", "x‱" and "x" at 24 pt in PowerPoint
+    /// (pptx/probe-fallback-line).
+    #[test]
+    fn rescue_faces_move_the_baseline_of_their_line() {
+        let f = font();
+        let steps = |run: f32, face: f32| {
+            let line_box = LineBox::office(24.0, run);
+            let spans = [
+                Span {
+                    line_box,
+                    ..Span::new("x\nx", &f, 24.0)
+                },
+                Span {
+                    line_box,
+                    face_box: Some(LineBox::office(24.0, face)),
+                    ..Span::new("‱", &f, 24.0)
+                },
+                Span {
+                    line_box,
+                    ..Span::new("\nx", &f, 24.0)
+                },
+            ];
+            let style = ParagraphStyle {
+                tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
+                ..Default::default()
+            };
+            let p = layout(&spans, 500.0, true, &style);
+            let b: Vec<f32> = p.lines.iter().map(|l| l.baseline).collect();
+            (b[1] - b[0], b[2] - b[1])
+        };
+        // Within a 600-dpi dot: PowerPoint's plain Arial line already sits
+        // 0.08 pt lower than its split gives.
+        let dot = 1.0 / POWERPOINT_FACE_SHIFT_GRID + 0.01;
+        let close = |(a, b): (f32, f32), (x, y): (f32, f32)| {
+            assert!(
+                (a - x).abs() < dot && (b - y).abs() < dot && (a + b - 57.6).abs() < 0.01,
+                "{a} {b}, measured {x} {y}"
+            );
+        };
+        let (arial, calibri) = (1854.0 / 2288.0, 1950.0 / 2500.0);
+        let sans_serif_collection = 1621.0 / 2651.0;
+        let cambria_math = (1593.0 + 353.0) / (1593.0 + 455.0 + 353.0);
+        close(steps(arial, sans_serif_collection), (24.84, 32.76));
+        close(steps(calibri, sans_serif_collection), (25.56, 32.04));
+        close(steps(arial, cambria_math), (28.8, 28.8));
+        close(steps(calibri, cambria_math), (29.04, 28.56));
     }
 
     /// First baseline under the box top and the step between three lines in

@@ -1290,6 +1290,7 @@ impl PageDrawer<'_> {
                     letter_spacing: crate::grid::synthetic_bold_spacing(own),
                     rise: 0.0,
                     advance_grid: None,
+                    face_box: None,
                 }
             })
             .collect();
