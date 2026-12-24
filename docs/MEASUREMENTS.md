@@ -496,14 +496,23 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   fora, como no PowerPoint. Caso `xlsx/probe-center` (Calibri 11, Arial 11
   e 24; "i", "Centro", "Texto centralizado" e "Centro   " à esquerda, no
   centro e à direita em colunas de largura 10 e 25; a folha 2 centraliza
-  "i" em 24 larguras, de 8 a 19,5; a folha 3 repete a 1 a 50 %).
+  "i" em 24 larguras, de 8 a 19,5; a folha 3 repete a 1 a 50 %; a folha 4
+  liga a quebra, com "Centro", uma frase que quebra e "Linha um" / "Linha
+  dois" nas mesmas fontes e larguras).
 - **Centro**: numa linha que não quebra, a sobra à esquerda é metade da
   sobra da célula em pixels inteiros (o meio pixel cai), **mais 4 px**: o
   texto fica 3,5 ou 4 px à direita do meio, alternando com a paridade da
   largura, em qualquer fonte, tamanho, texto e largura, e os mesmos 4 px
-  (0,48 pt) a 50 %, onde a folga escala e isto não. Linhas quebradas não
-  seguem isso (`probe-wrap`: à direita +0,41 pt, no centro +0,20 a
-  0,26 pt do meio exato; não achamos a regra).
+  (0,48 pt) a 50 %, onde a folga escala e isto não.
+- **Com quebra ligada** (mesmo numa linha que cabe, e na quebra manual):
+  as linhas se alinham como se a borda direita estivesse **3 px mais
+  longe**: à direita, 3 px além da folga; no centro, metade da sobra mais
+  3 px, em pixels inteiros (o meio pixel cai), sem os 4 px. Os avanços
+  desenhados são os mesmos; parte das linhas sai 1 px antes ou depois
+  (2 ou 4 px à direita), sem relação com a largura de contorno, a largura
+  na tela (96 ou 120 dpi) nem os recuos laterais dos glifos. Na folha 4
+  sobra até 0,6 px na maioria das linhas (com o desvio das colunas) e
+  de 0,8 a 1,6 px em 16 de 147; o `probe-wrap` fica a 0,14 pt.
 - **Texto na vertical** (`probe-text-vertical`: linhas fixas de 90 pt,
   Calibri e Arial de 8 a 60 pt, Normal Calibri 11; repetido com a Normal
   em Times New Roman 14, com os mesmos resultados em cima e no meio). Em

@@ -55,19 +55,36 @@ impl Shown {
 const TOP_PAD: f32 = 0.48;
 /// Text is clipped this far inside the cell's edges (inside a thin border).
 const EDGE_INSET: f32 = 0.48;
-/// Centred text sits this many printer pixels right of the middle of its
-/// cell, in any font, size, column width and print scale (docs/MEASUREMENTS.md,
-/// "Desenho das células"; `xlsx/probe-center`).
+/// Centred text that does not wrap sits this many printer pixels right of
+/// the middle of its cell, in any font, size, column width and print scale
+/// (docs/MEASUREMENTS.md, "Desenho das células"; `xlsx/probe-center`).
 const CENTER_SHIFT_PX: f32 = 4.0;
+/// Wrapped lines align as if the cell's right edge were this many printer
+/// pixels further right (same sources; lines differ by up to a pixel).
+const WRAP_RIGHT_PX: f32 = 3.0;
 
-/// Excel's centring: the line's blank on the left half of the room's, in
-/// whole printer pixels (the half pixel dropped), plus [`CENTER_SHIFT_PX`].
-/// `px` is one printer pixel in grid units.
-fn center_on_pixels(para: &mut text_layout::Paragraph, room: f32, px: f32) {
+/// Excel's horizontal placement of centred and right aligned lines, over
+/// the layout's: unwrapped and centred, the blank on the left half of the
+/// room's in whole printer pixels (the half pixel dropped) plus
+/// [`CENTER_SHIFT_PX`]; wrapped, the room [`WRAP_RIGHT_PX`] wider on the
+/// right, centred the same way without the shift. `px` is one printer pixel
+/// in grid units.
+fn place_on_pixels(
+    para: &mut text_layout::Paragraph,
+    align: Align,
+    wraps: bool,
+    room: f32,
+    px: f32,
+) {
     for line in &mut para.lines {
         let blank = room - line.width;
-        let half = ((blank / px).round() / 2.0).floor() * px;
-        let shift = half + CENTER_SHIFT_PX * px - blank / 2.0;
+        let half = |extra: f32| (((blank / px).round() + extra) / 2.0).floor() * px - blank / 2.0;
+        let shift = match (align, wraps) {
+            (Align::Center, false) => half(0.0) + CENTER_SHIFT_PX * px,
+            (Align::Center, true) => half(WRAP_RIGHT_PX),
+            (Align::Right, true) => WRAP_RIGHT_PX * px,
+            _ => continue,
+        };
         for f in &mut line.fragments {
             f.x += shift;
         }
@@ -1415,11 +1432,7 @@ impl PageDrawer<'_> {
             ..ParagraphStyle::default()
         };
         let mut para = layout(&spans, inner, wraps, &style);
-        // Measured on lines that do not wrap; wrapped lines sit elsewhere
-        // (docs/ROADMAP.md).
-        if halign == Align::Center && !wraps {
-            center_on_pixels(&mut para, inner, PX / self.scale);
-        }
+        place_on_pixels(&mut para, halign, wraps, inner, PX / self.scale);
         let Some(first) = para.lines.first() else {
             return;
         };
