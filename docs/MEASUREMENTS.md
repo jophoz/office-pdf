@@ -658,7 +658,8 @@ Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°
 nos alinhamentos, empilhado, com bordas, com quebra, e as planilhas
 "Tamanhos", "Tamanhos2" e "Quebra2": a 90° e −90° em Calibri de 6 a 60 pt,
 Arial 11 e 20 e Times 11 e 20, com e sem quebra, nos três alinhamentos dos
-dois eixos. Em pixels de 600 dpi, com P o recuo do texto deitado
+dois eixos; "Obliquos": 60°, 30°, −30° e −60° em Calibri 8 a 40 e Arial
+11. Em pixels de 600 dpi, com P o recuo do texto deitado
 (⌈MDW/4⌉ + 4) e a ascendente, a descendente e a altura (com a entrelinha
 externa) do GDI:
 
@@ -683,10 +684,30 @@ externa) do GDI:
   quebra, a célula 4 px para dentro nos quatro lados.
 - Com isso as 114 linhas de ±90° das páginas 6 a 10 ficam a até 0,25 pt
   (média 0,03 a 0,12).
-- **Oblíquo** (não feito): o texto sai girado no `Tm` e recortado pela
-  célula; as bordas e o preenchimento viram um paralelogramo, o lado de
-  cima deslocado de altura / tan θ (planilha "Bordas"). Os avanços no `TJ`
-  mudam com o ângulo.
+- **Oblíquo** (os outros ângulos), numa linha, recortado pela célula. A
+  caixa é a do quarto de volta (a linha × a altura + 5), girada; a linha
+  de base fica a **yMax** (o topo da caixa da fonte, `head`) + ppem / 60
+  da beira do lado da ascendente.
+  - Através: a caixa entre P e P, o meio arredondado para a esquerda;
+    Geral à esquerda subindo e à direita descendo.
+  - Embaixo, o ponto mais baixo da linha de base fica a
+    `P − 2 + (ascendente + descendente − yMax − P + 2) × cos θ` da borda;
+    em cima, o canto da caixa do lado da ascendente a `P + 2 + entrelinha
+    externa` da borda de cima; no meio, a média. A parte de baixo é um
+    ajuste: confere a 1–2 px na Calibri 8 e 11, a 4 na Arial 11 e a 5 na
+    Calibri 40.
+  - Numa célula **com borda** a célula vira um paralelogramo: o lado de
+    cima desloca altura / tan θ, as bordas laterais são retas inclinadas e
+    o preenchimento é o paralelogramo (planilha "Bordas"); o recuo de cada
+    lado conta do lado inclinado, na altura do canto da caixa que o toca.
+    Sem borda, a célula fica retangular.
+  - Os avanços no `TJ` do Excel encolhem 1,5 a 2,2 % com o ângulo, sem
+    regra; a largura que alinha é a do texto deitado.
+  - Com isso, os ângulos positivos ficam a até 0,2 pt na horizontal e
+    0,64 pt na vertical (Calibri 40); os negativos saem 0,2 a 0,4 pt à
+    direita (−15° à esquerda), sem regra achada.
+  - Não feito: o paralelogramo das bordas e do preenchimento e a quebra de
+    linha (a 45° o Excel quebra em duas linhas).
 - **Empilhado** (255, não feito): um caractere por linha, cada um centrado
   num eixo comum; as linhas a cada 121 px na Calibri 11.
 

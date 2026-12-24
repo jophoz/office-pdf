@@ -70,6 +70,8 @@ pub struct FontMetrics {
     /// The face's italic shear, x per y (the tangent of the post table's
     /// italicAngle; 0 for an upright face).
     pub slant: f32,
+    /// The head table's yMax: the top of the font's bounding box.
+    pub y_max: f32,
 }
 
 impl FontMetrics {
@@ -106,6 +108,7 @@ impl FontMetrics {
                 .table(ttf_parser::Tag::from_bytes(b"VDMX"))
                 .and_then(parse_vdmx)
                 .map(Arc::new),
+            y_max: f32::from(face.global_bounding_box().y_max) / units,
             slant: {
                 let angle = face.italic_angle();
                 if angle.is_finite() && angle < 0.0 && angle > -45.0 {
@@ -136,6 +139,7 @@ impl FontMetrics {
             ext_leading: 67.0 / 2048.0,
             vdmx: None,
             slant: 0.0,
+            y_max: 2129.0 / 2048.0,
         }
     }
 

@@ -19,6 +19,9 @@
 #   and 20 (rows 150 pt).
 # - Quebra2: "Um texto girado que quebra em linhas" wrapped, otherwise as
 #   Tamanhos: Calibri 11 and 20, Arial 11 (rows 150 pt).
+# - Obliquos: "Gi 1" at 60, 30, -30 and -60 degrees (three columns each,
+#   B:M): left and bottom, centre and middle, right and top; one font and
+#   size per row of 140 pt (Calibri 8, 11, 20 and 40, Arial 11).
 #
 # Measures (docs/MEASUREMENTS.md, "Texto girado"): where the rotated lines
 # start and the angle Excel draws them at (pdf-probe ops), the borders of
@@ -32,7 +35,7 @@ Use-Excel {
     $normal = $wb.Styles.Item('Normal').Font
     Set-ComInvariant $normal 'Name' 'Calibri'
     Set-ComInvariant $normal 'Size' ([double]11)
-    $names = 'Angulos', 'Pilha', 'Bordas', 'Quebra', 'Tamanhos', 'Tamanhos2', 'Quebra2'
+    $names = 'Angulos', 'Pilha', 'Bordas', 'Quebra', 'Tamanhos', 'Tamanhos2', 'Quebra2', 'Obliquos'
     while ($wb.Worksheets.Count -lt $names.Count) { [void]$wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) }
     for ($i = 0; $i -lt $names.Count; $i++) { $wb.Worksheets.Item($i + 1).Name = $names[$i] }
 
@@ -106,14 +109,14 @@ Use-Excel {
     $c = $ws.Cells(4, 3); Set-ComInvariant $c 'Value2' ([double]7); $c.Orientation = 45
     $c = $ws.Cells(4, 4); Set-ComInvariant $c 'Value2' ([double]1234.5); $c.Orientation = 90
 
-    function Fill-Sizes($ws, $fonts, [double]$height, [string]$text = 'Gi 1', [bool]$wrap = $false) {
+    function Fill-Sizes($ws, $fonts, [double]$height, [string]$text = 'Gi 1', [bool]$wrap = $false, $angles = @(90, -90)) {
         $ws.Columns('A').ColumnWidth = 2
-        $ws.Range('B:G').ColumnWidth = 14
+        $ws.Range('B:M').ColumnWidth = 14
         $combos = @(@($left, $bottom), @($center, $middle), @($right, $top))
         for ($r = 0; $r -lt $fonts.Count; $r++) {
             $ws.Rows($r + 2).RowHeight = $height
             $i = 0
-            foreach ($angle in 90, -90) {
+            foreach ($angle in $angles) {
                 foreach ($combo in $combos) {
                     $c = $ws.Cells($r + 2, 2 + $i)
                     $c.Value2 = $text
@@ -131,6 +134,7 @@ Use-Excel {
     Fill-Sizes $wb.Worksheets.Item('Tamanhos') @(@('Calibri', 8), @('Calibri', 11), @('Calibri', 20), @('Calibri', 40), @('Arial', 11), @('Arial', 20)) 120
     Fill-Sizes $wb.Worksheets.Item('Tamanhos2') @(@('Calibri', 6), @('Calibri', 14), @('Calibri', 28), @('Calibri', 60), @('Times New Roman', 11), @('Times New Roman', 20)) 150
     Fill-Sizes $wb.Worksheets.Item('Quebra2') @(@('Calibri', 11), @('Calibri', 20), @('Arial', 11)) 150 'Um texto girado que quebra em linhas' $true
+    Fill-Sizes $wb.Worksheets.Item('Obliquos') @(@('Calibri', 8), @('Calibri', 11), @('Calibri', 20), @('Calibri', 40), @('Arial', 11)) 140 'Gi 1' $false @(60, 30, -30, -60)
 
     $wb.Worksheets.Item(1).Activate()
     Save-Workbook $wb $PSScriptRoot

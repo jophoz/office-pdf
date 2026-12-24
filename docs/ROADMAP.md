@@ -281,8 +281,10 @@ de gradiente.
   sintético e de dois itálicos seguidos em fontes diferentes (não
   medidos; MEASUREMENTS, "Itálico no Excel");
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
-  média das paradas; texto oblíquo (`textRotation` fora de 0, 90 e 180,
-  com as bordas e o preenchimento em paralelogramo) e empilhado (255);
+  média das paradas; no texto oblíquo, as bordas e o preenchimento em
+  paralelogramo das células com borda, a quebra de linha (sai numa linha
+  só) e o resto de 0,2 a 0,4 pt dos ângulos negativos; o texto empilhado
+  (255);
   `shrinkToFit`, `fill` e
   `centerContinuous` reais; títulos de linha e coluna impressos
   (`headings`); a linha de grade sob texto que transborda (não medido);

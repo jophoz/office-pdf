@@ -126,6 +126,13 @@ const QUARTER_BOX_PX: f32 = 5.0;
 /// The baseline sits this fraction of the font's ppem towards the descent
 /// from where the ascent puts it, in whole pixels.
 const QUARTER_SHIFT_PER_PPEM: f32 = 1.0 / 60.0;
+/// Oblique text (`textRotation` 1–89 and 91–179), in printer pixels
+/// (`xlsx/probe-text-rotation`, sheet "Obliquos"; docs/MEASUREMENTS.md
+/// "Texto girado"): bottom aligned, its baseline sits this much nearer the
+/// bottom than the text pad (plus a part that grows with the cosine) ...
+const OBLIQUE_BOTTOM_PX: f32 = 2.0;
+/// ... and top aligned, its box this much further from the top.
+const OBLIQUE_TOP_PX: f32 = 2.0;
 
 const PX: f32 = 72.0 / PRINT_DPI;
 
@@ -1416,6 +1423,12 @@ impl PageDrawer<'_> {
             180 => Some(false),
             _ => None,
         };
+        // Other angles, in degrees counter-clockwise.
+        let oblique = match align.text_rotation {
+            d @ 1..=89 => Some(d as f32),
+            d @ 91..=179 => Some(90.0 - d as f32),
+            _ => None,
+        };
         let inner = match quarter {
             Some(_) => (h - 2.0 * pad + QUARTER_BOTTOM_PX * PX / self.scale).max(0.0),
             None => (w - 2.0 * pad - indent).max(0.0),
@@ -1524,6 +1537,24 @@ impl PageDrawer<'_> {
                 wraps,
                 pad,
             );
+            return;
+        }
+        if let Some(degrees) = oblique {
+            // A bordered cell turns into a parallelogram.
+            let slanted = self.sheet.cell(at).is_some_and(|c| {
+                let xf = self.ctx.wb.styles.xf(c.style);
+                self.ctx.wb.styles.border(xf.border_id).is_some_and(|b| {
+                    [b.left, b.right, b.top, b.bottom]
+                        .iter()
+                        .any(|e| e.style != BorderStyle::None)
+                })
+            });
+            let turn = Oblique {
+                degrees,
+                slanted,
+                pad,
+            };
+            self.draw_oblique(content, (x, y, w, h), turn, &spans, &spans_src, align);
             return;
         }
         let style = ParagraphStyle {
@@ -1662,8 +1693,146 @@ impl PageDrawer<'_> {
             let x0 = box_left + descent - shift + lines + first.baseline;
             [0.0, 1.0, -1.0, 0.0, x0, y + pad]
         };
+        let clip = wraps.then_some((x, y, w, h));
+        self.draw_in_frame(content, clip, frame, &para, spans, runs);
+    }
+
+    /// Oblique text (`textRotation` 1–89, and 91–179 for negative angles):
+    /// one line, its box (the line by the text height and
+    /// [`QUARTER_BOX_PX`], turned) between the pads across, its baseline
+    /// placed by the vertical alignment (`xlsx/probe-text-rotation`, sheet
+    /// "Obliquos"; docs/MEASUREMENTS.md "Texto girado"). Clipped to the
+    /// cell.
+    fn draw_oblique(
+        &self,
+        content: &mut Content,
+        (x, y, w, h): (f32, f32, f32, f32),
+        Oblique {
+            degrees,
+            slanted,
+            pad,
+        }: Oblique,
+        spans: &[Span],
+        runs: &[(String, TextStyle)],
+        align: Alignment,
+    ) {
+        let px = PX / self.scale;
+        let style = ParagraphStyle {
+            breaks: BreakRules::Excel,
+            count_trailing_spaces: true,
+            ..ParagraphStyle::default()
+        };
+        let para = layout(spans, f32::MAX, false, &style);
+        let (Some(line), Some((_, s))) = (para.lines.first(), runs.first()) else {
+            return;
+        };
+        let metrics = self.fonts.get(&s.key).1.with_size(s.size * self.scale);
+        let (ascent, descent) = metrics.ascent_descent(PRINT_DPI);
+        let text_px = (ascent + descent) as f32;
+        let height_px = metrics.text_height(PRINT_DPI) as f32;
+        let leading_px = height_px - text_px;
+        let ppem = (s.size * self.scale * PRINT_DPI / 72.0).round();
+        let shift_px = (ppem * QUARTER_SHIFT_PER_PPEM).round();
+        let y_max_px = metrics.y_max * ppem;
+        let pad_px = pad / px;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let rising = degrees > 0.0;
+        // Across: the turned box between the pads, the baseline the font's
+        // top plus the shift from its ascent edge; General keeps the
+        // text's start corner (left rising, right falling).
+        let above = (y_max_px.round() + shift_px) * px;
+        let below = (height_px + QUARTER_BOX_PX) * px - above;
+        let len = line.width;
+        // Up from the cell's bottom, in pixels: the lowest point of the
+        // baseline bottom aligned, the highest under the box's top corner
+        // top aligned.
+        let low =
+            pad_px - OBLIQUE_BOTTOM_PX + (text_px - y_max_px - pad_px + OBLIQUE_BOTTOM_PX) * cos;
+        let high = h / px - (pad_px + OBLIQUE_TOP_PX + leading_px) - (y_max_px + shift_px) * cos;
+        let rise = len / px * sin.abs();
+        let (bottom, top) = if rising {
+            (low, high - rise)
+        } else {
+            (low + rise, high)
+        };
+        let start = match align.vertical {
+            VAlign::Bottom => bottom,
+            VAlign::Center => (bottom + top) / 2.0,
+            _ => top,
+        };
+        let start_y = y + h - start * px;
+        // Across: where the start goes for the box to touch the left pad
+        // and the right one. A parallelogram's sides lean with the text:
+        // each pad counts from the side at the height of the box's corner
+        // that touches it.
+        let (sa, ca) = (sin.abs(), cos);
+        let lean = |height_px: f32| {
+            if slanted && sa > 0.0 {
+                height_px * ca / sa * px * if rising { 1.0 } else { -1.0 }
+            } else {
+                0.0
+            }
+        };
+        let (lo, hi) = (x + pad, x + w - pad);
+        let rise_px = len / px * sa;
+        let (at_left, at_right) = if rising {
+            let left = start + above / px * ca;
+            let right = start + rise_px - below / px * ca;
+            (
+                lo + lean(left) + above * sa,
+                hi + lean(right) - len * ca - below * sa,
+            )
+        } else {
+            let left = start - below / px * ca;
+            let right = start - rise_px + above / px * ca;
+            (
+                lo + lean(left) + below * sa,
+                hi + lean(right) - len * ca - above * sa,
+            )
+        };
+        let start_x = match align.horizontal {
+            HAlign::Right => at_right,
+            HAlign::General if !rising => at_right,
+            HAlign::Center | HAlign::CenterContinuous => {
+                at_left + ((at_right - at_left) / px / 2.0).floor() * px
+            }
+            _ => at_left,
+        };
+        let frame = [
+            cos,
+            -sin,
+            sin,
+            cos,
+            start_x - sin * line.baseline,
+            start_y - cos * line.baseline,
+        ];
+        self.draw_in_frame(content, Some((x, y, w, h)), frame, &para, spans, runs);
+    }
+}
+
+/// How oblique text turns: by `degrees` counter-clockwise, in a cell drawn
+/// as a parallelogram (`slanted`) or not, `pad` from its sides.
+#[derive(Clone, Copy)]
+struct Oblique {
+    degrees: f32,
+    slanted: bool,
+    pad: f32,
+}
+
+impl PageDrawer<'_> {
+    /// Draw `para` in a turned `frame` (its x along the lines, its y towards
+    /// their descent), clipped to `clip` a little inside its edges.
+    fn draw_in_frame(
+        &self,
+        content: &mut Content,
+        clip: Option<(f32, f32, f32, f32)>,
+        frame: [f32; 6],
+        para: &text_layout::Paragraph,
+        spans: &[Span],
+        runs: &[(String, TextStyle)],
+    ) {
         content.save_state();
-        if wraps {
+        if let Some((x, y, w, h)) = clip {
             content.rect(
                 x + EDGE_INSET,
                 y + EDGE_INSET,
@@ -1676,9 +1845,9 @@ impl PageDrawer<'_> {
         content.transform(frame);
         content.save_state();
         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
-        draw_paragraph(content, &para, spans, 0.0, 0.0);
+        draw_paragraph(content, para, spans, 0.0, 0.0);
         content.restore_state();
-        self.decorate(content, &para, runs, 0.0, 0.0);
+        self.decorate(content, para, runs, 0.0, 0.0);
         content.restore_state();
     }
 
