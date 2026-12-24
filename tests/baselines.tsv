@@ -4,8 +4,9 @@ pptx/probe-advance-grid	1	0.7736	0.8710
 pptx/probe-backgrounds	11	0.9973	0.9965
 pptx/probe-charts	9	0.9850	0.9902
 pptx/probe-embedded-fonts	2	0.9358	0.9492
+pptx/probe-glyph-fallback	2	0.4371	0.7998
 pptx/probe-kerning	1	0.8862	0.9460
-pptx/probe-line-breaks	2	0.7707	0.8964
+pptx/probe-line-breaks	2	0.7788	0.9017
 pptx/probe-line-spacing	2	0.8595	0.9306
 pptx/probe-patterns	2	0.9838	0.9944
 pptx/probe-shapes	5	0.9991	0.9994

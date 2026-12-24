@@ -549,12 +549,14 @@ pub fn rescue_fonts(
 /// and Times New Roman). Misc Symbols and Dingbats (☑ ★ ✓ ♠) come from the
 /// symbol face even when Arial has them; everything else from the first of
 /// Arial, Cambria Math and the symbol face with the glyph (‒ from Arial, ⇒ ‐ ∀
-/// from Cambria Math, ‱ ⁎ from Segoe UI Symbol).
+/// from Cambria Math, ‱ ⁎ from Segoe UI Symbol). PowerPoint on Windows 11
+/// tries Sans Serif Collection after Cambria Math (`pptx/probe-glyph-fallback`:
+/// ‱ ⁎ come from it); where it is not installed the order is Word's.
 fn symbol_candidates(ch: char) -> impl Iterator<Item = &'static str> {
     let lead: &[&str] = if ('\u{2600}'..='\u{27BF}').contains(&ch) {
         &[]
     } else {
-        &["Arial", "Cambria Math"]
+        &["Arial", "Cambria Math", "Sans Serif Collection"]
     };
     lead.iter().chain(SYMBOL_FALLBACK_FONTS).copied()
 }
@@ -978,9 +980,17 @@ mod tests {
             Some("Segoe UI Symbol")
         );
         assert_eq!(lead(missing, '\u{2012}').as_deref(), Some("Arial"));
+        // Sans Serif Collection (Windows 11) first where it is installed.
+        let ssc = discovery::test_index()
+            .find_font_file("Sans Serif Collection", false, false)
+            .is_some();
         assert_eq!(
             lead(missing, '\u{2031}').as_deref(),
-            Some("Segoe UI Symbol")
+            Some(if ssc {
+                "Sans Serif Collection"
+            } else {
+                "Segoe UI Symbol"
+            })
         );
         // Misc Symbols skip Arial even where it has the glyph.
         assert_eq!(

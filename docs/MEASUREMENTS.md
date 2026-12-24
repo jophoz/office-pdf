@@ -263,6 +263,33 @@ glifos com `Tc` e `TJ`.
   média; nas tabelas em Calibri 11, 0,15 pt mais estreitos.
 - Corpus: B 0,966 → 0,987 (SSIM 0,955 → 0,988), C 0,982 → 0,984.
 
+## Fonte para o que falta
+
+Caso `pptx/probe-glyph-fallback`: Arial, Calibri e Times New Roman a 24 pt
+com 26 caracteres entre "x" (pontuação e símbolos, formas, dingbats,
+grego, cirílico, hebraico, árabe, tailandês, CJK, um emoji); no slide 2,
+uma caixa Arial por caractere.
+
+- **Ordem**: a fonte do run; Arial; Cambria Math; Sans Serif Collection
+  (Windows 11); Segoe UI Symbol. Os símbolos de U+2600–U+27BF (★ ✓ ❖ ➢)
+  vão direto à Segoe UI Symbol. É a ordem do Word (`rescue_fonts`, medida
+  na exportação online, sem a Sans Serif Collection) com ela depois da
+  Cambria Math: ‐ ⇒ ∀ ⌘ ◆ saem da Cambria Math, ‱ ⁎ da Sans Serif
+  Collection, o ■ que falta na Calibri da Arial.
+- **Emoji** (☑ ✔ 😀) saem como imagens coloridas da Segoe UI Emoji; aqui,
+  monocromáticos da Segoe UI Symbol (o 😀, sem glifo, fica vazio).
+- **CJK** pelo idioma do run: `ja-JP` em Yu Gothic, `ko-KR` em Malgun
+  Gothic. Aqui, uma face para todo o CJK (a que mais cobre).
+- **Tailandês** (`th-TH`) sai como o glifo vazio da Calibri (a fonte de
+  escrita complexa do tema); aqui também vazio.
+- **A linha muda com a face de resgate**: no slide 2 a baseline do "x" fica
+  a 27,01 pt do topo da caixa, como sem resgate, com Cambria Math e Segoe
+  UI Symbol; sobe para 23,05 com a Sans Serif Collection (typo 1621/1030
+  de 1000, `USE_TYPO_METRICS`), 26,36 com a Yu Gothic e 26,0 com a Malgun
+  Gothic. Nenhum modelo simples (a proporção da face de resgate, o máximo
+  de ascendente e descendente) dá esses valores: a linha fica com as
+  métricas da fonte do run.
+
 ## Formatos de número
 
 Caso `xlsx/probe-number-formats`: 71 formatos (os embutidos e códigos

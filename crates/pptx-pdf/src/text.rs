@@ -554,6 +554,10 @@ fn embedded_fonts(keys: &[FontKey], carried: &[EmbeddedFont]) -> EmbeddedFonts {
 pub struct Fonts {
     entries: Vec<(FontEntry, f32)>,
     by_key: HashMap<FontKey, usize>,
+    /// Faces for characters the run fonts lack, each with the characters it
+    /// draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans Serif
+    /// Collection, Segoe UI Symbol …, as PowerPoint picks them).
+    rescue: Vec<(FontEntry, HashSet<char>)>,
 }
 
 impl Fonts {
@@ -584,6 +588,7 @@ impl Fonts {
         let mut fonts = Fonts {
             entries: Vec::new(),
             by_key: HashMap::new(),
+            rescue: Vec::new(),
         };
         for (i, key) in keys.into_iter().enumerate() {
             let entry = doc.with_parts(|pdf, alloc| {
@@ -601,14 +606,59 @@ impl Fonts {
             fonts.by_key.insert(key, fonts.entries.len());
             fonts.entries.push((entry, split));
         }
+        let missing: HashSet<char> = fonts
+            .entries
+            .iter()
+            .flat_map(|(e, _)| e.missing_chars.iter().copied())
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect();
+        for (name, chars) in office_fonts::rescue_fonts(&missing, index) {
+            let pdf_name = format!("F{}", fonts.entries.len() + fonts.rescue.len() + 1);
+            let ctx = FontContext {
+                used_chars: &chars,
+                ..ctx
+            };
+            let entry = doc.with_parts(|pdf, alloc| {
+                register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
+            });
+            fonts.rescue.push((entry, chars));
+        }
         fonts
+    }
+
+    /// `text` cut where `key`'s font lacks a character a rescue face draws:
+    /// each piece with the rescue face that draws it, None for the run's own.
+    fn pieces<'t>(&self, text: &'t str, key: &FontKey) -> Vec<(&'t str, Option<usize>)> {
+        let primary = self.get(key).map(|(e, _)| e);
+        let face_of = |c: char| {
+            primary
+                .filter(|p| p.missing_chars.contains(&c))
+                .and_then(|_| self.rescue.iter().position(|(_, chars)| chars.contains(&c)))
+        };
+        let mut out: Vec<(&'t str, Option<usize>)> = Vec::new();
+        let mut start = 0;
+        let mut current = None;
+        for (i, c) in text.char_indices() {
+            let face = face_of(c);
+            if i > start && face != current {
+                out.push((&text[start..i], current));
+                start = i;
+            }
+            current = face;
+        }
+        if start < text.len() || out.is_empty() {
+            out.push((&text[start..], current));
+        }
+        out
     }
 
     /// The fonts for a page's resources.
     pub fn resources(&self) -> Vec<(String, Ref)> {
         self.entries
             .iter()
-            .map(|(e, _)| (e.pdf_name.clone(), e.font_ref))
+            .map(|(e, _)| e)
+            .chain(self.rescue.iter().map(|(e, _)| e))
+            .map(|e| (e.pdf_name.clone(), e.font_ref))
             .collect()
     }
 
@@ -621,7 +671,22 @@ impl Fonts {
 }
 
 fn span<'a>(text: &'a str, style: &Style, fonts: &'a Fonts) -> Option<Span<'a>> {
-    let (font, split) = fonts.get(&style.key)?;
+    span_in(text, style, fonts, None)
+}
+
+/// A span of `text` in `style`, drawn by the rescue face `rescue` when
+/// given; the line box stays the run font's.
+fn span_in<'a>(
+    text: &'a str,
+    style: &Style,
+    fonts: &'a Fonts,
+    rescue: Option<usize>,
+) -> Option<Span<'a>> {
+    let (own, split) = fonts.get(&style.key)?;
+    let font = match rescue {
+        Some(i) => fonts.rescue.get(i).map_or(own, |(e, _)| e),
+        None => own,
+    };
     let natural = LineBox::office(style.size, *split);
     Some(Span {
         color: style.color,
@@ -736,9 +801,11 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
         let mut spans = Vec::new();
         let mut styles = Vec::new();
         for piece in &p.pieces {
-            if let Some(s) = span(&piece.text, &piece.style, fonts) {
-                spans.push(s);
-                styles.push(&piece.style);
+            for (text, rescue) in fonts.pieces(&piece.text, &piece.style.key) {
+                if let Some(s) = span_in(text, &piece.style, fonts, rescue) {
+                    spans.push(s);
+                    styles.push(&piece.style);
+                }
             }
         }
         if spans.is_empty()
@@ -844,6 +911,32 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_split_where_a_rescue_face_draws() {
+        let key = FontKey {
+            name: "Arial".into(),
+            bold: false,
+            italic: false,
+        };
+        let mut arial = FontEntry::stub();
+        arial.missing_chars = ['‱', '★', '中'].into();
+        let fonts = Fonts {
+            entries: vec![(arial, 0.8)],
+            by_key: HashMap::from([(key.clone(), 0)]),
+            rescue: vec![
+                (FontEntry::stub(), ['‱'].into()),
+                (FontEntry::stub(), ['★'].into()),
+            ],
+        };
+        assert_eq!(
+            fonts.pieces("a‱★b", &key),
+            [("a", None), ("‱", Some(0)), ("★", Some(1)), ("b", None)]
+        );
+        // A character nothing rescues stays with the run's font.
+        assert_eq!(fonts.pieces("中a", &key), [("中a", None)]);
+        assert_eq!(fonts.pieces("", &key), [("", None)]);
+    }
 
     #[test]
     fn automatic_numbers() {
