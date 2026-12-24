@@ -652,6 +652,44 @@ quais células ela recebeu:
   a página do trabalho, não o `&P` (`firstPageNumber` 5 na página 16 usou o
   rodapé par).
 
+## Texto girado
+
+Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°
+nos alinhamentos, empilhado, com bordas, com quebra, e as planilhas
+"Tamanhos", "Tamanhos2" e "Quebra2": a 90° e −90° em Calibri de 6 a 60 pt,
+Arial 11 e 20 e Times 11 e 20, com e sem quebra, nos três alinhamentos dos
+dois eixos. Em pixels de 600 dpi, com P o recuo do texto deitado
+(⌈MDW/4⌉ + 4) e a ascendente, a descendente e a altura (com a entrelinha
+externa) do GDI:
+
+- **Um quarto de volta** (`textRotation` 90, para cima, e 180, para
+  baixo) é o texto deitado ao longo da altura da célula: o alinhamento
+  vertical põe cada linha ao longo dela (embaixo, o começo do texto a 90° e
+  o fim a −90°) e o horizontal põe o bloco de linhas na largura. Geral é à
+  direita a 90° e à esquerda a −90° (o canto onde o texto começa fica
+  embaixo), também nos números.
+- **Ao longo**: as linhas cabem entre **P − 7** acima da borda de baixo e
+  P abaixo da de cima, e quebram nesse comprimento; centradas no meio
+  desse trecho, sem o deslocamento de 4 px do texto deitado. A ponta onde
+  o texto começa confere a 0,1 px em todos os tamanhos.
+- **Através**: o bloco mede (n − 1) × (altura + 8) + altura **+ 5**, entre
+  P e P das bordas, o meio arredondado para a esquerda; a primeira linha a
+  90° (a última a −90°) na beira esquerda do bloco, com a ascendente (a
+  descendente) para dentro. A linha de base sai ainda **ppem / 60** px
+  (arredondado) para o lado da descendente (1 px a 67 ppem, 6 a 333, 8 a
+  500, nas três fontes; a 117 ppem são 3 e não 2). Os 5 px e a entrelinha
+  externa ficam sempre do lado direito.
+- **Recorte**: sem quebra, só a área impressa (o texto passa da linha); com
+  quebra, a célula 4 px para dentro nos quatro lados.
+- Com isso as 114 linhas de ±90° das páginas 6 a 10 ficam a até 0,25 pt
+  (média 0,03 a 0,12).
+- **Oblíquo** (não feito): o texto sai girado no `Tm` e recortado pela
+  célula; as bordas e o preenchimento viram um paralelogramo, o lado de
+  cima deslocado de altura / tan θ (planilha "Bordas"). Os avanços no `TJ`
+  mudam com o ângulo.
+- **Empilhado** (255, não feito): um caractere por linha, cada um centrado
+  num eixo comum; as linhas a cada 121 px na Calibri 11.
+
 ## Cabeçalho e rodapé
 
 Caso `xlsx/probe-header-footer` (Calibri 11, A4): tamanhos 8, 11 e 20 nas

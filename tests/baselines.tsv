@@ -35,6 +35,7 @@ xlsx/probe-print-gridlines	6	0.8858	0.9189
 xlsx/probe-print-scale	1	0.6440	0.9581
 xlsx/probe-synthetic-styles	1	0.9157	0.9561
 xlsx/probe-text-inset	5	0.8998	0.9814
+xlsx/probe-text-rotation	10	0.6099	0.7046
 xlsx/probe-text-vertical	2	0.9369	0.9829
 xlsx/probe-theme-colors	1	0.6618	0.8299
 xlsx/probe-wrap	1	0.1937	0.5935

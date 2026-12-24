@@ -116,6 +116,17 @@ const INDENT_PER_DIGIT: f32 = 51.0 / 47.0;
 /// row of that font, `grid`).
 const LINE_PADDING: f32 = 8.0;
 
+/// Text turned a quarter (`textRotation` 90 or 180), in printer pixels
+/// (`xlsx/probe-text-rotation`, docs/MEASUREMENTS.md "Texto girado"): the
+/// lines start this much nearer the cell's bottom than the text pad (the
+/// top keeps the pad) ...
+const QUARTER_BOTTOM_PX: f32 = 7.0;
+/// ... and their block is the text height this much wider, on the right.
+const QUARTER_BOX_PX: f32 = 5.0;
+/// The baseline sits this fraction of the font's ppem towards the descent
+/// from where the ascent puts it, in whole pixels.
+const QUARTER_SHIFT_PER_PPEM: f32 = 1.0 / 60.0;
+
 const PX: f32 = 72.0 / PRINT_DPI;
 
 pub struct Options<'a> {
@@ -1399,7 +1410,16 @@ impl PageDrawer<'_> {
         let pad = shown.first_style().map_or(0.0, |s| {
             text_pad(&self.fonts.get(&s.key).1, s.size, self.ctx.scale)
         });
-        let inner = (w - 2.0 * pad - indent).max(0.0);
+        // Turned a quarter: up (90) or down (180, that is -90).
+        let quarter = match align.text_rotation {
+            90 => Some(true),
+            180 => Some(false),
+            _ => None,
+        };
+        let inner = match quarter {
+            Some(_) => (h - 2.0 * pad + QUARTER_BOTTOM_PX * PX / self.scale).max(0.0),
+            None => (w - 2.0 * pad - indent).max(0.0),
+        };
         let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
 
         let (spans_src, mut clip) = match shown {
@@ -1493,6 +1513,19 @@ impl PageDrawer<'_> {
             })
             .collect();
         let wraps = wrap && !numeric;
+        if let Some(up) = quarter {
+            self.draw_quarter(
+                content,
+                (x, y, w, h),
+                up,
+                &spans,
+                &spans_src,
+                align,
+                wraps,
+                pad,
+            );
+            return;
+        }
         let style = ParagraphStyle {
             align: halign,
             breaks: BreakRules::Excel,
@@ -1555,6 +1588,98 @@ impl PageDrawer<'_> {
                 }
             }
         }
+    }
+
+    /// Text turned a quarter, up (`textRotation` 90) or down (180): laid out
+    /// as unturned text along the cell's height, the vertical alignment
+    /// placing each line along it and the horizontal one the block of lines
+    /// across (`xlsx/probe-text-rotation`, docs/MEASUREMENTS.md "Texto
+    /// girado"). Unwrapped, it is not clipped to its cell.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quarter(
+        &self,
+        content: &mut Content,
+        (x, y, w, h): (f32, f32, f32, f32),
+        up: bool,
+        spans: &[Span],
+        runs: &[(String, TextStyle)],
+        align: Alignment,
+        wraps: bool,
+        pad: f32,
+    ) {
+        let px = PX / self.scale;
+        // Along the text: up, its start is the bottom; down, the top.
+        let along = match (align.vertical, up) {
+            (VAlign::Center, _) => Align::Center,
+            (VAlign::Top, true) | (VAlign::Bottom, false) => Align::Right,
+            _ => Align::Left,
+        };
+        let style = ParagraphStyle {
+            align: along,
+            breaks: BreakRules::Excel,
+            count_trailing_spaces: !wraps,
+            ..ParagraphStyle::default()
+        };
+        let room = (h - 2.0 * pad + QUARTER_BOTTOM_PX * px).max(0.0);
+        let para = layout(spans, room, wraps, &style);
+        let (Some(first), Some(last), Some((_, s))) =
+            (para.lines.first(), para.lines.last(), runs.first())
+        else {
+            return;
+        };
+        let metrics = self.fonts.get(&s.key).1.with_size(s.size * self.scale);
+        let (ascent, descent) = metrics.ascent_descent(PRINT_DPI);
+        let (ascent, descent) = (ascent as f32 * px, descent as f32 * px);
+        let height = metrics.text_height(PRINT_DPI) as f32 * px;
+        let ppem = (s.size * self.scale * PRINT_DPI / 72.0).round();
+        let shift = (ppem * QUARTER_SHIFT_PER_PPEM).round() * px;
+        // Across: the block of lines between the pads; General keeps the
+        // text's start corner (bottom right up, bottom left down).
+        let lines = last.baseline - first.baseline;
+        let block = lines + height + QUARTER_BOX_PX * px;
+        let (lo, hi) = (x + pad, x + w - pad);
+        let box_left = match align.horizontal {
+            HAlign::Right => hi - block,
+            HAlign::General if up => hi - block,
+            HAlign::Center | HAlign::CenterContinuous => {
+                lo + ((hi - lo - block) / px / 2.0).floor() * px
+            }
+            _ => lo,
+        };
+        // The text's frame: x along the lines from the start, y across them
+        // towards the descent; the first baseline at `first.baseline`.
+        let frame = if up {
+            let x0 = box_left + ascent + shift - first.baseline;
+            [
+                0.0,
+                -1.0,
+                1.0,
+                0.0,
+                x0,
+                y + h - pad + QUARTER_BOTTOM_PX * px,
+            ]
+        } else {
+            let x0 = box_left + descent - shift + lines + first.baseline;
+            [0.0, 1.0, -1.0, 0.0, x0, y + pad]
+        };
+        content.save_state();
+        if wraps {
+            content.rect(
+                x + EDGE_INSET,
+                y + EDGE_INSET,
+                (w - 2.0 * EDGE_INSET).max(0.0),
+                (h - 2.0 * EDGE_INSET).max(0.0),
+            );
+            content.clip_nonzero();
+            content.end_path();
+        }
+        content.transform(frame);
+        content.save_state();
+        content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+        draw_paragraph(content, &para, spans, 0.0, 0.0);
+        content.restore_state();
+        self.decorate(content, &para, runs, 0.0, 0.0);
+        content.restore_state();
     }
 
     /// A number's text, or what Excel shows when it does not fit: General
