@@ -449,7 +449,17 @@ Conclusões:
   um fator da pasta: a linha padrão impressa sobre a `defaultRowHeight`
   gravada (Aptos Narrow 11: 127 px / 14,4 pt, ×1,058; Arial 10: 103 px /
   13,2 pt, ×0,936). Uma linha fixa de 30 pt sai 31,68 pt na Aptos Narrow e
-  28,08 pt na Arial.
+  28,08 pt na Arial. **O resultado é truncado** ao pixel: sob Calibri 11
+  (×121/120), 25,8 pt dá 216,79 px e sai 216, 36,6 → 307,54 → 307, 51,6 →
+  433,58 → 433, 76,8 → 645,33 → 645 (`probe-text-inset`); nenhum fator
+  arredondado explica 25,8 e 76,8 juntos. Truncar acerta as cinco alturas
+  de `probe-grid` (com a linha padrão do Excel, 127 px), cinco das seis
+  de `probe-grid-arial` e 13 das 15 linhas de 30 pt de
+  `probe-print-scale` (arredondar acerta 10). As que erram ficam logo
+  abaixo de um inteiro e o Excel sobe (Arial 10, 24,6 pt: 191,95 → 192;
+  Arial 20: 243,90 → 244; Aptos Narrow 8: 263,89 → 264), como se o fator
+  fosse ~0,1 px maior; uma constante somada antes de truncar acertaria
+  todas entre 0,11 e 0,21 px, mas não achamos de onde ela vem.
 - **Linha padrão impressa** ≈ altura GDI da fonte (OS/2 win ascent e descent
   arredondados no ppem, mais a entrelinha externa) + 8 px. Confere dentro de
   1 px em 11 das 15 fontes; erra Aptos e Aptos Narrow por 1 px (2 px a

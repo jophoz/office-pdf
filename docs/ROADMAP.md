@@ -272,13 +272,13 @@ de gradiente.
   `defaultRowHeight` gravado não é a linha da fonte Normal (`probe-wrap`
   grava 13,8 sob Aptos Narrow 11, cuja linha é 14,4; o Excel imprime
   ×1,058 e nós ×1,096; calcular pela fonte não serve porque a Aptos Narrow
-  em nuvem daqui mede 1 px a mais na tela que a do Excel); a altura
-  impressa das linhas erra 1 px em parte das alturas (24,6 pt
-  na Calibri sai 206 px no Excel e 207 aqui: nem arredondar nem truncar
-  o fator da fonte Normal explica as 15 fontes de `probe-print-scale`); a
-  o pixel a mais ou a menos de parte das linhas quebradas, centralizadas ou
-  à direita (MEASUREMENTS, "Desenho das células"); a seção direita "sublinhado fim tachado" de
-  `probe-header-footer` sai 0,94 pt à direita;
+  em nuvem daqui mede 1 px a mais na tela que a do Excel); as alturas
+  truncadas que caem logo abaixo de um inteiro e o Excel sobe (191,95 →
+  192, 243,90 → 244, 263,89 → 264: o fator parece ~0,1 px maior que linha
+  padrão / `defaultRowHeight`; MEASUREMENTS, "Grade impressa"); o pixel a
+  mais ou a menos de parte das linhas quebradas, centralizadas ou à direita
+  (MEASUREMENTS, "Desenho das células"); a seção direita "sublinhado fim
+  tachado" de `probe-header-footer` sai 0,94 pt à direita;
   padrões de preenchimento saem como cor chapada misturada; gradientes, a
   média das paradas; rotação de texto, `shrinkToFit`, `fill` e
   `centerContinuous` reais; títulos de linha e coluna impressos

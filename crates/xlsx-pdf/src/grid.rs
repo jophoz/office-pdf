@@ -283,7 +283,12 @@ impl Grid {
             None if sheet.format.zero_height => return 0.0,
             None => content.map_or(self.default_row_pt, |c| c.max(self.default_row_pt)),
         };
-        stored * self.row_scale
+        // Whole printer pixels, the fraction dropped: 25.8 pt under
+        // Calibri 11 (×121/120) is 216.79 px and prints 216; 76.8 pt,
+        // 645.33 and 645 (`xlsx/probe-text-inset`, docs/MEASUREMENTS.md
+        // "Grade impressa"). The epsilon keeps the default row whole.
+        let px = stored * self.row_scale * PRINT_DPI / 72.0;
+        (px + 1e-3).floor() * 72.0 / PRINT_DPI
     }
 
     /// The stored height a row needs for `lines` lines in `font`, the way
