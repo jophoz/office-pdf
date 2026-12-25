@@ -718,6 +718,41 @@ as imagens deles).
 Conversor: 0,9988 neste caso; a 300 dpi diferem 0,005 % a 0,009 % dos
 pixels de cada página.
 
+## Formatação condicional
+
+Caso `xlsx/probe-conditional` (Calibri 11): na planilha "Regras", uma
+regra por coluna sobre 1 a 10 (maior que, entre, igual a uma célula,
+menor que, 3 maiores, 20 % menores, acima e até a média, duplicados,
+formato de número), regras de texto e vazios, e regras sobrepostas; na
+"Escalas", escalas de 2 e 3 cores (mínimo, percentil 50, máximo,
+percentis 10 e 90, números 3 e 8, com vazios e texto); na "Padrao",
+preenchimentos com padrão.
+
+- **Gravação**: o `dxf` de um preenchimento liso é um `patternFill` sem
+  tipo, com a cor em `bgColor`; com padrão, `fgColor` é a cor do padrão e
+  `bgColor` o fundo (sem `bgColor`, branco). A fonte só grava o que muda
+  (`<b val="0"/>` desliga). O COM grava `stopIfTrue="1"` em toda regra
+  criada por `FormatConditions.Add`.
+- **Desenho**: o preenchimento da regra cobre o da célula; fonte, bordas
+  e formato de número se sobrepõem aos da célula. Os padrões são os mesmos
+  ladrilhos do preenchimento comum ("Padrões nas células").
+- **Prioridade**: a regra de prioridade menor vence em cada propriedade;
+  `stopIfTrue` numa regra que vale impede as seguintes (C19:C23: a regra
+  "> 2" com parada tira o negrito de "< 5" de 3 e 4).
+- **Escolha das células**: texto sem diferença de maiúsculas ("an" pega
+  "ANANÁS"); a célula vazia conta como vazia em `containsBlanks`; os
+  N maiores e o percentual contam só números (20 % de 10 → 2); a média é
+  só dos números.
+- **Escalas de cor**: só números (vazio e texto ficam sem cor). Os
+  percentis são os de `PERCENTIL.INC` (50 % de 1..10 → 5,5). Entre dois
+  limites, cada canal vai da cor de baixo para a de cima e é **truncado
+  na direção da cor de baixo**: `c0 + trunc((c1 − c0)·t)` (FFFFFF→63BE7B
+  em 2 de 1..10: EEF8F1, não EEF8F0); fora dos limites, a cor da ponta.
+  Todas as cores da planilha conferem.
+
+Conversor: 0,9664 neste caso; a 300 dpi diferem até 0,05 % dos pixels
+de cada página (antialiasing e a ponta das bordas).
+
 ## Texto girado
 
 Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°

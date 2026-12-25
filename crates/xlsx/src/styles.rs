@@ -177,7 +177,7 @@ pub enum Pattern {
 }
 
 impl Pattern {
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s {
             "solid" => Self::Solid,
             "mediumGray" => Self::MediumGray,
@@ -339,7 +339,7 @@ pub struct Border {
 }
 
 impl Border {
-    fn parse(node: El) -> Self {
+    pub(crate) fn parse(node: El) -> Self {
         // `start`/`end` are the newer names of left/right.
         let side = |a, b| Edge::parse(child(node, a).or_else(|| child(node, b)));
         Self {
@@ -491,6 +491,8 @@ pub struct Styles {
     pub cell_styles: Vec<CellStyle>,
     /// `colors/indexedColors`, replacing the legacy palette.
     pub indexed_colors: Option<Vec<[u8; 4]>>,
+    /// Differential formats of conditional formatting.
+    pub dxfs: Vec<crate::conditional::Dxf>,
 }
 
 static DEFAULT_XF: Xf = Xf {
@@ -543,6 +545,9 @@ impl Styles {
                     xf_id: u32_attr(n, "xfId").unwrap_or(0),
                     builtin_id: u32_attr(n, "builtinId"),
                 })
+                .collect(),
+            dxfs: list("dxfs", "dxf")
+                .map(crate::conditional::Dxf::parse)
                 .collect(),
             indexed_colors: child(root, "colors")
                 .and_then(|c| child(c, "indexedColors"))

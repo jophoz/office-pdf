@@ -325,8 +325,13 @@ de gradiente.
   pesar.
 - `xlsx`: a planilha é lida inteira num DOM do roxmltree (até o limite de
   256 MB por parte do `opc`); planilhas enormes vão pedir leitura em fluxo.
-  Fora do X1: `dxfs` e formatação condicional, validação de dados,
-  `sheetViews`, comentários, tabelas. As margens sem `pageMargins` usam as
+  Fora do X1: validação de dados, `sheetViews`, comentários, tabelas.
+- Formatação condicional (`xlsx::conditional`, `xlsx_pdf::conditional`):
+  faltam as regras por fórmula (`expression`, e operandos de `cellIs`
+  que não sejam número, texto ou referência: pedem um avaliador de
+  fórmulas), barras de dados, conjuntos de ícones, períodos de data, as
+  regras do `extLst` (x14: barras de 2010, referências a outras
+  planilhas) e o desvio-padrão de `aboveAverage` (amostral, não medido). As margens sem `pageMargins` usam as
   "Normais" do Excel sem medição (o Excel sempre grava o elemento).
 
 - `text-layout`: tab stops (tab = um espaço), distribuição (`dist`), quebra CJK

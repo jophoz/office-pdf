@@ -580,15 +580,7 @@ impl Ctx<'_> {
 
     /// The style a cell or an empty cell of its row and column takes.
     fn style_at(&self, sheet: &SheetData, at: CellRef) -> u32 {
-        if let Some(c) = sheet.cell(at) {
-            return c.style;
-        }
-        sheet
-            .rows
-            .get(&at.row)
-            .and_then(|r| r.style)
-            .or_else(|| sheet.col(at.col).and_then(|c| c.style))
-            .unwrap_or(0)
+        crate::conditional::base_style(sheet, at)
     }
 }
 
@@ -685,6 +677,9 @@ pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, Error> {
 /// Draw a workbook's visible worksheets.
 pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let deadline = Deadline::new(options.timeout);
+    // Conditional formats become the cells' own.
+    let applied = crate::conditional::apply(wb);
+    let wb: &Workbook = &applied;
     let normal_font = wb.styles.normal_font();
     let normal = normal_font
         .map(|f| font_name(f, &wb.theme, &wb.theme.minor))

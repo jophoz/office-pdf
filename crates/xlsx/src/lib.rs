@@ -13,6 +13,7 @@
 //! sheet whose part is missing or not XML is kept empty with
 //! [`Sheet::error`] saying why.
 
+pub mod conditional;
 pub mod drawing;
 pub mod headfoot;
 pub mod numfmt;

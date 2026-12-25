@@ -161,6 +161,48 @@ fn parse_basics() {
     assert_eq!(hidden.cells.len(), 1);
 }
 
+#[test]
+fn conditional_formatting() {
+    use xlsx::conditional::{Condition, Operator, Threshold};
+    let wb = open("probe-conditional");
+    let rules = &wb.sheets[0].data.conditional;
+    assert_eq!(rules[0].ranges, vec![CellRange::parse("B2:B11").unwrap()]);
+    let first = &rules[0].rules[0];
+    assert_eq!(
+        first.condition,
+        Condition::CellIs {
+            operator: Operator::GreaterThan,
+            formulas: vec!["5".into()],
+        }
+    );
+    assert_eq!((first.priority, first.stop_if_true), (3, true));
+    // A plain dxf fill is solid in its bgColor.
+    let dxf = &wb.styles.dxfs[first.dxf.unwrap() as usize];
+    let Some(Fill::Pattern { pattern, fg, .. }) = &dxf.fill else {
+        panic!("{dxf:?}");
+    };
+    assert_eq!(*pattern, Pattern::Solid);
+    assert_eq!(fg.unwrap().kind, ColorKind::Argb([0xFF, 0xFF, 0xC7, 0xCE]));
+    let font = wb.styles.dxfs[22].font.clone().unwrap();
+    assert_eq!((font.bold, font.italic), (Some(true), Some(false)));
+    assert_eq!(
+        rules[5].rules[0].condition,
+        Condition::Top {
+            rank: 20,
+            percent: true,
+            bottom: true,
+        }
+    );
+    assert_eq!(
+        rules[10].rules[0].condition,
+        Condition::ContainsText("an".into())
+    );
+    let Condition::ColorScale(stops) = &wb.sheets[1].data.conditional[1].rules[0].condition else {
+        panic!();
+    };
+    assert_eq!(stops[1].0, Threshold::Percentile("50".into()));
+}
+
 fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in parts {

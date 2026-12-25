@@ -3,6 +3,7 @@
 //! headers and footers ([`headfoot`], X5).
 
 pub mod color;
+pub mod conditional;
 pub mod error;
 pub mod grid;
 pub mod headfoot;

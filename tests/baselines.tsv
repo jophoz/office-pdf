@@ -21,6 +21,7 @@ pptx/probe-text-inheritance	4	0.9464	0.9740
 xlsx/parse-basics	3	0.9745	0.9889
 xlsx/probe-cells	2	0.3056	0.7935
 xlsx/probe-center	12	0.8517	0.9577
+xlsx/probe-conditional	4	0.9664	0.9943
 xlsx/probe-fit-fill	4	0.8970	0.9558
 xlsx/probe-glyph-fallback	1	0.6698	0.9642
 xlsx/probe-grid	2	0.3775	0.9358
