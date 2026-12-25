@@ -3,7 +3,7 @@
 //! `xlsx/probe-cells` (docs/MEASUREMENTS.md, "Desenho das células").
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use drawingml::{ImageEmbedder, Theme};
@@ -12,13 +12,14 @@ use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
+use pdf_writer::types::ColorSpaceOperand;
 use pdf_writer::{Name, Ref};
 use text_layout::{Align, BreakRules, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
 use xlsx::drawing::{Anchor, Marker};
 use xlsx::numfmt::{self, FormatColor, Locale, Part};
 use xlsx::sheet::SheetData;
 use xlsx::styles::{
-    Alignment, BorderStyle, Edge, Fill, Font, FontScheme, HAlign, Pattern, Underline, VAlign,
+    Alignment, BorderStyle, Edge, Fill, Font, FontScheme, HAlign, Underline, VAlign,
 };
 use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
 
@@ -27,6 +28,7 @@ use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
 use crate::page::{self, Block, Layout, Sizes, Titles};
+use crate::pattern::{self, Tile};
 
 /// Blank between a cell's edge and its text, on either side:
 /// `⌈MDW / 4⌉ + 4` printer pixels, with the maximum digit width of the
@@ -900,6 +902,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let mut pages = 0;
     let mut sheet_page = 0;
     let mut last_sheet = None;
+    let tiles = RefCell::new(Vec::new());
+    // Each tile's pattern per page height: it hangs from the page's top.
+    let mut tile_patterns: HashMap<(usize, u32), Ref> = HashMap::new();
     for (i, layout, col_scale, row_scale) in &jobs {
         let sheet = &wb.sheets[*i].data;
         let grid = Grid::new(normal_metrics.clone(), &sheet.format, options.screen_dpi);
@@ -917,6 +922,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         };
         for page in &layout.pages {
             deadline.check()?;
+            let page_tiles = RefCell::new(BTreeSet::new());
             let mut content = Content::new();
             content.save_state();
             let stretch = device_stretch(
@@ -948,6 +954,8 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     pictures: if body { sheet_pictures } else { &[] },
                     picture_scale: (*col_scale, *row_scale),
                     stretch,
+                    tiles: &tiles,
+                    page_tiles: &page_tiles,
                 };
                 drawer.draw(&mut content);
             }
@@ -974,7 +982,25 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             );
             content.restore_state();
             sheet_page += 1;
-            doc.add_page([page.width, page.height], content, &resources);
+            let mut page_resources = resources.clone();
+            for &t in page_tiles.borrow().iter() {
+                let key = (t, page.height.to_bits());
+                let r = match tile_patterns.get(&key) {
+                    Some(&r) => Some(r),
+                    None => {
+                        let tile = tiles.borrow()[t];
+                        let r = doc.with_parts(|pdf, alloc| tile.write(pdf, alloc, page.height));
+                        if let Some(r) = r {
+                            tile_patterns.insert(key, r);
+                        }
+                        r
+                    }
+                };
+                if let Some(r) = r {
+                    page_resources.patterns.push((tile_resource(t), r));
+                }
+            }
+            doc.add_page([page.width, page.height], content, &page_resources);
         }
     }
     if pages == 0 {
@@ -1147,6 +1173,14 @@ struct PageDrawer<'a> {
     picture_scale: (f32, f32),
     /// The page's [`device_stretch`], which pictures' sizes escape.
     stretch: (f32, f32),
+    /// The document's pattern tiles, and the ones this page names.
+    tiles: &'a RefCell<Vec<Tile>>,
+    page_tiles: &'a RefCell<BTreeSet<usize>>,
+}
+
+/// The resource name of the document's `i`th pattern tile.
+fn tile_resource(i: usize) -> String {
+    format!("Xp{i}")
 }
 
 impl PageDrawer<'_> {
@@ -1301,6 +1335,21 @@ impl PageDrawer<'_> {
             .filter(|at| self.row_h(at.row) > 0.0 && self.col_w(at.col) > 0.0)
     }
 
+    /// The page resource name of `tile`'s pattern, which the page then
+    /// names (`Xp` and the tile's place in the document's list).
+    fn tile_name(&self, tile: Tile) -> String {
+        let mut tiles = self.tiles.borrow_mut();
+        let i = match tiles.iter().position(|t| *t == tile) {
+            Some(i) => i,
+            None => {
+                tiles.push(tile);
+                tiles.len() - 1
+            }
+        };
+        self.page_tiles.borrow_mut().insert(i);
+        tile_resource(i)
+    }
+
     fn draw_fills(&self, content: &mut Content) {
         let wb = self.ctx.wb;
         for at in self.cells() {
@@ -1319,13 +1368,26 @@ impl PageDrawer<'_> {
                 _ => at,
             };
             let xf = wb.styles.xf(self.ctx.style_at(self.sheet, owner));
-            let Some(rgb) = fill_color(wb.styles.fill(xf.fill_id), wb) else {
+            let Some(paint) = fill_paint(wb.styles.fill(xf.fill_id), wb) else {
                 continue;
             };
             let (x, y, w, h) = self.rect(owner);
-            set_fill(content, rgb);
-            content.rect(x, y, w, h);
-            content.fill_nonzero();
+            match paint {
+                Paint::Solid(rgb) => {
+                    set_fill(content, rgb);
+                    content.rect(x, y, w, h);
+                    content.fill_nonzero();
+                }
+                Paint::Tile(tile) => {
+                    let name = self.tile_name(tile);
+                    content.save_state();
+                    content.set_fill_color_space(ColorSpaceOperand::Pattern);
+                    content.set_fill_pattern([], Name(name.as_bytes()));
+                    content.rect(x, y, w, h);
+                    content.fill_nonzero();
+                    content.restore_state();
+                }
+            }
         }
     }
 
@@ -2096,7 +2158,7 @@ impl PageDrawer<'_> {
         let owner = self.merge(at).map_or(at, |m| m.first);
         let wb = self.ctx.wb;
         let xf = wb.styles.xf(self.ctx.style_at(self.sheet, owner));
-        fill_color(wb.styles.fill(xf.fill_id), wb).is_some()
+        fill_paint(wb.styles.fill(xf.fill_id), wb).is_some()
     }
 
     /// Whether the gridline between `a` and `b` (either may be off the
@@ -2354,38 +2416,27 @@ pub(crate) fn set_fill(content: &mut Content, rgb: [u8; 3]) {
 
 /// A fill's colour; patterns blend their colour over the background by the
 /// pattern's ink coverage (drawn as a flat tint, not the dot pattern).
-fn fill_color(fill: &Fill, wb: &Workbook) -> Option<[u8; 3]> {
+/// How a cell fill paints: one colour, or a pattern in two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Paint {
+    Solid([u8; 3]),
+    Tile(Tile),
+}
+
+fn fill_paint(fill: &Fill, wb: &Workbook) -> Option<Paint> {
     let res = |c, role| color::resolve(c, role, &wb.styles, &wb.theme);
     match fill {
         Fill::None => None,
         Fill::Pattern { pattern, fg, bg } => {
             let fg = res(fg.as_ref(), Role::Foreground);
-            if *pattern == Pattern::Solid {
-                return Some(fg);
-            }
-            let bg = res(bg.as_ref(), Role::Background);
-            let coverage = match pattern {
-                Pattern::Gray0625 => 0.0625,
-                Pattern::Gray125 => 0.125,
-                Pattern::LightGray => 0.25,
-                Pattern::MediumGray => 0.5,
-                Pattern::DarkGray => 0.75,
-                Pattern::LightHorizontal
-                | Pattern::LightVertical
-                | Pattern::LightDown
-                | Pattern::LightUp => 0.25,
-                Pattern::LightGrid | Pattern::LightTrellis => 0.44,
-                Pattern::DarkHorizontal
-                | Pattern::DarkVertical
-                | Pattern::DarkDown
-                | Pattern::DarkUp => 0.5,
-                Pattern::DarkGrid | Pattern::DarkTrellis => 0.75,
-                Pattern::None | Pattern::Solid => 1.0,
-            };
-            let mix = |f: u8, b: u8| {
-                (f32::from(f) * coverage + f32::from(b) * (1.0 - coverage)).round() as u8
-            };
-            Some([mix(fg[0], bg[0]), mix(fg[1], bg[1]), mix(fg[2], bg[2])])
+            Some(match pattern::bits(*pattern) {
+                None => Paint::Solid(fg),
+                Some(bits) => Paint::Tile(Tile {
+                    bits,
+                    fg,
+                    bg: res(bg.as_ref(), Role::Background),
+                }),
+            })
         }
         Fill::Gradient(g) => {
             let n = g.stops.len().max(1) as f32;
@@ -2396,7 +2447,7 @@ fn fill_color(fill: &Fill, wb: &Workbook) -> Option<[u8; 3]> {
                     sum[k] += f32::from(rgb[k]);
                 }
             }
-            (!g.stops.is_empty()).then(|| sum.map(|v| (v / n).round() as u8))
+            (!g.stops.is_empty()).then(|| Paint::Solid(sum.map(|v| (v / n).round() as u8)))
         }
     }
 }

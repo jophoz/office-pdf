@@ -693,6 +693,31 @@ com P o recuo do texto (⌈MDW/4⌉ + 4) e W a largura da célula.
   página 2 com a coluna G sem nenhuma); o Excel só desenha as bordas das
   células que imprime.
 
+## Padrões nas células
+
+Caso `xlsx/probe-patterns` (Calibri 11): os 17 `patternFill @patternType`
+além de `solid`, em preto sobre branco, em C02040 sobre FFF0C0, sem cor
+de fundo e numa mesclagem; a planilha 2 a 50 %; a 3 com colunas e linhas
+de tamanhos quebrados lado a lado. Ler com `mutool show` (os padrões e
+as imagens deles).
+
+- **Como o Excel desenha**: cada preenchimento é um padrão de ladrilho
+  (`PatternType 1`, colorido) de uma imagem RGB 8 × 8 desenhada em
+  0,96 × 0,96 pt: um pixel de impressora (0,12 pt) por ponto do bitmap. A
+  matriz é `[1 0 0 1 0 altura]`: o canto superior esquerdo do ladrilho no
+  da página, no espaço da página, sem o esticamento da grade. A 50 % o
+  ladrilho é o mesmo (não escala). Células vizinhas com o mesmo
+  preenchimento saem num retângulo só, o que não muda o desenho.
+- **Bitmaps**: em `xlsx_pdf::pattern`, lidos do PDF. Não seguem os nomes:
+  `darkGray` cobre metade dos pontos (xadrez), `mediumGray` um quarto,
+  `lightGray` um oitavo, `gray125` 1/16 e `gray0625` 1/32. Os bitmaps não
+  dependem das cores.
+- **Cores**: frente em `fgColor`, fundo em `bgColor`; sem `bgColor`, o
+  fundo é branco.
+
+Conversor: 0,9988 neste caso; a 300 dpi diferem 0,005 % a 0,009 % dos
+pixels de cada página.
+
 ## Texto girado
 
 Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°

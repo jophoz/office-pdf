@@ -7,6 +7,7 @@ pub mod error;
 pub mod grid;
 pub mod headfoot;
 pub mod page;
+pub mod pattern;
 pub mod render;
 
 pub use error::Error;

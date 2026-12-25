@@ -280,8 +280,7 @@ de gradiente.
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
   sintético e de dois itálicos seguidos em fontes diferentes (não
   medidos; MEASUREMENTS, "Itálico no Excel");
-  padrões de preenchimento saem como cor chapada misturada; gradientes, a
-  média das paradas; no texto oblíquo, as bordas e o preenchimento em
+  gradientes saem com a média das paradas; no texto oblíquo, as bordas e o preenchimento em
   paralelogramo das células com borda, a quebra de linha (sai numa linha
   só) e o resto de 0,2 a 0,4 pt dos ângulos negativos; o texto empilhado
   (255);
