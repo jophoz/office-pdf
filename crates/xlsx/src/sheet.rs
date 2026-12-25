@@ -334,6 +334,9 @@ impl SheetData {
             .filter_map(|cf| crate::conditional::ConditionalFormat::parse(cf, &extensions))
             .collect();
         sheet
+            .conditional
+            .extend(crate::conditional::extension_formats(root));
+        sheet
     }
 }
 

@@ -3,7 +3,7 @@
 //! `xlsx/probe-cells` (docs/MEASUREMENTS.md, "Desenho das células").
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use drawingml::{ImageEmbedder, Theme};
@@ -25,7 +25,7 @@ use xlsx::styles::{
 use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
 
 use crate::color::{self, Role};
-use crate::conditional::Bar;
+use crate::conditional::{Bar, Marks};
 use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
@@ -682,7 +682,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     // Conditional formats become the cells' own.
     let applied = crate::conditional::apply(wb);
     let wb: &Workbook = &applied.wb;
-    let no_bars = BTreeMap::new();
+    let no_marks = Marks::default();
     let normal_font = wb.styles.normal_font();
     let normal = normal_font
         .map(|f| font_name(f, &wb.theme, &wb.theme.minor))
@@ -918,7 +918,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             normal: normal.clone(),
             scale: layout.scale,
         };
-        let bars = applied.bars.get(i).unwrap_or(&no_bars);
+        let marks = applied.marks.get(i).unwrap_or(&no_marks);
         for page in &layout.pages {
             deadline.check()?;
             let page_tiles = RefCell::new(BTreeSet::new());
@@ -957,7 +957,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     stretch,
                     tiles: &tiles,
                     page_tiles: &page_tiles,
-                    bars,
+                    marks,
                     page_matrix,
                     gradients: &gradients,
                 };
@@ -1187,8 +1187,8 @@ struct PageDrawer<'a> {
     /// The document's pattern tiles, and the ones this page names.
     tiles: &'a RefCell<Vec<Tile>>,
     page_tiles: &'a RefCell<BTreeSet<usize>>,
-    /// The sheet's data bars.
-    bars: &'a BTreeMap<CellRef, Bar>,
+    /// The sheet's data bars and icons.
+    marks: &'a Marks,
     /// The page's transformation before the blocks' own.
     page_matrix: [f32; 6],
     /// The page's gradients, in the page's default space.
@@ -1218,6 +1218,12 @@ const AXIS_GAP: f32 = 8.0;
 const AXIS_DASH: f32 = 24.0;
 /// The tip of a gradient bar: its colour this far toward white.
 const BAR_TIP_LIGHT: f64 = 0.85;
+/// An icon is the cell font's printed size in pixels and this many more;
+/// its left edge is in from the cell's by this share of the font's pixels
+/// less a few (`xlsx/probe-icon-sets`, fitted over Calibri 8 to 48).
+const ICON_EXTRA_PX: f32 = 8.0;
+const ICON_LEFT_PER_PX: f32 = 0.125;
+const ICON_LEFT_LESS_PX: f32 = 3.0;
 
 impl PageDrawer<'_> {
     fn col_w(&self, c: u32) -> f32 {
@@ -1431,7 +1437,7 @@ impl PageDrawer<'_> {
     /// The cells' data bars: the bar, its border and the axis, inside the
     /// cell's margins.
     fn draw_bars(&self, content: &mut Content) {
-        if self.bars.is_empty() {
+        if self.marks.bars.is_empty() {
             return;
         }
         let r = self.block.range;
@@ -1440,6 +1446,7 @@ impl PageDrawer<'_> {
                 continue;
             }
             let in_row = self
+                .marks
                 .bars
                 .range(CellRef::new(row, r.first.col)..=CellRef::new(row, r.last.col));
             for (&at, bar) in in_row {
@@ -1571,7 +1578,10 @@ impl PageDrawer<'_> {
                 if !self.reaches_block(*at) {
                     continue;
                 }
-                if self.bars.get(at).is_some_and(|b| !b.show_value) {
+                // A value hidden by its bar or icon rule; the icon still
+                // shows, placed as if it did.
+                let hide = self.marks.hides_value(*at);
+                if hide && !self.marks.icons.contains_key(at) {
                     continue;
                 }
                 let Some(shown) = self.ctx.shown(cell) else {
@@ -1612,10 +1622,10 @@ impl PageDrawer<'_> {
                         row_descent = row_descent.max(scaled_bottom(full, self.scale));
                     }
                 }
-                items.push((*at, shown, align));
+                items.push((*at, shown, align, hide));
             }
-            for (at, shown, align) in items {
-                self.draw_cell(content, at, shown, align, row_descent);
+            for (at, shown, align, hide) in items {
+                self.draw_cell(content, at, shown, align, row_descent, hide);
             }
         }
     }
@@ -1688,6 +1698,7 @@ impl PageDrawer<'_> {
         shown: Shown,
         align: Alignment,
         row_descent: f32,
+        hide: bool,
     ) {
         let (x, y, mut w, h) = self.rect(at);
         let numeric = matches!(shown, Shown::Value { .. });
@@ -1849,6 +1860,9 @@ impl PageDrawer<'_> {
         }
         let spans = self.cell_spans(&spans_src, &rescues);
         let wraps = wrap && !numeric;
+        if hide && (quarter.is_some() || oblique.is_some()) {
+            return;
+        }
         if let Some(up) = quarter {
             self.draw_quarter(
                 content,
@@ -1888,6 +1902,27 @@ impl PageDrawer<'_> {
             count_trailing_spaces: !wraps,
             ..ParagraphStyle::default()
         };
+        // An icon: the size of the font's printed pixels and 8 more, its
+        // left a little in from the cell's; text aligned left starts past
+        // it (`xlsx/probe-icon-sets`).
+        let icon = self
+            .marks
+            .icons
+            .get(&at)
+            .filter(|i| crate::icons::exists(&i.set, i.index))
+            .zip(spans_src.first())
+            .map(|(icon, (_, s))| {
+                let px = PX / self.scale;
+                let font_px = (s.size / px).round();
+                let size = (font_px + ICON_EXTRA_PX) * px;
+                let left = (font_px * ICON_LEFT_PER_PX - ICON_LEFT_LESS_PX).max(0.0) * px;
+                (icon, size, left)
+            });
+        let shift = match icon {
+            Some((_, size, _)) if matches!(halign, Align::Left | Align::Justify) => size,
+            _ => 0.0,
+        };
+        inner = (inner - shift).max(0.0);
         let mut para = layout(&spans, inner, wraps, &style);
         place_on_pixels(&mut para, halign, wraps, inner, PX / self.scale);
         let Some(first) = para.lines.first() else {
@@ -1916,7 +1951,22 @@ impl PageDrawer<'_> {
             }
             VAlign::Bottom => y + h - para.height,
         };
-        let left = x + pad + if halign == Align::Right { 0.0 } else { indent };
+        let left = x + pad + shift + if halign == Align::Right { 0.0 } else { indent };
+        if let Some((icon, size, inset)) = icon {
+            // Its bottom on the first line's descent.
+            let bottom = top + first.baseline + gdi_descent;
+            crate::icons::draw(
+                content,
+                &icon.set,
+                icon.index,
+                x + inset,
+                bottom - size,
+                size,
+            );
+        }
+        if hide {
+            return;
+        }
 
         content.save_state();
         content.rect(clip.0, y, (clip.1 - clip.0).max(0.0), h);

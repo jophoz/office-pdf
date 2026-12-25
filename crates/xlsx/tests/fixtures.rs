@@ -295,3 +295,39 @@ fn damaged_packages_do_not_panic() {
     assert_eq!(wb.defined_names[0].local_sheet, None);
     assert_eq!(wb.print_area(0), None);
 }
+
+#[test]
+fn icon_sets() {
+    use xlsx::conditional::{Condition, IconSet, Threshold};
+    let wb = open("probe-icon-sets");
+    let set = |sheet: usize, i: usize| -> IconSet {
+        match &wb.sheets[sheet].data.conditional[i].rules[0].condition {
+            Condition::IconSet(s) => (**s).clone(),
+            c => panic!("{c:?}"),
+        }
+    };
+    let arrows = set(0, 0);
+    assert_eq!(arrows.name, "3Arrows");
+    assert_eq!(
+        arrows.thresholds[1],
+        (Threshold::Percent("33".into()), true)
+    );
+    // No name: the traffic lights.
+    assert_eq!(set(0, 1).name, "3TrafficLights1");
+    assert!(!set(0, 4).show_value);
+    assert!(set(0, 5).reverse);
+    assert_eq!(
+        set(0, 6).thresholds[2],
+        (Threshold::Number("8".into()), false)
+    );
+    // The sets only Excel 2010 has come from the extension, with ranges.
+    let all = &wb.sheets[1].data.conditional;
+    assert_eq!(all.len(), 20);
+    let boxes = all.iter().find_map(|cf| match &cf.rules[0].condition {
+        Condition::IconSet(s) if s.name == "5Boxes" => Some((cf.ranges.clone(), s.clone())),
+        _ => None,
+    });
+    let (ranges, boxes) = boxes.unwrap();
+    assert_eq!(ranges, vec![CellRange::parse("U2:U6").unwrap()]);
+    assert_eq!(boxes.thresholds[4], (Threshold::Percent("80".into()), true));
+}

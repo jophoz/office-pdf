@@ -795,6 +795,45 @@ a 15 repetem três delas a 30 pt.
 Conversor: 0,9767 neste caso; a diferença é de 1 px na borda de cima ou
 de baixo de algumas barras (o arredondamento das linhas).
 
+## Conjuntos de ícones
+
+Caso `xlsx/probe-icon-sets` (Calibri 11): na planilha "Regras", uma regra
+por coluna sobre 1 a 10 (setas, semáforo, símbolos, quartos, só o ícone,
+invertido, limites numéricos 4 (≥) e 8 (>), valores centralizados, com
+vazio e texto, alinhados à esquerda), três linhas de 30 pt alinhadas em
+baixo, no meio e em cima, e uma célula por fonte (Calibri 8 a 48, Arial
+11, Times New Roman 20, Cambria 11, Calibri negrito); na "Todos", os 20
+conjuntos sobre 1 a 5.
+
+- **Gravação**: `iconSet` com o nome do conjunto (sem ele,
+  `3TrafficLights1`), `showValue`, `reverse` e um `cfvo` por ícone, com
+  `gte="0"` quando o limite é "maior que". Os conjuntos do Excel 2010
+  (`3Stars`, `3Triangles`, `5Boxes`) e os de ícones escolhidos um a um
+  (`x14:cfIcon`) só existem no `extLst`, com o intervalo em `xm:sqref` e
+  os valores em `xm:f`.
+- **Escolha**: o ícone do maior limite que o número alcança; os
+  percentuais são do intervalo entre o menor e o maior número (33 e 67 em
+  1..10: 1–3, 4–7, 8–10). Só números têm ícone.
+- **Desenho**: o Excel imprime cada ícone como um bitmap 24 × 24 com
+  máscara; aqui são vetores próprios com as mesmas cores de preenchimento
+  e contorno (vermelho D65532/9D371B, amarelo EAC282/A4802B, verde
+  68A490/326F5B, cinza 808080/646262, azul 4A7DB1/335F8C …).
+- **Tamanho**: o lado do ícone é o tamanho impresso da fonte da célula em
+  pixels de 600 dpi mais 8 (Calibri 8 → 75 px, 11 → 100, 14 → 125, 20 →
+  175, 28 → 241, 48 → 408; Arial, Times e Cambria iguais).
+- **Lugar**: a base do ícone fica na descendente da fonte, abaixo da
+  baseline da primeira linha, qualquer que seja o alinhamento vertical
+  (Calibri 11: 25 px; Arial e Cambria 11: 20 px). A esquerda fica
+  `0,125·f − 3` px para dentro da célula, com `f` os pixels da fonte
+  (ajuste sobre os seis tamanhos de Calibri; erro até 1 px). O texto
+  alinhado à esquerda começa depois do ícone (margem + lado); à direita e
+  centralizado não se move (o centro é o da célula inteira), e um número
+  largo passa por cima do ícone. `showValue="0"` esconde o valor e deixa
+  o ícone.
+
+Conversor: 0,8892 neste caso; a diferença é o desenho dos ícones
+(vetores contra os bitmaps do Excel), não o lugar.
+
 ## Texto girado
 
 Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°

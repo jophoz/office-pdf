@@ -114,8 +114,12 @@ pub enum Threshold {
 }
 
 impl Threshold {
+    /// A `cfvo`; Excel 2010's (`x14:cfvo`) keep the value in `xm:f`.
     fn parse(node: El) -> Option<Self> {
-        let val = || attr(node, "val").unwrap_or("").to_string();
+        let val = || match child(node, "f") {
+            Some(f) => text(f).trim().to_string(),
+            None => attr(node, "val").unwrap_or("").to_string(),
+        };
         Some(match attr(node, "type")? {
             "min" => Self::Min,
             "max" => Self::Max,
@@ -163,9 +167,10 @@ pub enum Condition {
     /// Thresholds and their colours, low to high.
     ColorScale(Vec<(Threshold, Color)>),
     DataBar(Box<DataBar>),
+    IconSet(Box<IconSet>),
     /// A formula; true when it is.
     Expression(String),
-    /// A rule not read (icon sets, time periods).
+    /// A rule not read (time periods and the rest).
     Other,
 }
 
@@ -240,6 +245,7 @@ impl Rule {
                 }
                 Condition::DataBar(Box::new(bar))
             }
+            "iconSet" => Condition::IconSet(Box::new(IconSet::parse(child(node, "iconSet")?)?)),
             "expression" => Condition::Expression(formulas.into_iter().next()?),
             _ => Condition::Other,
         };
@@ -373,6 +379,84 @@ impl DataBar {
         }
         self.right_to_left = attr(x, "direction") == Some("rightToLeft");
     }
+}
+
+/// An icon set rule: the icon for the highest threshold a number reaches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconSet {
+    /// As written: `3Arrows` … `5Boxes`, `NoIcons`.
+    pub name: String,
+    /// From the first (any number) up, each with whether reaching it
+    /// means at least (`gte`, the default) or past it.
+    pub thresholds: Vec<(Threshold, bool)>,
+    pub show_value: bool,
+    /// The icons in the opposite order.
+    pub reverse: bool,
+    /// Excel 2010's chosen icons (`x14:cfIcon`), one per threshold:
+    /// set and index.
+    pub icons: Vec<(String, u32)>,
+}
+
+impl IconSet {
+    fn parse(node: El) -> Option<Self> {
+        let thresholds: Vec<(Threshold, bool)> = children(node, "cfvo")
+            .filter_map(|c| Some((Threshold::parse(c)?, bool_attr(c, "gte").unwrap_or(true))))
+            .collect();
+        if !(2..=5).contains(&thresholds.len()) {
+            return None;
+        }
+        let icons: Vec<(String, u32)> = children(node, "cfIcon")
+            .map(|c| {
+                (
+                    attr(c, "iconSet").unwrap_or("NoIcons").to_string(),
+                    u32_attr(c, "iconId").unwrap_or(0),
+                )
+            })
+            .collect();
+        Some(Self {
+            name: attr(node, "iconSet")
+                .unwrap_or("3TrafficLights1")
+                .to_string(),
+            thresholds,
+            show_value: bool_attr(node, "showValue").unwrap_or(true),
+            reverse: bool_attr(node, "reverse").unwrap_or(false),
+            icons: if bool_attr(node, "custom").unwrap_or(false) {
+                icons
+            } else {
+                Vec::new()
+            },
+        })
+    }
+}
+
+/// The rules that only an Excel 2010 extension holds, with their ranges
+/// (`xm:sqref`): icon sets that Excel 2007 lacks (`3Stars`, `3Triangles`,
+/// `5Boxes`) or with icons of their own.
+pub(crate) fn extension_formats(root: El) -> Vec<ConditionalFormat> {
+    let mut formats = Vec::new();
+    let lists = child(root, "extLst")
+        .into_iter()
+        .flat_map(|l| children(l, "ext"));
+    for ext in lists {
+        for cfs in children(ext, "conditionalFormattings") {
+            for cf in children(cfs, "conditionalFormatting") {
+                let ranges: Vec<CellRange> = child(cf, "sqref")
+                    .map(text)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(CellRange::parse)
+                    .collect();
+                let rules: Vec<Rule> = children(cf, "cfRule")
+                    .filter(|r| attr(*r, "type") == Some("iconSet"))
+                    .filter_map(|r| Rule::parse(r, &HashMap::new()))
+                    .collect();
+                if !ranges.is_empty() && !rules.is_empty() {
+                    formats.push(ConditionalFormat { ranges, rules });
+                }
+            }
+        }
+    }
+    formats
 }
 
 /// A worksheet's Excel 2010 conditional rules (`extLst` …

@@ -4,20 +4,21 @@
 //! as for any other (`xlsx/probe-conditional`, docs/MEASUREMENTS.md
 //! "Formatação condicional").
 //!
-//! Data bars are not a format: they come out per cell beside the workbook
-//! ([`Bar`], `xlsx/probe-data-bars`, "Barras de dados").
+//! Data bars and icons are not a format: they come out per cell beside the
+//! workbook ([`Bar`], `xlsx/probe-data-bars`, "Barras de dados"; [`Icon`],
+//! `xlsx/probe-icon-sets`, "Conjuntos de ícones").
 //!
 //! Read: comparisons with a number, a text or a cell (`cellIs`), text that
 //! contains, begins or ends with another, blanks, errors, duplicates,
-//! top and bottom ranks, averages, colour scales and data bars. Formulas
-//! (`expression`), icon sets and time periods are not applied.
+//! top and bottom ranks, averages, colour scales, data bars and icon sets.
+//! Formulas (`expression`) and time periods are not applied.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use drawingml::Theme;
 use xlsx::conditional::{
-    AxisPosition, Condition, ConditionalFormat, DataBar, Dxf, Operator, Rule, Threshold,
+    AxisPosition, Condition, ConditionalFormat, DataBar, Dxf, IconSet, Operator, Rule, Threshold,
 };
 use xlsx::sheet::SheetData;
 use xlsx::styles::{Color, ColorKind, Edge, Fill, Pattern};
@@ -61,21 +62,45 @@ pub struct Bar {
     pub show_value: bool,
 }
 
+/// An icon in a cell: one of a set's, as Excel names the set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Icon {
+    pub set: String,
+    pub index: u32,
+    /// The cell's value shows beside the icon.
+    pub show_value: bool,
+}
+
+/// What the rules draw in a sheet's cells besides their formats.
+#[derive(Clone, Debug, Default)]
+pub struct Marks {
+    pub bars: BTreeMap<CellRef, Bar>,
+    pub icons: BTreeMap<CellRef, Icon>,
+}
+
+impl Marks {
+    /// Whether the cell's value is hidden by a bar or an icon rule.
+    pub fn hides_value(&self, at: CellRef) -> bool {
+        self.bars.get(&at).is_some_and(|b| !b.show_value)
+            || self.icons.get(&at).is_some_and(|i| !i.show_value)
+    }
+}
+
 /// The workbook with its conditional formats laid into the cells' own,
-/// and the data bars of each sheet (by index).
+/// and the bars and icons of each sheet (by index).
 pub struct Applied<'a> {
     pub wb: Cow<'a, Workbook>,
-    pub bars: HashMap<usize, BTreeMap<CellRef, Bar>>,
+    pub marks: HashMap<usize, Marks>,
 }
 
 /// The workbook with its conditional formatting applied to the cells'
 /// formats; borrowed as is when no sheet has any.
 pub fn apply(wb: &Workbook) -> Applied<'_> {
-    let mut bars = HashMap::new();
+    let mut marks = HashMap::new();
     if wb.sheets.iter().all(|s| s.data.conditional.is_empty()) {
         return Applied {
             wb: Cow::Borrowed(wb),
-            bars,
+            marks,
         };
     }
     let mut out = wb.clone();
@@ -84,9 +109,9 @@ pub fn apply(wb: &Workbook) -> Applied<'_> {
         if out.sheets[i].data.conditional.is_empty() {
             continue;
         }
-        let (overlays, sheet_bars) = sheet_overlays(&out.sheets[i].data, &wb.styles, &wb.theme);
-        if !sheet_bars.is_empty() {
-            bars.insert(i, sheet_bars);
+        let (overlays, sheet_marks) = sheet_overlays(&out.sheets[i].data, &wb.styles, &wb.theme);
+        if !sheet_marks.bars.is_empty() || !sheet_marks.icons.is_empty() {
+            marks.insert(i, sheet_marks);
         }
         for (at, overlay) in overlays {
             let base = base_style(&out.sheets[i].data, at);
@@ -113,7 +138,7 @@ pub fn apply(wb: &Workbook) -> Applied<'_> {
     }
     Applied {
         wb: Cow::Owned(out),
-        bars,
+        marks,
     }
 }
 
@@ -274,15 +299,15 @@ fn format_number(n: f64) -> String {
 }
 
 /// The cells of a sheet the rules change, with what they change, and the
-/// cells' data bars.
+/// cells' bars and icons.
 fn sheet_overlays(
     sheet: &SheetData,
     styles: &Styles,
     theme: &Theme,
-) -> (BTreeMap<CellRef, Overlay>, BTreeMap<CellRef, Bar>) {
-    let mut bars = BTreeMap::new();
+) -> (BTreeMap<CellRef, Overlay>, Marks) {
+    let mut marks = Marks::default();
     let Some(bounds) = stored_bounds(sheet) else {
-        return (BTreeMap::new(), bars);
+        return (BTreeMap::new(), marks);
     };
     // Every rule with the cells it applies to, by priority.
     let mut rules: Vec<(&Rule, &ConditionalFormat)> = sheet
@@ -315,7 +340,11 @@ fn sheet_overlays(
                 Effect::Color(rgb) => overlays.entry(at).or_default().take_color(rgb),
                 // The first bar rule of a cell draws its bar.
                 Effect::Bar(bar) => {
-                    bars.entry(at).or_insert(bar);
+                    marks.bars.entry(at).or_insert(bar);
+                }
+                // The first icon rule of a cell draws its icon.
+                Effect::Icon(icon) => {
+                    marks.icons.entry(at).or_insert(icon);
                 }
             }
             if rule.stop_if_true {
@@ -324,7 +353,7 @@ fn sheet_overlays(
         }
     }
     overlays.retain(|_, o| !o.is_empty());
-    (overlays, bars)
+    (overlays, marks)
 }
 
 /// The rectangle of the cells the sheet stores.
@@ -388,6 +417,7 @@ enum Effect {
     Dxf,
     Color([u8; 3]),
     Bar(Bar),
+    Icon(Icon),
 }
 
 /// A rule ready to test cells: what it needs of the whole range worked
@@ -413,6 +443,47 @@ enum Test<'r> {
     },
     Scale(Vec<(f64, [u8; 3])>),
     Bars(BarScale),
+    Icons(IconScale<'r>),
+}
+
+/// An icon set rule worked out over its cells: each threshold's value.
+struct IconScale<'r> {
+    set: &'r IconSet,
+    thresholds: Vec<(f64, bool)>,
+}
+
+impl IconScale<'_> {
+    /// The icon of a number: the highest threshold it reaches.
+    fn icon(&self, value: &Value) -> Option<Icon> {
+        let Value::Number(n) = value else {
+            return None;
+        };
+        let reached = self
+            .thresholds
+            .iter()
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find(|(_, (t, gte))| if *gte { n >= t } else { n > t })
+            .map_or(0, |(i, _)| i);
+        let count = self.thresholds.len();
+        let (set, index) = match self.set.icons.get(reached) {
+            Some((set, index)) => (set.clone(), *index),
+            None => {
+                let index = if self.set.reverse {
+                    count - 1 - reached
+                } else {
+                    reached
+                };
+                (self.set.name.clone(), index as u32)
+            }
+        };
+        Some(Icon {
+            set,
+            index,
+            show_value: self.set.show_value,
+        })
+    }
 }
 
 /// A data bar rule worked out over its cells.
@@ -677,6 +748,35 @@ impl<'r> Test<'r> {
                 v.sort_by(f64::total_cmp);
                 Test::Bars(BarScale::new(bar, origin, sheet, &v, styles, theme)?)
             }
+            Condition::IconSet(set) => {
+                let mut v = numbers();
+                if v.is_empty() {
+                    return None;
+                }
+                v.sort_by(f64::total_cmp);
+                let (min, max) = (v[0], v[v.len() - 1]);
+                let mut thresholds = Vec::new();
+                for (threshold, gte) in &set.thresholds {
+                    let at = match threshold {
+                        Threshold::Min | Threshold::AutoMin => min,
+                        Threshold::Max | Threshold::AutoMax => max,
+                        Threshold::Number(s) | Threshold::Formula(s) => {
+                            match operand(s, origin, origin, sheet)? {
+                                Value::Number(n) => n,
+                                _ => return None,
+                            }
+                        }
+                        Threshold::Percent(s) => {
+                            min + (max - min) * parse_number(s)?.clamp(0.0, 100.0) / 100.0
+                        }
+                        Threshold::Percentile(s) => {
+                            percentile(&v, parse_number(s)?.clamp(0.0, 100.0) / 100.0)
+                        }
+                    };
+                    thresholds.push((at, *gte));
+                }
+                Test::Icons(IconScale { set, thresholds })
+            }
             Condition::Expression(_) | Condition::Other => return None,
         })
     }
@@ -759,6 +859,7 @@ impl<'r> Test<'r> {
                 return Some(Effect::Color(scale_color(scale, *n)));
             }
             Test::Bars(scale) => return scale.bar(value).map(Effect::Bar),
+            Test::Icons(scale) => return scale.icon(value).map(Effect::Icon),
         };
         hit.then_some(Effect::Dxf)
     }
@@ -936,6 +1037,42 @@ mod tests {
             &Theme::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn icons_take_the_highest_threshold_reached() {
+        // probe-icon-sets, column H: 1..10 with 4 (>=) and 8 (>).
+        let set = IconSet {
+            name: "3Arrows".into(),
+            thresholds: vec![
+                (Threshold::Percent("0".into()), true),
+                (Threshold::Number("4".into()), true),
+                (Threshold::Number("8".into()), false),
+            ],
+            show_value: true,
+            reverse: false,
+            icons: Vec::new(),
+        };
+        let scale = IconScale {
+            set: &set,
+            thresholds: vec![(1.0, true), (4.0, true), (8.0, false)],
+        };
+        let index = |n: f64| scale.icon(&Value::Number(n)).unwrap().index;
+        assert_eq!(
+            (index(3.0), index(4.0), index(8.0), index(9.0)),
+            (0, 1, 1, 2)
+        );
+        assert!(scale.icon(&Value::Text("x".into())).is_none());
+        // Reversed, the order of the icons turns.
+        let reversed = IconSet {
+            reverse: true,
+            ..set.clone()
+        };
+        let scale = IconScale {
+            set: &reversed,
+            ..scale
+        };
+        assert_eq!(scale.icon(&Value::Number(9.0)).unwrap().index, 0);
     }
 
     #[test]
