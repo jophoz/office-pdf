@@ -3,7 +3,7 @@
 //! `xlsx/probe-cells` (docs/MEASUREMENTS.md, "Desenho das células").
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use drawingml::{ImageEmbedder, Theme};
@@ -12,6 +12,7 @@ use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
+use pdf_out::shading::{AxialGradient, GradientFunction, write_axial_pattern};
 use pdf_writer::types::ColorSpaceOperand;
 use pdf_writer::{Name, Ref};
 use text_layout::{Align, BreakRules, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
@@ -24,6 +25,7 @@ use xlsx::styles::{
 use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
 
 use crate::color::{self, Role};
+use crate::conditional::Bar;
 use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
@@ -679,7 +681,8 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let deadline = Deadline::new(options.timeout);
     // Conditional formats become the cells' own.
     let applied = crate::conditional::apply(wb);
-    let wb: &Workbook = &applied;
+    let wb: &Workbook = &applied.wb;
+    let no_bars = BTreeMap::new();
     let normal_font = wb.styles.normal_font();
     let normal = normal_font
         .map(|f| font_name(f, &wb.theme, &wb.theme.minor))
@@ -915,9 +918,11 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             normal: normal.clone(),
             scale: layout.scale,
         };
+        let bars = applied.bars.get(i).unwrap_or(&no_bars);
         for page in &layout.pages {
             deadline.check()?;
             let page_tiles = RefCell::new(BTreeSet::new());
+            let gradients = RefCell::new(Vec::new());
             let mut content = Content::new();
             content.save_state();
             let stretch = device_stretch(
@@ -925,14 +930,15 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 page.height,
                 sheet.print_options.horizontal_centered,
             );
-            content.transform([
+            let page_matrix = [
                 stretch.0,
                 0.0,
                 0.0,
                 stretch.1,
                 0.0,
                 page.height * (1.0 - stretch.1),
-            ]);
+            ];
+            content.transform(page_matrix);
             for (b, block) in page.blocks.iter().enumerate() {
                 // Pictures print with the body, not in repeated titles.
                 let body = b + 1 == page.blocks.len();
@@ -951,6 +957,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     stretch,
                     tiles: &tiles,
                     page_tiles: &page_tiles,
+                    bars,
+                    page_matrix,
+                    gradients: &gradients,
                 };
                 drawer.draw(&mut content);
             }
@@ -993,6 +1002,13 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 };
                 if let Some(r) = r {
                     page_resources.patterns.push((tile_resource(t), r));
+                }
+            }
+            for (g, gradient) in gradients.borrow().iter().enumerate() {
+                if let Some(r) =
+                    doc.with_parts(|pdf, alloc| write_axial_pattern(pdf, alloc, gradient))
+                {
+                    page_resources.patterns.push((gradient_resource(g), r));
                 }
             }
             doc.add_page([page.width, page.height], content, &page_resources);
@@ -1171,12 +1187,37 @@ struct PageDrawer<'a> {
     /// The document's pattern tiles, and the ones this page names.
     tiles: &'a RefCell<Vec<Tile>>,
     page_tiles: &'a RefCell<BTreeSet<usize>>,
+    /// The sheet's data bars.
+    bars: &'a BTreeMap<CellRef, Bar>,
+    /// The page's transformation before the blocks' own.
+    page_matrix: [f32; 6],
+    /// The page's gradients, in the page's default space.
+    gradients: &'a RefCell<Vec<AxialGradient>>,
 }
 
 /// The resource name of the document's `i`th pattern tile.
 fn tile_resource(i: usize) -> String {
     format!("Xp{i}")
 }
+
+/// The resource name of a page's `i`th gradient.
+fn gradient_resource(i: usize) -> String {
+    format!("Xg{i}")
+}
+
+/// Data bars, in printer pixels at 100 % (`xlsx/probe-data-bars`): the bar
+/// keeps this far from the cell's left and right edges, from its top and
+/// from its bottom.
+const BAR_SIDE: f32 = 12.0;
+const BAR_TOP: f32 = 11.0;
+const BAR_BOTTOM: f32 = 21.0;
+/// The width of the axis and of a bar's border.
+const BAR_LINE: f32 = 8.0;
+/// The axis's dashes, from the page's first row down: a gap, then a dash.
+const AXIS_GAP: f32 = 8.0;
+const AXIS_DASH: f32 = 24.0;
+/// The tip of a gradient bar: its colour this far toward white.
+const BAR_TIP_LIGHT: f64 = 0.85;
 
 impl PageDrawer<'_> {
     fn col_w(&self, c: u32) -> f32 {
@@ -1247,6 +1288,7 @@ impl PageDrawer<'_> {
         content.clip_nonzero();
         content.end_path();
         self.draw_fills(content);
+        self.draw_bars(content);
         self.draw_text(content);
         if self.sheet.print_options.grid_lines {
             self.draw_gridlines(content);
@@ -1386,6 +1428,123 @@ impl PageDrawer<'_> {
         }
     }
 
+    /// The cells' data bars: the bar, its border and the axis, inside the
+    /// cell's margins.
+    fn draw_bars(&self, content: &mut Content) {
+        if self.bars.is_empty() {
+            return;
+        }
+        let r = self.block.range;
+        for row in r.first.row..=r.last.row {
+            if self.row_h(row) <= 0.0 {
+                continue;
+            }
+            let in_row = self
+                .bars
+                .range(CellRef::new(row, r.first.col)..=CellRef::new(row, r.last.col));
+            for (&at, bar) in in_row {
+                if self.col_w(at.col) <= 0.0 || self.merge(at).is_some_and(|m| m.first != at) {
+                    continue;
+                }
+                self.draw_bar(content, at, bar);
+            }
+        }
+    }
+
+    fn draw_bar(&self, content: &mut Content, at: CellRef, bar: &Bar) {
+        let (x, y, w, h) = self.rect(at);
+        let left = x + BAR_SIDE * PX;
+        let inside = w - 2.0 * BAR_SIDE * PX;
+        let top = y + BAR_TOP * PX;
+        let height = h - (BAR_TOP + BAR_BOTTOM) * PX;
+        if inside <= 0.0 {
+            return;
+        }
+        let axis_x = left + bar.origin as f32 * inside;
+        let mut from = axis_x;
+        if bar.axis.is_some() && bar.length != 0.0 {
+            from += BAR_LINE / 2.0 * PX * bar.length.signum() as f32;
+        }
+        let tip = (from + bar.length as f32 * inside).clamp(left, left + inside);
+        let (x0, x1) = (from.min(tip), from.max(tip));
+        if height > 0.0 && x1 - x0 > 0.0 && (tip - from) * bar.length as f32 > 0.0 {
+            if bar.gradient {
+                let light = bar
+                    .fill
+                    .map(|c| c + ((255.0 - f64::from(c)) * BAR_TIP_LIGHT) as u8);
+                let block = [
+                    self.scale,
+                    0.0,
+                    0.0,
+                    self.scale,
+                    self.block.origin.0,
+                    self.block.origin.1,
+                ];
+                let flip = [1.0, 0.0, 0.0, -1.0, 0.0, 0.0];
+                let matrix =
+                    pdf_out::canvas::concat(pdf_out::canvas::concat(flip, block), self.page_matrix);
+                let unit = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+                let mut gradients = self.gradients.borrow_mut();
+                gradients.push(AxialGradient {
+                    coords: [from, top, tip, top],
+                    matrix,
+                    function: GradientFunction::Stops(vec![
+                        (0.0, unit(bar.fill)),
+                        (1.0, unit(light)),
+                    ]),
+                });
+                let name = gradient_resource(gradients.len() - 1);
+                content.save_state();
+                content.set_fill_color_space(ColorSpaceOperand::Pattern);
+                content.set_fill_pattern([], Name(name.as_bytes()));
+                content.rect(x0, top, x1 - x0, height);
+                content.fill_nonzero();
+                content.restore_state();
+            } else {
+                set_fill(content, bar.fill);
+                content.rect(x0, top, x1 - x0, height);
+                content.fill_nonzero();
+            }
+            if let Some(border) = bar.border {
+                let line = BAR_LINE * PX;
+                set_fill(content, border);
+                content.rect(x0, top, x1 - x0, height);
+                if x1 - x0 > 2.0 * line && height > 2.0 * line {
+                    content.rect(
+                        x0 + line,
+                        top + line,
+                        x1 - x0 - 2.0 * line,
+                        height - 2.0 * line,
+                    );
+                }
+                content.fill_even_odd();
+            }
+        }
+        if let Some(color) = bar.axis {
+            // Dashes in step down the page, cut at the cell's top and bottom.
+            set_fill(content, color);
+            let pitch = (AXIS_GAP + AXIS_DASH) * PX;
+            let mut k = (y / pitch).floor();
+            loop {
+                let start = (k * pitch + AXIS_GAP * PX).max(y);
+                let end = ((k + 1.0) * pitch).min(y + h);
+                if start >= y + h {
+                    break;
+                }
+                if end > start {
+                    content.rect(
+                        axis_x - BAR_LINE / 2.0 * PX,
+                        start,
+                        BAR_LINE * PX,
+                        end - start,
+                    );
+                }
+                k += 1.0;
+            }
+            content.fill_nonzero();
+        }
+    }
+
     fn draw_text(&self, content: &mut Content) {
         let r = self.block.range;
         for row in r.first.row..=r.last.row {
@@ -1410,6 +1569,9 @@ impl PageDrawer<'_> {
                     continue;
                 }
                 if !self.reaches_block(*at) {
+                    continue;
+                }
+                if self.bars.get(at).is_some_and(|b| !b.show_value) {
                     continue;
                 }
                 let Some(shown) = self.ctx.shown(cell) else {

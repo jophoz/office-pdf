@@ -329,10 +329,13 @@ de gradiente.
 - Formatação condicional (`xlsx::conditional`, `xlsx_pdf::conditional`):
   faltam as regras por fórmula (`expression`, e operandos de `cellIs`
   que não sejam número, texto ou referência: pedem um avaliador de
-  fórmulas), barras de dados, conjuntos de ícones, períodos de data, as
-  regras do `extLst` (x14: barras de 2010, referências a outras
-  planilhas) e o desvio-padrão de `aboveAverage` (amostral, não medido). As margens sem `pageMargins` usam as
-  "Normais" do Excel sem medição (o Excel sempre grava o elemento).
+  fórmulas), conjuntos de ícones, períodos de data, as regras que só
+  existem no `extLst` (x14: referências a outras planilhas) e o
+  desvio-padrão de `aboveAverage` (amostral, não medido). As margens sem `pageMargins` usam as
+  "Normais" do Excel sem medição (o Excel sempre grava o elemento). Nas barras
+  de dados não se mediu a escala de impressão (as medidas em pixels
+  valem a 100 %), a barra com todos os valores iguais nem o
+  `minLength`/`maxLength` com eixo.
 
 - `text-layout`: tab stops (tab = um espaço), distribuição (`dist`), quebra CJK
   sem espaços com justificação, autofit/shrink e texto vertical. A entrelinha do

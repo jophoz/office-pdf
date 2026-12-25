@@ -329,8 +329,9 @@ impl SheetData {
         sheet.row_breaks = parse_breaks(root, "rowBreaks", MAX_ROWS);
         sheet.col_breaks = parse_breaks(root, "colBreaks", MAX_COLS);
         sheet.drawing_rel = child(root, "drawing").and_then(rel_id).map(str::to_string);
+        let extensions = crate::conditional::extension_rules(root);
         sheet.conditional = children(root, "conditionalFormatting")
-            .filter_map(crate::conditional::ConditionalFormat::parse)
+            .filter_map(|cf| crate::conditional::ConditionalFormat::parse(cf, &extensions))
             .collect();
         sheet
     }

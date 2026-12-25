@@ -2,8 +2,10 @@
 //! (`dxfs`) and a worksheet's `conditionalFormatting` rules, as written.
 //! Deciding which cells a rule takes is the drawing stage's job.
 
+use std::collections::HashMap;
+
 use crate::refs::CellRange;
-use crate::styles::{Border, Color, Fill, Pattern, Underline};
+use crate::styles::{Border, Color, ColorKind, Fill, Pattern, Underline};
 use crate::xml::{El, attr, bool_attr, child, children, i32_attr, text, u32_attr};
 
 /// The font changes of a differential format: only what it sets.
@@ -96,11 +98,15 @@ pub enum Operator {
     NotBetween,
 }
 
-/// A colour scale's threshold (`cfvo`).
+/// A colour scale's or a data bar's threshold (`cfvo`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Threshold {
     Min,
     Max,
+    /// A data bar's automatic ends: the lowest value but at most 0, the
+    /// highest but at least 0 (`x14:cfvo`).
+    AutoMin,
+    AutoMax,
     Number(String),
     Percent(String),
     Percentile(String),
@@ -113,6 +119,8 @@ impl Threshold {
         Some(match attr(node, "type")? {
             "min" => Self::Min,
             "max" => Self::Max,
+            "autoMin" => Self::AutoMin,
+            "autoMax" => Self::AutoMax,
             "num" => Self::Number(val()),
             "percent" => Self::Percent(val()),
             "percentile" => Self::Percentile(val()),
@@ -154,9 +162,10 @@ pub enum Condition {
     },
     /// Thresholds and their colours, low to high.
     ColorScale(Vec<(Threshold, Color)>),
+    DataBar(Box<DataBar>),
     /// A formula; true when it is.
     Expression(String),
-    /// A rule not read (data bars, icon sets, time periods).
+    /// A rule not read (icon sets, time periods).
     Other,
 }
 
@@ -171,7 +180,7 @@ pub struct Rule {
 }
 
 impl Rule {
-    fn parse(node: El) -> Option<Self> {
+    fn parse(node: El, extensions: &HashMap<&str, El>) -> Option<Self> {
         let formulas: Vec<String> = children(node, "formula").map(text).collect();
         let text_attr = || attr(node, "text").unwrap_or("").to_string();
         let condition = match attr(node, "type")? {
@@ -219,6 +228,18 @@ impl Rule {
                 }
                 Condition::ColorScale(stops)
             }
+            "dataBar" => {
+                let mut bar = DataBar::parse(child(node, "dataBar")?)?;
+                let ext = child(node, "extLst")
+                    .into_iter()
+                    .flat_map(|l| children(l, "ext"))
+                    .filter_map(|e| child(e, "id"))
+                    .find_map(|id| extensions.get(text(id).trim()));
+                if let Some(x14) = ext {
+                    bar.extend(*x14);
+                }
+                Condition::DataBar(Box::new(bar))
+            }
             "expression" => Condition::Expression(formulas.into_iter().next()?),
             _ => Condition::Other,
         };
@@ -239,12 +260,138 @@ pub struct ConditionalFormat {
 }
 
 impl ConditionalFormat {
-    pub(crate) fn parse(node: El) -> Option<Self> {
+    /// `extensions`: the worksheet's Excel 2010 rules by id
+    /// ([`extension_rules`]), which carry the rest of a data bar.
+    pub(crate) fn parse(node: El, extensions: &HashMap<&str, El>) -> Option<Self> {
         let ranges: Vec<CellRange> = attr(node, "sqref")?
             .split_whitespace()
             .filter_map(CellRange::parse)
             .collect();
-        let rules: Vec<Rule> = children(node, "cfRule").filter_map(Rule::parse).collect();
+        let rules: Vec<Rule> = children(node, "cfRule")
+            .filter_map(|r| Rule::parse(r, extensions))
+            .collect();
         (!ranges.is_empty() && !rules.is_empty()).then_some(Self { ranges, rules })
     }
+}
+
+/// Where a data bar's axis goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisPosition {
+    /// Between the negative and the positive values, when there are
+    /// negatives.
+    Automatic,
+    /// At the cell's middle.
+    Middle,
+    /// No axis: every bar grows from the start of the cell.
+    None,
+}
+
+/// A data bar rule: the main element's thresholds, colour and lengths, with
+/// what an Excel 2010 extension (`x14:dataBar`) adds. Without one, the
+/// defaults are those of Excel 2007's bars.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataBar {
+    pub min: Threshold,
+    pub max: Threshold,
+    pub color: Color,
+    /// The cell's value shows over the bar.
+    pub show_value: bool,
+    /// The shortest and longest bar, in percent of the cell.
+    pub min_length: u32,
+    pub max_length: u32,
+    pub gradient: bool,
+    pub border: Option<Color>,
+    /// Negative values' fill and border; None takes the positive ones.
+    pub negative_fill: Option<Color>,
+    pub negative_border: Option<Color>,
+    pub axis: AxisPosition,
+    pub axis_color: Color,
+    pub right_to_left: bool,
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color {
+        kind: ColorKind::Argb([0xFF, r, g, b]),
+        tint: 0.0,
+    }
+}
+
+impl DataBar {
+    fn parse(node: El) -> Option<Self> {
+        let mut cfvo = children(node, "cfvo").filter_map(Threshold::parse);
+        Some(Self {
+            min: cfvo.next()?,
+            max: cfvo.next()?,
+            color: child(node, "color").and_then(Color::parse)?,
+            show_value: bool_attr(node, "showValue").unwrap_or(true),
+            min_length: u32_attr(node, "minLength").unwrap_or(10).min(100),
+            max_length: u32_attr(node, "maxLength").unwrap_or(90).min(100),
+            gradient: true,
+            border: None,
+            negative_fill: None,
+            negative_border: None,
+            axis: AxisPosition::None,
+            axis_color: rgb(0, 0, 0),
+            right_to_left: false,
+        })
+    }
+
+    /// Lay an `x14:dataBar` over the main element's reading.
+    fn extend(&mut self, rule: El) {
+        let Some(x) = child(rule, "dataBar") else {
+            return;
+        };
+        let color = |name| child(x, name).and_then(Color::parse);
+        // Its thresholds keep their formulas in `xm:f`; the main element's
+        // `val` says the same, so only the automatic ends are taken.
+        let mut cfvo = children(x, "cfvo");
+        for slot in [&mut self.min, &mut self.max] {
+            if let Some(t) = cfvo.next().and_then(Threshold::parse)
+                && matches!(t, Threshold::AutoMin | Threshold::AutoMax)
+            {
+                *slot = t;
+            }
+        }
+        self.min_length = u32_attr(x, "minLength").unwrap_or(10).min(100);
+        self.max_length = u32_attr(x, "maxLength").unwrap_or(90).min(100);
+        self.gradient = bool_attr(x, "gradient").unwrap_or(true);
+        self.border = bool_attr(x, "border")
+            .unwrap_or(false)
+            .then(|| color("borderColor").unwrap_or(self.color));
+        self.negative_fill = (!bool_attr(x, "negativeBarColorSameAsPositive").unwrap_or(false))
+            .then(|| color("negativeFillColor").unwrap_or(rgb(255, 0, 0)));
+        self.negative_border = (!bool_attr(x, "negativeBarBorderColorSameAsPositive")
+            .unwrap_or(true))
+        .then(|| color("negativeBorderColor").unwrap_or(rgb(255, 0, 0)));
+        self.axis = match attr(x, "axisPosition") {
+            Some("middle") => AxisPosition::Middle,
+            Some("none") => AxisPosition::None,
+            _ => AxisPosition::Automatic,
+        };
+        if let Some(c) = color("axisColor") {
+            self.axis_color = c;
+        }
+        self.right_to_left = attr(x, "direction") == Some("rightToLeft");
+    }
+}
+
+/// A worksheet's Excel 2010 conditional rules (`extLst` …
+/// `x14:conditionalFormatting/x14:cfRule`) by their id.
+pub(crate) fn extension_rules<'a, 'i>(root: El<'a, 'i>) -> HashMap<&'a str, El<'a, 'i>> {
+    let mut rules = HashMap::new();
+    let lists = child(root, "extLst")
+        .into_iter()
+        .flat_map(|l| children(l, "ext"));
+    for ext in lists {
+        for cfs in children(ext, "conditionalFormattings") {
+            for cf in children(cfs, "conditionalFormatting") {
+                for rule in children(cf, "cfRule") {
+                    if let Some(id) = attr(rule, "id") {
+                        rules.insert(id.trim(), rule);
+                    }
+                }
+            }
+        }
+    }
+    rules
 }

@@ -203,6 +203,40 @@ fn conditional_formatting() {
     assert_eq!(stops[1].0, Threshold::Percentile("50".into()));
 }
 
+#[test]
+fn data_bars() {
+    use xlsx::conditional::{AxisPosition, Condition, DataBar, Threshold};
+    let wb = open("probe-data-bars");
+    let rules = &wb.sheets[0].data.conditional;
+    let bar = |i: usize| -> &DataBar {
+        match &rules[i].rules[0].condition {
+            Condition::DataBar(b) => b,
+            c => panic!("{c:?}"),
+        }
+    };
+    // The ribbon's bar: what the x14 extension adds over min and max.
+    let b = bar(0);
+    assert_eq!((&b.min, &b.max), (&Threshold::AutoMin, &Threshold::AutoMax));
+    assert_eq!((b.min_length, b.max_length, b.gradient), (0, 100, true));
+    assert_eq!(
+        b.border.unwrap().kind,
+        ColorKind::Argb([0xFF, 0x63, 0x8E, 0xC6])
+    );
+    assert_eq!(
+        b.negative_fill.unwrap().kind,
+        ColorKind::Argb([0xFF, 0xFF, 0, 0])
+    );
+    assert_eq!(b.axis, AxisPosition::Automatic);
+    // Solid, no border, no axis; numbers; the value hidden; right to left.
+    assert_eq!((bar(1).gradient, bar(1).border), (false, None));
+    assert_eq!(bar(1).axis, AxisPosition::None);
+    assert_eq!(bar(3).min, Threshold::Number("3".into()));
+    assert!(!bar(4).show_value);
+    assert!(bar(5).right_to_left);
+    assert_eq!(bar(7).axis, AxisPosition::Middle);
+    assert_eq!(bar(7).negative_fill, None);
+}
+
 fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in parts {

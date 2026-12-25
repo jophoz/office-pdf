@@ -4,15 +4,21 @@
 //! as for any other (`xlsx/probe-conditional`, docs/MEASUREMENTS.md
 //! "Formatação condicional").
 //!
+//! Data bars are not a format: they come out per cell beside the workbook
+//! ([`Bar`], `xlsx/probe-data-bars`, "Barras de dados").
+//!
 //! Read: comparisons with a number, a text or a cell (`cellIs`), text that
 //! contains, begins or ends with another, blanks, errors, duplicates,
-//! top and bottom ranks, averages and colour scales. Formulas
-//! (`expression`), data bars, icon sets and time periods are not applied.
+//! top and bottom ranks, averages, colour scales and data bars. Formulas
+//! (`expression`), icon sets and time periods are not applied.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
-use xlsx::conditional::{Condition, ConditionalFormat, Dxf, Operator, Rule, Threshold};
+use drawingml::Theme;
+use xlsx::conditional::{
+    AxisPosition, Condition, ConditionalFormat, DataBar, Dxf, Operator, Rule, Threshold,
+};
 use xlsx::sheet::SheetData;
 use xlsx::styles::{Color, ColorKind, Edge, Fill, Pattern};
 use xlsx::{Cell, CellRange, CellRef, CellValue, Styles, Workbook};
@@ -35,11 +41,42 @@ pub(crate) fn base_style(sheet: &SheetData, at: CellRef) -> u32 {
         .unwrap_or(0)
 }
 
+/// A data bar in a cell, in fractions of the cell's inside (the cell less
+/// its margins).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    /// Where the bar grows from: 0 the inside's left, 1 its right, or the
+    /// axis.
+    pub origin: f64,
+    /// The axis's colour when it is drawn at `origin`.
+    pub axis: Option<[u8; 3]>,
+    /// Rightward positive; with an axis it counts from the axis's edge,
+    /// and the bar stops at the cell's.
+    pub length: f64,
+    pub fill: [u8; 3],
+    /// From `fill` at the origin to its light tint at the tip.
+    pub gradient: bool,
+    pub border: Option<[u8; 3]>,
+    /// The cell's value shows over the bar.
+    pub show_value: bool,
+}
+
+/// The workbook with its conditional formats laid into the cells' own,
+/// and the data bars of each sheet (by index).
+pub struct Applied<'a> {
+    pub wb: Cow<'a, Workbook>,
+    pub bars: HashMap<usize, BTreeMap<CellRef, Bar>>,
+}
+
 /// The workbook with its conditional formatting applied to the cells'
 /// formats; borrowed as is when no sheet has any.
-pub fn apply(wb: &Workbook) -> Cow<'_, Workbook> {
+pub fn apply(wb: &Workbook) -> Applied<'_> {
+    let mut bars = HashMap::new();
     if wb.sheets.iter().all(|s| s.data.conditional.is_empty()) {
-        return Cow::Borrowed(wb);
+        return Applied {
+            wb: Cow::Borrowed(wb),
+            bars,
+        };
     }
     let mut out = wb.clone();
     let mut made: HashMap<String, u32> = HashMap::new();
@@ -47,7 +84,10 @@ pub fn apply(wb: &Workbook) -> Cow<'_, Workbook> {
         if out.sheets[i].data.conditional.is_empty() {
             continue;
         }
-        let overlays = sheet_overlays(&out.sheets[i].data, &wb.styles);
+        let (overlays, sheet_bars) = sheet_overlays(&out.sheets[i].data, &wb.styles, &wb.theme);
+        if !sheet_bars.is_empty() {
+            bars.insert(i, sheet_bars);
+        }
         for (at, overlay) in overlays {
             let base = base_style(&out.sheets[i].data, at);
             let key = format!("{base}|{overlay:?}");
@@ -71,7 +111,10 @@ pub fn apply(wb: &Workbook) -> Cow<'_, Workbook> {
                 });
         }
     }
-    Cow::Owned(out)
+    Applied {
+        wb: Cow::Owned(out),
+        bars,
+    }
 }
 
 /// What the rules that take a cell change in its format, the higher
@@ -230,10 +273,16 @@ fn format_number(n: f64) -> String {
     s.strip_suffix(".0").map_or(s.clone(), str::to_string)
 }
 
-/// The cells of a sheet the rules change, with what they change.
-fn sheet_overlays(sheet: &SheetData, styles: &Styles) -> BTreeMap<CellRef, Overlay> {
+/// The cells of a sheet the rules change, with what they change, and the
+/// cells' data bars.
+fn sheet_overlays(
+    sheet: &SheetData,
+    styles: &Styles,
+    theme: &Theme,
+) -> (BTreeMap<CellRef, Overlay>, BTreeMap<CellRef, Bar>) {
+    let mut bars = BTreeMap::new();
     let Some(bounds) = stored_bounds(sheet) else {
-        return BTreeMap::new();
+        return (BTreeMap::new(), bars);
     };
     // Every rule with the cells it applies to, by priority.
     let mut rules: Vec<(&Rule, &ConditionalFormat)> = sheet
@@ -246,7 +295,7 @@ fn sheet_overlays(sheet: &SheetData, styles: &Styles) -> BTreeMap<CellRef, Overl
     let mut stopped: std::collections::HashSet<CellRef> = Default::default();
     for (rule, cf) in rules {
         let cells = rule_cells(sheet, &cf.ranges, bounds);
-        let Some(test) = Test::new(rule, cf, sheet, &cells) else {
+        let Some(test) = Test::new(rule, cf, sheet, &cells, styles, theme) else {
             continue;
         };
         for &at in &cells {
@@ -257,14 +306,17 @@ fn sheet_overlays(sheet: &SheetData, styles: &Styles) -> BTreeMap<CellRef, Overl
             let Some(effect) = test.check(at, &value, sheet) else {
                 continue;
             };
-            let overlay = overlays.entry(at).or_default();
             match effect {
                 Effect::Dxf => {
                     if let Some(dxf) = rule.dxf.and_then(|d| styles.dxfs.get(d as usize)) {
-                        overlay.take_dxf(dxf);
+                        overlays.entry(at).or_default().take_dxf(dxf);
                     }
                 }
-                Effect::Color(rgb) => overlay.take_color(rgb),
+                Effect::Color(rgb) => overlays.entry(at).or_default().take_color(rgb),
+                // The first bar rule of a cell draws its bar.
+                Effect::Bar(bar) => {
+                    bars.entry(at).or_insert(bar);
+                }
             }
             if rule.stop_if_true {
                 stopped.insert(at);
@@ -272,7 +324,7 @@ fn sheet_overlays(sheet: &SheetData, styles: &Styles) -> BTreeMap<CellRef, Overl
         }
     }
     overlays.retain(|_, o| !o.is_empty());
-    overlays
+    (overlays, bars)
 }
 
 /// The rectangle of the cells the sheet stores.
@@ -335,6 +387,7 @@ fn rule_cells(sheet: &SheetData, ranges: &[CellRange], bounds: CellRange) -> Vec
 enum Effect {
     Dxf,
     Color([u8; 3]),
+    Bar(Bar),
 }
 
 /// A rule ready to test cells: what it needs of the whole range worked
@@ -359,6 +412,143 @@ enum Test<'r> {
         inclusive: bool,
     },
     Scale(Vec<(f64, [u8; 3])>),
+    Bars(BarScale),
+}
+
+/// A data bar rule worked out over its cells.
+struct BarScale {
+    /// The values at the bar's ends.
+    lo: f64,
+    hi: f64,
+    /// The axis's place (fraction of the inside) and the length of one
+    /// unit from it; None grows from the start, by `lengths` in percent.
+    axis: Option<(f64, f64)>,
+    lengths: (f64, f64),
+    fill: [u8; 3],
+    negative_fill: [u8; 3],
+    border: Option<[u8; 3]>,
+    negative_border: Option<[u8; 3]>,
+    axis_color: [u8; 3],
+    gradient: bool,
+    show_value: bool,
+    right_to_left: bool,
+}
+
+impl BarScale {
+    fn new(
+        bar: &DataBar,
+        origin: CellRef,
+        sheet: &SheetData,
+        sorted: &[f64],
+        styles: &Styles,
+        theme: &Theme,
+    ) -> Option<Self> {
+        let (min, max) = (*sorted.first()?, *sorted.last()?);
+        let end = |t: &Threshold| -> Option<f64> {
+            Some(match t {
+                Threshold::Min => min,
+                Threshold::Max => max,
+                Threshold::AutoMin => min.min(0.0),
+                Threshold::AutoMax => max.max(0.0),
+                Threshold::Number(s) | Threshold::Formula(s) => {
+                    match operand(s, origin, origin, sheet)? {
+                        Value::Number(n) => n,
+                        _ => return None,
+                    }
+                }
+                Threshold::Percent(s) => {
+                    min + (max - min) * parse_number(s)?.clamp(0.0, 100.0) / 100.0
+                }
+                Threshold::Percentile(s) => {
+                    percentile(sorted, parse_number(s)?.clamp(0.0, 100.0) / 100.0)
+                }
+            })
+        };
+        let lo = end(&bar.min)?;
+        let hi = end(&bar.max)?.max(lo);
+        let span = hi - lo;
+        let axis = match bar.axis {
+            AxisPosition::Middle => {
+                let reach = lo.abs().max(hi.abs());
+                Some((0.5, if reach > 0.0 { 0.5 / reach } else { 0.0 }))
+            }
+            AxisPosition::Automatic if lo < 0.0 => {
+                if hi > 0.0 {
+                    Some((-lo / span, 1.0 / span))
+                } else {
+                    Some((1.0, 1.0 / -lo))
+                }
+            }
+            _ => None,
+        };
+        let rgb = |c: &xlsx::styles::Color| {
+            crate::color::resolve(Some(c), crate::color::Role::Foreground, styles, theme)
+        };
+        let fill = rgb(&bar.color);
+        let border = bar.border.as_ref().map(rgb);
+        Some(Self {
+            lo,
+            hi,
+            axis,
+            lengths: (
+                f64::from(bar.min_length),
+                f64::from(bar.max_length.max(bar.min_length)),
+            ),
+            fill,
+            negative_fill: bar.negative_fill.as_ref().map_or(fill, rgb),
+            border,
+            negative_border: bar.negative_border.as_ref().map(rgb).or(border),
+            axis_color: rgb(&bar.axis_color),
+            gradient: bar.gradient,
+            show_value: bar.show_value,
+            right_to_left: bar.right_to_left,
+        })
+    }
+
+    /// The bar of a cell: a number's, or the bare axis in other cells.
+    fn bar(&self, value: &Value) -> Option<Bar> {
+        let n = match value {
+            Value::Number(n) => Some(n.clamp(self.lo, self.hi)),
+            _ if self.axis.is_some() => None,
+            _ => return None,
+        };
+        let v = n.unwrap_or(0.0);
+        let (origin, length) = match self.axis {
+            Some((at, unit)) => (at, v * unit),
+            None => {
+                let t = if self.hi > self.lo {
+                    (v - self.lo) / (self.hi - self.lo)
+                } else {
+                    0.0
+                };
+                let (short, long) = self.lengths;
+                (0.0, (short + t * (long - short)) / 100.0)
+            }
+        };
+        let negative = v < 0.0;
+        let (origin, length) = if self.right_to_left {
+            (1.0 - origin, -length)
+        } else {
+            (origin, length)
+        };
+        Some(Bar {
+            origin,
+            axis: self.axis.map(|_| self.axis_color),
+            length: if n.is_some() { length } else { 0.0 },
+            fill: if negative {
+                self.negative_fill
+            } else {
+                self.fill
+            },
+            gradient: self.gradient,
+            border: if negative {
+                self.negative_border
+            } else {
+                self.border
+            },
+            show_value: self.show_value || n.is_none(),
+        })
+    }
 }
 
 impl<'r> Test<'r> {
@@ -367,6 +557,8 @@ impl<'r> Test<'r> {
         cf: &ConditionalFormat,
         sheet: &SheetData,
         cells: &[CellRef],
+        styles: &Styles,
+        theme: &Theme,
     ) -> Option<Self> {
         let numbers = || -> Vec<f64> {
             cells
@@ -461,6 +653,8 @@ impl<'r> Test<'r> {
                     let at = match threshold {
                         Threshold::Min => min,
                         Threshold::Max => max,
+                        Threshold::AutoMin => min.min(0.0),
+                        Threshold::AutoMax => max.max(0.0),
                         Threshold::Number(s) | Threshold::Formula(s) => {
                             match operand(s, origin, origin, sheet)? {
                                 Value::Number(n) => n,
@@ -477,6 +671,11 @@ impl<'r> Test<'r> {
                     scale.push((at, argb(color)?));
                 }
                 Test::Scale(scale)
+            }
+            Condition::DataBar(bar) => {
+                let mut v = numbers();
+                v.sort_by(f64::total_cmp);
+                Test::Bars(BarScale::new(bar, origin, sheet, &v, styles, theme)?)
             }
             Condition::Expression(_) | Condition::Other => return None,
         })
@@ -559,6 +758,7 @@ impl<'r> Test<'r> {
                 };
                 return Some(Effect::Color(scale_color(scale, *n)));
             }
+            Test::Bars(scale) => return scale.bar(value).map(Effect::Bar),
         };
         hit.then_some(Effect::Dxf)
     }
@@ -703,6 +903,67 @@ fn scale_color(scale: &[(f64, [u8; 3])], n: f64) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scale(lo: f64, hi: f64, axis: AxisPosition) -> BarScale {
+        let bar = DataBar {
+            min: Threshold::Min,
+            max: Threshold::Max,
+            color: Color {
+                kind: ColorKind::Argb([0xFF, 0x63, 0x8E, 0xC6]),
+                tint: 0.0,
+            },
+            show_value: true,
+            min_length: 0,
+            max_length: 100,
+            gradient: true,
+            border: None,
+            negative_fill: None,
+            negative_border: None,
+            axis,
+            axis_color: Color {
+                kind: ColorKind::Argb([0xFF, 0, 0, 0]),
+                tint: 0.0,
+            },
+            right_to_left: false,
+        };
+        let sheet = SheetData::default();
+        BarScale::new(
+            &bar,
+            CellRef::new(0, 0),
+            &sheet,
+            &[lo, hi],
+            &Styles::default(),
+            &Theme::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bars_grow_from_the_lowest_value() {
+        // probe-data-bars, column C: 1..10, the lowest without a bar.
+        let s = scale(1.0, 10.0, AxisPosition::None);
+        assert_eq!(s.bar(&Value::Number(1.0)).unwrap().length, 0.0);
+        let b = s.bar(&Value::Number(4.0)).unwrap();
+        assert_eq!(b.origin, 0.0);
+        assert!((b.length - 1.0 / 3.0).abs() < 1e-12);
+        assert!(s.bar(&Value::Text("x".into())).is_none());
+    }
+
+    #[test]
+    fn bars_meet_at_the_axis() {
+        // Column D: -5..4, one unit a ninth of the cell either side of
+        // the axis at 5/9; column I: the axis at the middle, -5 filling
+        // the left half.
+        let s = scale(-5.0, 4.0, AxisPosition::Automatic);
+        let b = s.bar(&Value::Number(-1.0)).unwrap();
+        assert_eq!((b.origin, b.length), (5.0 / 9.0, -1.0 / 9.0));
+        assert!(b.axis.is_some());
+        // A blank in the range shows the axis alone.
+        assert_eq!(s.bar(&Value::Blank).unwrap().length, 0.0);
+        let s = scale(-5.0, 4.0, AxisPosition::Middle);
+        let b = s.bar(&Value::Number(-5.0)).unwrap();
+        assert_eq!((b.origin, b.length), (0.5, -0.5));
+    }
 
     #[test]
     fn scale_colours_cut_toward_the_lower_end() {

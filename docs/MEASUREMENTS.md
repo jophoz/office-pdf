@@ -753,6 +753,48 @@ preenchimentos com padrão.
 Conversor: 0,9664 neste caso; a 300 dpi diferem até 0,05 % dos pixels
 de cada página (antialiasing e a ponta das bordas).
 
+## Barras de dados
+
+Caso `xlsx/probe-data-bars` (Calibri 11): uma regra de barras por coluna
+sobre as linhas 2 a 11: a barra que a faixa de opções cria (gradiente azul
+com borda, mínimo e máximo automáticos, eixo automático, negativos em
+vermelho), sólida verde sem borda, −5..4, números 3 e 8, só a barra,
+direita para a esquerda, valores irregulares numa coluna três vezes mais
+larga, eixo no meio da célula, 0..9 com um vazio e um texto; as linhas 13
+a 15 repetem três delas a 30 pt.
+
+- **Gravação**: o `cfRule` do `dataBar` guarda os limites, a cor e
+  `showValue`; o resto vem no `x14:cfRule` do `extLst` da planilha, ligado
+  pelo `x14:id`: `minLength`/`maxLength` (o COM grava 0 e 100), `gradient`,
+  `border` e as cores da borda, dos negativos e do eixo, `axisPosition`,
+  `direction` e os limites automáticos (`autoMin`/`autoMax`). Sem a
+  extensão valem os padrões das barras do Excel 2007 (10 % a 90 %,
+  gradiente, sem eixo).
+- **Limites**: `min`/`max` são o menor e o maior número; os automáticos
+  são o menor mas no máximo 0 e o maior mas no mínimo 0 (1..10 começa do
+  0: o 1 tem barra). Só números têm barra; vazio e texto ficam sem ela.
+- **Geometria**, em pixels de impressora a 100 %: a área da barra fica a
+  12 px das bordas esquerda e direita da célula, 11 px abaixo do topo e
+  21 px acima da base (linha de 121 px → barra de 89; de 252 → 220). Sem
+  eixo, a barra cresce da esquerda (da direita em `rightToLeft`) por
+  `(v − mín)/(máx − mín)` da área (o mínimo sem barra).
+- **Eixo**: automático na posição de 0 entre os limites, ou no meio da
+  célula. A unidade é a área sobre `máx − mín` (no meio, a meia área
+  sobre o maior módulo); a barra mede `|v|` unidades a partir da borda do
+  eixo e para na da célula (em −5..4, o 4 encosta na direita e o −5 no
+  eixo). O eixo tem 8 px de largura, em traços de 24 px com intervalos de
+  8 px contados do topo da página (intervalo primeiro), em toda a altura
+  das células da regra (nas vazias e nas de texto também desenhamos, sem
+  medida).
+- **Cores**: o gradiente vai da cor da barra, na origem (o eixo ou a
+  borda), à cor clareada até a ponta: `c + trunc((255 − c)·0,85)` por
+  canal (638EC6 → E7EEF6, FF0000 → FFD8D8). A borda são 8 px por dentro
+  do retângulo da barra.
+- `showValue="0"` esconde o número da célula.
+
+Conversor: 0,9767 neste caso; a diferença é de 1 px na borda de cima ou
+de baixo de algumas barras (o arredondamento das linhas).
+
 ## Texto girado
 
 Caso `xlsx/probe-text-rotation` (Calibri 11): "Girado 123" de 90° a −90°
