@@ -3,7 +3,7 @@
 //! theme, a workbook's theme).
 
 use drawingml::pattern;
-use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin};
+use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix};
 
 use crate::paint::{Paint, Stroke};
 
@@ -25,6 +25,54 @@ pub trait Scheme {
             }
         })?;
         Some((rgba.rgb, rgba.alpha))
+    }
+
+    /// A style reference's colour, which stands for `phClr` in the theme
+    /// fill or line it picks.
+    fn reference_color(&self, color: Option<&Color>) -> Option<[u8; 3]> {
+        color
+            .and_then(|c| self.resolve(c, None))
+            .map(|(rgb, _)| rgb)
+    }
+
+    /// A shape's fill: its own, else the theme fill its style's `fillRef`
+    /// picks. `group` is what `a:grpFill` takes.
+    fn shape_fill(
+        &self,
+        own: Option<&Fill>,
+        style: Option<&ShapeStyle>,
+        matrix: &StyleMatrix,
+        group: Option<&Fill>,
+    ) -> Option<Paint> {
+        let reference = style.and_then(|s| s.fill.as_ref());
+        let placeholder = self.reference_color(reference.and_then(|r| r.color.as_ref()));
+        match own {
+            Some(fill) => self.paint(fill, placeholder, group),
+            None => {
+                let r = reference?;
+                self.paint(matrix.fill(r.index)?, placeholder, group)
+            }
+        }
+    }
+
+    /// A shape's outline: its own `a:ln` over the theme line its style's
+    /// `lnRef` picks.
+    fn shape_stroke(
+        &self,
+        own: Option<&Line>,
+        style: Option<&ShapeStyle>,
+        matrix: &StyleMatrix,
+    ) -> Option<Stroke> {
+        let reference = style.and_then(|s| s.line.as_ref());
+        let placeholder = self.reference_color(reference.and_then(|r| r.color.as_ref()));
+        let base = reference.and_then(|r| matrix.line(r.index));
+        let line: Line = match (own, base) {
+            (Some(own), Some(base)) => own.over(base),
+            (Some(own), None) => own.clone(),
+            (None, Some(base)) => base.clone(),
+            (None, None) => return None,
+        };
+        self.line_stroke(&line, placeholder)
     }
 
     fn paint(

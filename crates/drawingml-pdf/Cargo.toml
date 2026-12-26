@@ -11,3 +11,6 @@ drawingml.workspace = true
 pdf-out.workspace = true
 pdf-writer.workspace = true
 xlsx.workspace = true
+office-fonts.workspace = true
+text-layout.workspace = true
+log.workspace = true

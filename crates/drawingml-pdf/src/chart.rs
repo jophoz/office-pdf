@@ -51,13 +51,7 @@ use crate::colors::Scheme;
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::Placement;
 
-/// The application whose export a chart follows where Excel and
-/// PowerPoint differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum App {
-    PowerPoint,
-    Excel,
-}
+pub use crate::App;
 
 /// Excel's pie is this much shorter than the room left for it, when the
 /// height limits it (probe-charts, xlsx: 5.4 pt at 450 × 270 and at
@@ -283,12 +277,15 @@ struct Axes<'c> {
     categories_vertical: bool,
 }
 
+/// A point's value with its fill and outline.
+type Slice = (f64, Option<Paint>, Option<Stroke>);
+
 #[derive(Clone, Debug)]
 struct Pie<'c> {
     plot: &'c Plot,
     /// Each ring's points (one ring in a pie, a doughnut's series from the
     /// inside out), with their fills and outlines.
-    rings: Vec<Vec<(f64, Option<Paint>, Option<Stroke>)>>,
+    rings: Vec<Vec<Slice>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1827,7 +1824,7 @@ fn draw_pie(painter: &mut Painter, frame: &Frame, pie: &Pie, cx: f64, cy: f64, r
 fn draw_ring(
     painter: &mut Painter,
     frame: &Frame,
-    slices: &[(f64, Option<Paint>, Option<Stroke>)],
+    slices: &[Slice],
     (cx, cy): (f64, f64),
     (inner, r): (f64, f64),
     first: f64,

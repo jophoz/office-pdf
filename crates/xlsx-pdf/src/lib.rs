@@ -12,6 +12,7 @@ pub mod icons;
 pub mod page;
 pub mod pattern;
 pub mod render;
+pub mod shapes;
 
 pub use error::Error;
 pub use render::{Options, convert, render};

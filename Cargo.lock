@@ -342,8 +342,11 @@ name = "drawingml-pdf"
 version = "0.1.0"
 dependencies = [
  "drawingml",
+ "log",
+ "office-fonts",
  "pdf-out",
  "pdf-writer",
+ "text-layout",
  "xlsx",
 ]
 

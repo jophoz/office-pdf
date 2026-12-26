@@ -85,8 +85,18 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   pizza e rosca de várias séries, três tamanhos). Falta: a área de
   plotagem do Excel fica ~2 pt mais baixa em cima e mais alta embaixo
   (as distâncias medidas no PowerPoint escaladas para o texto de 9 pt
-  não bastam; precisa de mais tamanhos medidos), formas e grupos do
-  desenho.
+  não bastam; precisa de mais tamanhos medidos).
+- [x] **Formas das planilhas**: `xlsx::drawing` lê formas, conectores e
+  grupos (com as imagens dentro deles); o `xlsx-pdf` os pinta pelo
+  `drawingml-pdf` (o código das formas do PPTX), com a matriz de estilos
+  do tema da pasta, e o texto sai do `drawingml_pdf::text` (o texto em
+  caixa do PPTX, agora compartilhado) nas métricas do Excel: tamanhos e
+  linhas em pixels de 600 dpi. Caso `xlsx/probe-shapes` (formas padrão,
+  caixas de texto, linhas e setas, grupo, giro e espelho): o texto a
+  0,05 pt. Falta: o recorte de `vertOverflow="clip"`, a ordem entre
+  imagens e formas (as imagens saem por baixo), o texto em formas de
+  outras fontes do Excel (as fontes das formas entram uma segunda vez no
+  PDF, à parte das das células).
 - [x] **Linhas de grade impressas** (`printOptions gridLines`): 1 px de
   impressora, fora de mesclagens, bordas e células preenchidas, com a
   moldura de 8 px. Caso `xlsx/probe-print-gridlines`.
@@ -298,14 +308,13 @@ de gradiente.
   rich text de tamanhos diferentes e girado (não medidos); `fill` com
   quebra e em mesclagens (não medidos); títulos de linha e coluna impressos
   (`headings`); a linha de grade sob texto que transborda (não medido);
-  gráficos;
   o conflito entre bordas definidas nos dois lados (o Excel não grava);
   a borda de baixo de uma linha na página anterior, num corte entre
   linhas (na vertical, o Excel só desenha as bordas das células que
   imprime: `probe-fit-fill`, `probe-cells`; entre linhas não medido).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
-- Imagens no XLSX, a fazer: formas, gráficos, grupos (`grpSp`), imagens
+- Imagens no XLSX, a fazer: imagens
   de cabeçalho (`&G`), EMF/WMF/SVG; com área de impressão, uma imagem que
   passa dela usa as larguras sem arredondar à escala; imagens não se
   repetem nos títulos de impressão (não medido).

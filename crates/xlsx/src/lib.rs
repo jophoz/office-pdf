@@ -29,6 +29,7 @@ use std::io::{Read, Seek};
 use std::sync::Arc;
 
 use drawingml::Theme;
+use drawingml::props::StyleMatrix;
 use opc::{Limits, Package};
 
 pub use refs::{CellRange, CellRef};
@@ -70,6 +71,8 @@ pub struct Sheet {
     pub pictures: Vec<drawing::SheetPicture>,
     /// The printed charts of the drawing part.
     pub charts: Vec<drawing::SheetChart>,
+    /// The printed shapes, connectors and groups of the drawing part.
+    pub shapes: Vec<drawing::SheetShape>,
     /// Why the part could not be read, when it could not.
     pub error: Option<String>,
 }
@@ -90,6 +93,9 @@ pub struct Workbook {
     pub styles: Styles,
     /// The package's theme, or Office's defaults (no colours) without one.
     pub theme: Theme,
+    /// The theme's style matrix (`a:fmtScheme`), which shapes' style
+    /// references pick fills and outlines from.
+    pub theme_styles: StyleMatrix,
     pub shared_strings: Vec<Arc<RichText>>,
     pub defined_names: Vec<DefinedName>,
     /// Serial dates count from 1904-01-01 instead of 1899-12-30.
@@ -160,12 +166,12 @@ impl Workbook {
                 .collect(),
             None => Vec::new(),
         };
-        let theme = match related("theme") {
+        let (theme, theme_styles) = match related("theme") {
             Some(part) => pkg
                 .text(&part)?
-                .map(|xml| Theme::parse(&xml, None, None))
+                .map(|xml| (Theme::parse(&xml, None, None), StyleMatrix::parse(&xml)))
                 .unwrap_or_default(),
-            None => Theme::default(),
+            None => Default::default(),
         };
 
         let date1904 = child(root, "workbookPr")
@@ -196,6 +202,7 @@ impl Workbook {
                 drawing: None,
                 pictures: Vec::new(),
                 charts: Vec::new(),
+                shapes: Vec::new(),
                 error: None,
             };
             if kind == SheetKind::Worksheet {
@@ -223,6 +230,7 @@ impl Workbook {
             sheets,
             styles,
             theme,
+            theme_styles,
             shared_strings,
             defined_names,
             date1904,
@@ -335,6 +343,11 @@ fn read_sheet<R: Read + Seek>(
         }
         match drawing::read_charts(pkg, part) {
             Ok(charts) => sheet.charts = charts,
+            Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
+            Err(_) => {}
+        }
+        match drawing::read_shapes(pkg, part) {
+            Ok(shapes) => sheet.shapes = shapes,
             Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
             Err(_) => {}
         }

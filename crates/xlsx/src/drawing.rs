@@ -1,11 +1,17 @@
-//! A sheet's drawing part (`xl/drawings/drawingN.xml`): the pictures and
-//! charts and where they are anchored. Shapes and groups are not read yet.
+//! A sheet's drawing part (`xl/drawings/drawingN.xml`): the pictures,
+//! charts, shapes, connectors and groups, and where they are anchored.
+//!
+//! Each object keeps its place in the part (`order`): later ones draw
+//! over earlier ones. Colours stay unresolved: the converter resolves them
+//! through the workbook's theme.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
-use drawingml::Picture;
 use drawingml::chart::ChartSpace;
+use drawingml::props::{Fill, Line, ShapeStyle, Xfrm};
+use drawingml::text::TextBody;
+use drawingml::{Picture, ShapeGeometry, geometry_xml};
 use opc::Package;
 
 use crate::xml::{El, attr, child};
@@ -54,10 +60,65 @@ pub struct SheetPicture {
 
 #[derive(Clone, Debug)]
 pub struct SheetChart {
+    /// The anchor's place among the part's objects.
+    pub order: usize,
     pub name: String,
     pub anchor: Anchor,
     pub chart: ChartSpace,
 }
+
+/// What a shape's `spPr` and `xdr:style` say.
+#[derive(Clone, Debug, Default)]
+pub struct ShapeProps {
+    pub geometry: Option<ShapeGeometry>,
+    pub fill: Option<Fill>,
+    pub line: Option<Line>,
+    pub style: Option<ShapeStyle>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ShapeKind {
+    /// `xdr:sp`, with its text body.
+    Shape {
+        props: ShapeProps,
+        text: Option<Box<TextBody>>,
+    },
+    /// `xdr:cxnSp`.
+    Connector { props: ShapeProps },
+    /// `xdr:pic` inside a group (a picture of its own anchor is a
+    /// [`SheetPicture`]); None when its image does not read.
+    Picture {
+        props: ShapeProps,
+        picture: Option<Box<Picture>>,
+    },
+    /// `xdr:grpSp`: its fill is what `a:grpFill` children take.
+    Group {
+        fill: Option<Fill>,
+        children: Vec<DrawnShape>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct DrawnShape {
+    pub name: String,
+    /// `a:xfrm` in points; a group's children are placed in its child
+    /// space by theirs.
+    pub xfrm: Option<Xfrm>,
+    pub kind: ShapeKind,
+}
+
+/// A shape, connector or group with its own anchor.
+#[derive(Clone, Debug)]
+pub struct SheetShape {
+    /// The anchor's place among the part's objects.
+    pub order: usize,
+    pub anchor: Anchor,
+    pub shape: DrawnShape,
+}
+
+/// Groups nested deeper than this are left out, so a malicious file cannot
+/// exhaust the stack.
+const MAX_GROUP_DEPTH: usize = 32;
 
 const CHART_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 
@@ -76,13 +137,16 @@ pub fn read_charts<R: Read + Seek>(
     };
     let rels = pkg.relationships(part)?;
     let mut out = Vec::new();
-    for node in doc.root_element().children().filter(|n| n.is_element()) {
+    for (order, node) in doc
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+        .enumerate()
+    {
         let Some(anchor) = parse_anchor(node) else {
             continue;
         };
-        let printed = child(node, "clientData")
-            .and_then(|c| attr(c, "fPrintsWithSheet"))
-            .is_none_or(|v| v != "0" && v != "false");
+        let printed = prints(node);
         let Some(frame) = child(node, "graphicFrame") else {
             continue;
         };
@@ -116,6 +180,7 @@ pub fn read_charts<R: Read + Seek>(
             continue;
         };
         out.push(SheetChart {
+            order,
             name: nv
                 .and_then(|n| attr(n, "name"))
                 .unwrap_or_default()
@@ -194,6 +259,159 @@ pub fn read_pictures<R: Read + Seek>(
         });
     }
     Ok(out)
+}
+
+/// Whether an anchor prints with the sheet (`clientData @fPrintsWithSheet`).
+fn prints(anchor: El) -> bool {
+    child(anchor, "clientData")
+        .and_then(|c| attr(c, "fPrintsWithSheet"))
+        .is_none_or(|v| v != "0" && v != "false")
+}
+
+fn hidden(c_nv_pr: Option<El>) -> bool {
+    c_nv_pr
+        .and_then(|n| attr(n, "hidden"))
+        .is_some_and(|v| v == "1" || v == "true")
+}
+
+/// The printed shapes, connectors and groups of a drawing part. Hidden
+/// ones and those not printed with the sheet are left out; so are the
+/// hidden members of a group.
+pub fn read_shapes<R: Read + Seek>(
+    pkg: &Package<R>,
+    part: &str,
+) -> Result<Vec<SheetShape>, opc::Error> {
+    let Some(xml) = pkg.text(part)? else {
+        return Ok(Vec::new());
+    };
+    let Ok(doc) = opc::parse_xml(part, &xml) else {
+        return Ok(Vec::new());
+    };
+    let rels = pkg.relationships(part)?;
+    let mut media: HashMap<String, Option<Picture>> = HashMap::new();
+    let mut failure = None;
+    // A picture in a shape (a group's `xdr:pic`, a `blipFill`): the vector
+    // picture first, then its raster fallback.
+    let mut pictures = |fill: El| -> Option<Picture> {
+        for id in drawingml::picture::find_blip_embeds(fill) {
+            let Some(target) = rels
+                .iter()
+                .find(|r| r.id == id && !r.external)
+                .map(|r| r.target.clone())
+            else {
+                continue;
+            };
+            if !media.contains_key(&target) {
+                let p = match pkg.bytes(&target) {
+                    Ok(b) => b.and_then(Picture::from_bytes),
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                        None
+                    }
+                };
+                media.insert(target.clone(), p);
+            }
+            if let Some(p) = media.get(&target).cloned().flatten() {
+                return Some(p.with_blip_props(fill));
+            }
+        }
+        None
+    };
+    let mut out = Vec::new();
+    for (order, node) in doc
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+        .enumerate()
+    {
+        let Some(anchor) = parse_anchor(node) else {
+            continue;
+        };
+        if !prints(node) {
+            continue;
+        }
+        let Some(shape) = node
+            .children()
+            .filter(|n| n.is_element())
+            .filter(|n| matches!(n.tag_name().name(), "sp" | "cxnSp" | "grpSp"))
+            .find_map(|n| read_shape(n, &mut pictures, 0))
+        else {
+            continue;
+        };
+        out.push(SheetShape {
+            order,
+            anchor,
+            shape,
+        });
+    }
+    match failure {
+        Some(e @ opc::Error::TooLarge { .. }) => Err(e),
+        _ => Ok(out),
+    }
+}
+
+fn read_shape(
+    node: El,
+    pictures: &mut drawingml::props::PictureSource,
+    depth: usize,
+) -> Option<DrawnShape> {
+    let name = node.tag_name().name();
+    let (nv_name, pr_name) = match name {
+        "sp" => ("nvSpPr", "spPr"),
+        "cxnSp" => ("nvCxnSpPr", "spPr"),
+        "pic" => ("nvPicPr", "spPr"),
+        "grpSp" => ("nvGrpSpPr", "grpSpPr"),
+        _ => return None,
+    };
+    let c_nv_pr = child(node, nv_name).and_then(|n| child(n, "cNvPr"));
+    if hidden(c_nv_pr) {
+        return None;
+    }
+    let pr = child(node, pr_name);
+    let xfrm = pr.and_then(|p| child(p, "xfrm")).map(Xfrm::parse);
+    let kind = if name == "grpSp" {
+        if depth >= MAX_GROUP_DEPTH {
+            return None;
+        }
+        ShapeKind::Group {
+            fill: pr.and_then(|p| Fill::parse_in(p, pictures)),
+            children: node
+                .children()
+                .filter(|n| n.is_element())
+                .filter_map(|n| read_shape(n, pictures, depth + 1))
+                .collect(),
+        }
+    } else {
+        let props = ShapeProps {
+            geometry: pr.and_then(geometry_xml::parse_geometry),
+            fill: pr.and_then(|p| Fill::parse_in(p, pictures)),
+            line: pr
+                .and_then(|p| child(p, "ln"))
+                .map(|ln| Line::parse(ln, pictures)),
+            style: child(node, "style").map(ShapeStyle::parse),
+        };
+        match name {
+            "sp" => ShapeKind::Shape {
+                props,
+                text: child(node, "txBody").map(|t| Box::new(TextBody::parse(t))),
+            },
+            "cxnSp" => ShapeKind::Connector { props },
+            _ => ShapeKind::Picture {
+                props,
+                picture: child(node, "blipFill")
+                    .and_then(&mut *pictures)
+                    .map(Box::new),
+            },
+        }
+    };
+    Some(DrawnShape {
+        name: c_nv_pr
+            .and_then(|c| attr(c, "name"))
+            .unwrap_or_default()
+            .to_string(),
+        xfrm,
+        kind,
+    })
 }
 
 fn emu(node: El, name: &str) -> Option<f32> {
@@ -299,5 +517,44 @@ mod tests {
         );
         assert_eq!(got[2], None, "an infinite size is dropped");
         assert_eq!(got[3], None);
+    }
+
+    #[test]
+    fn shapes_and_groups() {
+        let xml = format!(
+            r#"<xdr:wsDr {NS}><xdr:grpSp>
+  <xdr:nvGrpSpPr><xdr:cNvPr id="5" name="G"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr>
+  <xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="127000" cy="127000"/><a:chOff x="0" y="0"/><a:chExt cx="254000" cy="254000"/></a:xfrm></xdr:grpSpPr>
+  <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="R"/><xdr:cNvSpPr/></xdr:nvSpPr>
+    <xdr:spPr><a:xfrm rot="1800000"><a:off x="12700" y="0"/><a:ext cx="25400" cy="12700"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
+    <xdr:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style>
+    <xdr:txBody><a:bodyPr anchor="t"/><a:lstStyle/><a:p><a:r><a:rPr sz="1100"/><a:t>Oi</a:t></a:r></a:p></xdr:txBody></xdr:sp>
+  <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="Oculta" hidden="1"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/></xdr:sp>
+  <xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id="4" name="C"/><xdr:cNvCxnSpPr/></xdr:nvCxnSpPr><xdr:spPr><a:ln w="38100"/></xdr:spPr></xdr:cxnSp>
+</xdr:grpSp></xdr:wsDr>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let group = doc.root_element().first_element_child().unwrap();
+        let mut no_pictures = |_: El| None;
+        let shape = read_shape(group, &mut no_pictures, 0).unwrap();
+        let ShapeKind::Group { children, .. } = &shape.kind else {
+            panic!("{:?}", shape.kind);
+        };
+        assert_eq!(shape.xfrm.unwrap().child, Some([0.0, 0.0, 20.0, 20.0]));
+        let names: Vec<&str> = children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["R", "C"], "the hidden member is left out");
+        let ShapeKind::Shape { props, text } = &children[0].kind else {
+            panic!("{:?}", children[0].kind);
+        };
+        let x = children[0].xfrm.unwrap();
+        assert_eq!((x.x, x.w, x.h, x.rotation), (1.0, 2.0, 1.0, 30.0));
+        assert!(props.geometry.is_some() && props.style.is_some());
+        assert_eq!(text.as_ref().map(|t| t.paragraphs.len()), Some(1));
+        let ShapeKind::Connector { props } = &children[1].kind else {
+            panic!("{:?}", children[1].kind);
+        };
+        assert_eq!(props.line.as_ref().and_then(|l| l.width), Some(3.0));
+        // Deeper than the limit, a group is left out.
+        assert!(read_shape(group, &mut no_pictures, MAX_GROUP_DEPTH).is_none());
     }
 }

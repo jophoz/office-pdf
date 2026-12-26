@@ -7,7 +7,10 @@
 //! Colours and theme fonts (`+mj-lt`) stay unresolved here, as in
 //! [`crate::props`]. Written here.
 
-use crate::props::{Color, Fill};
+use std::sync::Arc;
+
+use crate::Theme;
+use crate::props::{Color, Fill, ShapeStyle};
 use crate::xml::{DML_NS, EMU_PER_PT, dml};
 
 fn dml_children<'a, 'i: 'a>(
@@ -573,6 +576,155 @@ impl TextBody {
                 .unwrap_or_default(),
             paragraphs: dml_children(node, "p").map(Paragraph::parse).collect(),
         }
+    }
+}
+
+// Resolved text: a body with what it inherits folded in (the chain is
+// the host's: slide placeholders, a sheet shape's style).
+
+/// A paragraph with every property it inherits.
+#[derive(Clone, Debug)]
+pub struct ResolvedParagraph {
+    pub level: usize,
+    /// The paragraph's properties; `run` is what its runs start from.
+    pub props: ParaProps,
+    /// The runs, each with its full properties.
+    pub runs: Vec<Run>,
+    /// The paragraph mark's properties.
+    pub end: RunProps,
+}
+
+/// A text body with every property it inherits.
+#[derive(Clone, Debug)]
+pub struct ResolvedText {
+    pub body: BodyProps,
+    pub paragraphs: Vec<ResolvedParagraph>,
+}
+
+/// The list styles a shape's text inherits, nearest first.
+#[derive(Clone, Debug)]
+pub struct TextChain<'a> {
+    pub lists: Vec<&'a ListStyle>,
+    pub bodies: Vec<&'a BodyProps>,
+}
+
+impl TextChain<'_> {
+    /// The properties of a level, through the chain.
+    pub fn level(&self, level: usize) -> ParaProps {
+        self.lists
+            .iter()
+            .rev()
+            .fold(ParaProps::default(), |base, list| {
+                list.level(level).over(&base)
+            })
+    }
+
+    pub fn body(&self) -> BodyProps {
+        self.bodies
+            .iter()
+            .rev()
+            .fold(BodyProps::default(), |base, b| b.over(&base))
+    }
+
+    /// `text` with every paragraph and run resolved; theme fonts named.
+    pub fn resolve(&self, text: &TextBody, theme: &Theme) -> ResolvedText {
+        let mut levels: [Option<ParaProps>; 9] = Default::default();
+        let paragraphs = text
+            .paragraphs
+            .iter()
+            .map(|p| {
+                let level = p.level.min(8);
+                let inherited = levels[level].get_or_insert_with(|| self.level(level));
+                let props = p.props.over(inherited);
+                let runs = p
+                    .runs
+                    .iter()
+                    .map(|r| Run {
+                        kind: r.kind.clone(),
+                        props: theme_fonts(r.props.over(&props.run), theme),
+                    })
+                    .collect();
+                let end = theme_fonts(p.end.over(&props.run), theme);
+                ResolvedParagraph {
+                    level,
+                    props: ParaProps {
+                        run: theme_fonts(props.run.clone(), theme),
+                        ..props
+                    },
+                    runs,
+                    end,
+                }
+            })
+            .collect();
+        ResolvedText {
+            body: self.body(),
+            paragraphs,
+        }
+    }
+}
+
+/// `+mj-lt`, `+mn-ea` … as the theme's typefaces (None when the theme has
+/// none for that slot); an empty `ea` slot names the theme's font for the
+/// run's language.
+fn theme_fonts(mut run: RunProps, theme: &Theme) -> RunProps {
+    if let Some(f) = run.east_asian.as_deref()
+        && f.starts_with('+')
+    {
+        run.east_asian = theme
+            .east_asian_typeface(f, run.lang.as_deref())
+            .map(str::to_string);
+    }
+    for face in [&mut run.latin, &mut run.complex, &mut run.symbol] {
+        if let Some(f) = face.as_deref()
+            && f.starts_with('+')
+        {
+            *face = theme.typeface(f).map(str::to_string);
+        }
+    }
+    run
+}
+
+/// A shape's `p:style/a:fontRef` (`major`, `minor` or `none`, and a colour)
+/// as a list style whose default paragraph gives them.
+pub fn font_ref_list(style: Option<&ShapeStyle>) -> ListStyle {
+    let Some((index, color)) = style.and_then(|s| s.font.as_ref()) else {
+        return ListStyle::default();
+    };
+    let fonts: Option<[&str; 3]> = match index.as_str() {
+        "major" => Some(["+mj-lt", "+mj-ea", "+mj-cs"]),
+        "minor" => Some(["+mn-lt", "+mn-ea", "+mn-cs"]),
+        _ => None,
+    };
+    let face = |i: usize| fonts.map(|f| f[i].to_string());
+    ListStyle {
+        default: Some(ParaProps {
+            run: RunProps {
+                latin: face(0),
+                east_asian: face(1),
+                complex: face(2),
+                fill: color.clone().map(Fill::Solid),
+                ..RunProps::default()
+            },
+            ..ParaProps::default()
+        }),
+        levels: Default::default(),
+    }
+}
+
+/// `p:embeddedFont` (PPTX): a family the file carries, as the `.fntdata` part
+/// (Embedded OpenType, undone by `office_fonts::eot`) of each style it has.
+#[derive(Clone, Debug)]
+pub struct EmbeddedFont {
+    /// `p:font @typeface`, the name the text asks for.
+    pub typeface: String,
+    /// Regular, bold, italic and bold italic, as written.
+    pub faces: [Option<Arc<Vec<u8>>>; 4],
+}
+
+impl EmbeddedFont {
+    /// The style's slot in [`EmbeddedFont::faces`].
+    pub fn slot(bold: bool, italic: bool) -> usize {
+        usize::from(bold) + 2 * usize::from(italic)
     }
 }
 

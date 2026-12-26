@@ -842,6 +842,21 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             (i, named)
         })
         .collect();
+    // The shapes' text is laid out as PowerPoint lays it out, in fonts of
+    // its own (`S1`, `S2` …).
+    let (mut shape_keys, mut shape_chars) = (HashSet::new(), HashSet::new());
+    for &i in &printed {
+        crate::shapes::collect(wb, i, index, &mut shape_keys, &mut shape_chars);
+    }
+    let shape_fonts = drawingml_pdf::text::Fonts::register(
+        &mut doc,
+        shape_keys,
+        &shape_chars,
+        index,
+        &[],
+        "S",
+        drawingml_pdf::App::Excel,
+    );
     let resources = PageResources {
         fonts: fonts
             .entries
@@ -849,6 +864,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .map(|(e, _)| e)
             .chain(fonts.rescue.iter().map(|(e, _)| e))
             .map(|e| (e.pdf_name.clone(), e.font_ref))
+            .chain(shape_fonts.resources())
             .collect::<Vec<(String, Ref)>>(),
         xobjects: embedder.xobjects().to_vec(),
         ..Default::default()
@@ -866,12 +882,20 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             rows: title_rows.map(|r| (r.first.row, r.last.row)),
             cols: title_cols.map(|r| (r.first.col, r.last.col)),
         };
-        let anchors: Vec<Anchor> = pictures
+        // A shape reaches the cell its anchor ends in even at offset 0.
+        let anchors: Vec<(Anchor, bool)> = pictures
             .get(&i)
             .into_iter()
             .flatten()
-            .map(|(a, _)| *a)
-            .chain(charts.get(&i).into_iter().flatten().map(|(a, _)| *a))
+            .map(|(a, _)| (*a, false))
+            .chain(
+                charts
+                    .get(&i)
+                    .into_iter()
+                    .flatten()
+                    .map(|(a, _)| (*a, false)),
+            )
+            .chain(wb.sheets[i].shapes.iter().map(|s| (s.anchor, true)))
             .collect();
         let mut areas = print_ranges(wb, i);
         if !has_area {
@@ -1006,8 +1030,24 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     gradients: &gradients,
                 };
                 drawer.draw(&mut content);
-                if body && !sheet_charts.is_empty() {
-                    let anchors: Vec<Anchor> = sheet_charts.iter().map(|(a, _)| *a).collect();
+                // Charts and shapes over the cells, in the drawing's order.
+                let sheet_shapes = &wb.sheets[*i].shapes;
+                if body && (!sheet_charts.is_empty() || !sheet_shapes.is_empty()) {
+                    let mut items: Vec<(usize, Anchor, Frame)> = wb.sheets[*i]
+                        .charts
+                        .iter()
+                        .zip(sheet_charts)
+                        .enumerate()
+                        .map(|(k, (c, (a, _)))| (c.order, *a, Frame::Chart(k)))
+                        .chain(
+                            sheet_shapes
+                                .iter()
+                                .enumerate()
+                                .map(|(k, s)| (s.order, s.anchor, Frame::Shape(k))),
+                        )
+                        .collect();
+                    items.sort_by_key(|(order, _, _)| *order);
+                    let anchors: Vec<Anchor> = items.iter().map(|(_, a, _)| *a).collect();
                     let frames = drawer.frames(&anchors);
                     if !frames.is_empty() {
                         drawer.enter_cells(&mut content);
@@ -1025,22 +1065,42 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                             fonts: &fonts,
                             theme: &wb.theme,
                         };
-                        for (k, (x, y, w, h)) in frames {
-                            let place = Placement {
-                                x: f64::from(x),
-                                y: f64::from(y),
-                                w: f64::from(w),
-                                h: f64::from(h),
-                                rotation: 0.0,
-                                flip_h: false,
-                                flip_v: false,
-                            };
-                            drawingml_pdf::chart::draw(
-                                &mut painter,
-                                &host,
-                                &sheet_charts[k].1,
-                                &place,
-                            );
+                        for (n, frame) in frames {
+                            let (x, y, w, h) = frame;
+                            match items[n].2 {
+                                Frame::Chart(k) => {
+                                    let place = Placement {
+                                        x: f64::from(x),
+                                        y: f64::from(y),
+                                        w: f64::from(w),
+                                        h: f64::from(h),
+                                        rotation: 0.0,
+                                        flip_h: false,
+                                        flip_v: false,
+                                    };
+                                    drawingml_pdf::chart::draw(
+                                        &mut painter,
+                                        &host,
+                                        &sheet_charts[k].1,
+                                        &place,
+                                    );
+                                }
+                                Frame::Shape(k) => {
+                                    let shape = &sheet_shapes[k].shape;
+                                    let place = crate::shapes::anchored(shape, frame);
+                                    crate::shapes::walk(shape, place, None, &mut |s, p, fill| {
+                                        crate::shapes::draw(
+                                            &mut painter,
+                                            &shape_fonts,
+                                            wb,
+                                            index,
+                                            s,
+                                            p,
+                                            fill,
+                                        );
+                                    });
+                                }
+                            }
                         }
                         content = painter.content;
                         chart_patterns.extend(painter.patterns);
@@ -1110,9 +1170,18 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     Ok(doc.finish(&Metadata::default()))
 }
 
-/// The last row and column a sheet's pictures and charts reach, for the
-/// print range of a sheet without a print area.
-fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[Anchor]) -> Option<(u32, u32)> {
+/// What an anchored frame over the cells draws.
+#[derive(Clone, Copy)]
+enum Frame {
+    Chart(usize),
+    Shape(usize),
+}
+
+/// The last row and column a sheet's pictures, charts and shapes reach,
+/// for the print range of a sheet without a print area. With `true`, an anchor ends in its last cell even at offset 0
+/// (a shape's: `xlsx/probe-shapes`, the rounded rectangle that ends on
+/// column K's edge prints K; a picture's does not, `probe-images`).
+fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[(Anchor, bool)]) -> Option<(u32, u32)> {
     let (sx, sy) = (grid.col_scale(), grid.row_scale());
     // The cell `len` printed points past the start of `first`.
     let walk = |first: u32, len: f32, size: &dyn Fn(u32) -> f32, max: u32| {
@@ -1127,16 +1196,16 @@ fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[Anchor]) -> Option<(
     let col_w = |c: u32| grid.col_width(sheet, c);
     let row_h = |r: u32| grid.row_height(sheet, r, None);
     let mut last: Option<(u32, u32)> = None;
-    for anchor in anchors {
+    for (anchor, reaches) in anchors {
         let (row, col) = match anchor {
-            // A corner at offset 0 does not reach into its cell.
+            // A picture's corner at offset 0 does not reach into its cell.
             Anchor::TwoCell { from, to } => (
-                if to.row_off > 0.0 {
+                if to.row_off > 0.0 || *reaches {
                     to.row
                 } else {
                     to.row.saturating_sub(1).max(from.row)
                 },
-                if to.col_off > 0.0 {
+                if to.col_off > 0.0 || *reaches {
                     to.col
                 } else {
                     to.col.saturating_sub(1).max(from.col)
@@ -1408,16 +1477,24 @@ impl PageDrawer<'_> {
         )
     }
 
-    /// The block's grid space, clipped to its cells: `draw`'s transform.
-    /// Restore the state after.
+    /// The block's grid space (`draw`'s transform), clipped from the
+    /// margins' corner to the end of its cells, as Excel clips charts and
+    /// shapes (`xlsx/probe-shapes`: the outline of a shape that ends on the
+    /// page's first column shows). Restore the state after.
     fn enter_cells(&self, content: &mut Content) {
         let b = self.block;
         let s = self.scale;
         let r = b.range;
+        let inset = page::GRID_INSET / s;
         content.save_state();
         content.transform([s, 0.0, 0.0, s, b.origin.0, b.origin.1]);
         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
-        content.rect(0.0, 0.0, self.x(r.last.col + 1), self.y(r.last.row + 1));
+        content.rect(
+            -inset,
+            -inset,
+            self.x(r.last.col + 1) + inset,
+            self.y(r.last.row + 1) + inset,
+        );
         content.clip_nonzero();
         content.end_path();
     }
@@ -1466,7 +1543,10 @@ impl PageDrawer<'_> {
             ),
         };
         let (x, y) = (x - inset, y - inset);
-        if w <= 0.0 || h <= 0.0 || x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0 {
+        // A line's box may be flat, not inside out; a box that ends on the
+        // margins' corner still shows its outline.
+        let corner = -inset - 0.01;
+        if w < 0.0 || h < 0.0 || x >= width || y >= height || x + w < corner || y + h < corner {
             return None;
         }
         Some((x, y, w, h))

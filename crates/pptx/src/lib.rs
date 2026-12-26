@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use drawingml::chart::ChartSpace;
 use drawingml::props::StyleMatrix;
+pub use drawingml::text::EmbeddedFont;
 use drawingml::text::ListStyle;
 use drawingml::{Picture, Theme};
 use opc::{Limits, Package, Relationship};
@@ -188,23 +189,6 @@ pub struct Presentation {
     pub table_styles: TableStyles,
     /// `p:embeddedFontLst`: the fonts the file carries.
     pub embedded_fonts: Vec<EmbeddedFont>,
-}
-
-/// `p:embeddedFont`: a family the file carries, as the `.fntdata` part
-/// (Embedded OpenType, undone by `office_fonts::eot`) of each style it has.
-#[derive(Clone, Debug)]
-pub struct EmbeddedFont {
-    /// `p:font @typeface`, the name the text asks for.
-    pub typeface: String,
-    /// Regular, bold, italic and bold italic, as written.
-    pub faces: [Option<Arc<Vec<u8>>>; 4],
-}
-
-impl EmbeddedFont {
-    /// The style's slot in [`EmbeddedFont::faces`].
-    pub fn slot(bold: bool, italic: bool) -> usize {
-        usize::from(bold) + 2 * usize::from(italic)
-    }
 }
 
 #[derive(Debug)]

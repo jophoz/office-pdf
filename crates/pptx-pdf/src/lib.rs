@@ -7,9 +7,8 @@
 pub mod error;
 pub mod render;
 pub mod table;
-pub mod text;
 
-pub use drawingml_pdf::{chart, paint, place};
+pub use drawingml_pdf::{chart, paint, place, text};
 use std::time::Duration;
 
 use office_fonts::FontSetup;

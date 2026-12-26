@@ -21,29 +21,66 @@
 //!   underline and strikeout come from the font's `post` and `OS/2`;
 //! - the text turns with its shape; a vertical flip turns it 180°, a
 //!   horizontal flip leaves it.
+//!
+//! Excel lays a shape's text out by the same rules in its printer's
+//! 600-dpi pixels ([`App::Excel`], `xlsx/probe-shapes`, docs/MEASUREMENTS.md
+//! "Formas no Excel"): sizes round to whole pixels of ppem (11 pt draws at
+//! 92 px, 11.04 pt), a single line is the font's line box (the one its
+//! split comes from) at that ppem rounded to whole pixels (Calibri 2500/2048
+//! × 92 = 112 px, not 1.2 × the size), and advances are the `hdmx` record's
+//! or the outline's rounded to the pixel, as in Excel's cells.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use drawingml::props::{Color, Fill};
 use drawingml::text::{
-    Align as TextAlign, Anchor, Autofit, Bullet, BulletColor, BulletFont, BulletSize, ParaProps,
-    RunKind, RunProps, Spacing,
+    Align as TextAlign, Anchor, Autofit, Bullet, BulletColor, BulletFont, BulletSize, EmbeddedFont,
+    ParaProps, ResolvedText, RunKind, RunProps, Spacing,
 };
 use drawingml::{ShapeGeometry, Theme};
+use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::DocumentWriter;
 use pdf_writer::{Name, Ref, Str};
-use pptx::EmbeddedFont;
-use pptx::text::ResolvedText;
 use text_layout::{
     Align, BreakRules, LineBox, LineSpacing, POWERPOINT_ADVANCE_GRID,
     POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span, draw_paragraph, layout, powerpoint_kerns,
 };
 
+use crate::App;
 use crate::place::Placement;
+
+/// Excel's printer: its text is laid out in these pixels per inch.
+const EXCEL_DPI: f32 = 600.0;
+
+/// What a face's lines are: the share above the baseline and, per em, the
+/// height of its line box (Excel's single line).
+#[derive(Clone, Copy, Debug)]
+struct FaceLine {
+    split: f32,
+    height: f32,
+}
+
+impl FaceLine {
+    fn of(entry: &FontEntry) -> Self {
+        let measured = match (&entry.font_path, &entry.embedded_data) {
+            (Some(path), _) => office_fonts::metrics::file_line_box(path, entry.face_index),
+            (None, Some(data)) => office_fonts::metrics::data_line_box(data, entry.face_index),
+            (None, None) => None,
+        };
+        Self {
+            split: text_layout::office_split(entry),
+            height: measured.map_or(UNMEASURED_LINE, |(a, d)| a + d),
+        }
+    }
+}
+
+/// Arial's line box per em (usWin 1854 + 434 of 2048), for a face that
+/// cannot be read.
+const UNMEASURED_LINE: f32 = (1854.0 + 434.0) / 2048.0;
 
 /// DrawingML's default insets: 0.1" left and right, 0.05" top and bottom.
 const DEFAULT_INSETS: [f32; 4] = [7.2, 3.6, 7.2, 3.6];
@@ -600,12 +637,12 @@ pub struct ChartText<'a> {
     pub fonts: &'a Fonts,
 }
 
-impl drawingml_pdf::chart::TextHost for ChartText<'_> {
-    fn width(&self, label: &drawingml_pdf::chart::Label) -> f32 {
+impl crate::chart::TextHost for ChartText<'_> {
+    fn width(&self, label: &crate::chart::Label) -> f32 {
         Label::new(&label.text, &label.props, self.env).width(self.fonts)
     }
 
-    fn draw(&self, content: &mut Content, label: &drawingml_pdf::chart::Label, x: f32, y: f32) {
+    fn draw(&self, content: &mut Content, label: &crate::chart::Label, x: f32, y: f32) {
         Label::new(&label.text, &label.props, self.env).draw(content, self.fonts, x, y);
     }
 }
@@ -638,9 +675,18 @@ fn embedded_fonts(keys: &[FontKey], carried: &[EmbeddedFont]) -> EmbeddedFonts {
     out
 }
 
+/// The `hdmx` records of a registered face for `chars`.
+fn face_hdmx(entry: &FontEntry, chars: &HashSet<char>) -> HintedAdvances {
+    match (&entry.font_path, &entry.embedded_data) {
+        (Some(path), _) => office_fonts::metrics::file_hdmx(path, entry.face_index, chars),
+        (None, Some(data)) => office_fonts::metrics::data_hdmx(data, entry.face_index, chars),
+        (None, None) => Vec::new(),
+    }
+}
+
 /// The fonts registered for the document, with their line split.
 pub struct Fonts {
-    entries: Vec<(FontEntry, f32)>,
+    entries: Vec<(FontEntry, FaceLine)>,
     by_key: HashMap<FontKey, usize>,
     /// Faces for characters the run fonts lack, each with the characters it
     /// draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans Serif
@@ -648,19 +694,28 @@ pub struct Fonts {
     rescue: Vec<(FontEntry, HashSet<char>)>,
     /// The line split of each rescue face: it moves the baseline of the
     /// line it draws in ([`Span::face_box`]).
-    rescue_split: Vec<f32>,
+    rescue_split: Vec<FaceLine>,
+    /// Whose metrics the text is laid out in.
+    app: App,
+    /// Excel: each face's `hdmx` records by PDF name.
+    hdmx: HashMap<String, HintedAdvances>,
+    /// Excel: a size the font's `hdmx` lacks.
+    unhinted: HashMap<char, u8>,
 }
 
 impl Fonts {
-    /// Register every font the text uses. A family the machine lacks is
-    /// drawn with the presentation's embedded copy (`p:embeddedFontLst`)
-    /// when it has one.
+    /// Register every font the text uses, named `{prefix}1`, `{prefix}2` …
+    /// in the page resources, for text laid out as `app` lays it out. A
+    /// family the machine lacks is drawn with the document's embedded copy
+    /// (`p:embeddedFontLst`) when it has one.
     pub fn register(
         doc: &mut DocumentWriter,
         keys: HashSet<FontKey>,
         chars: &HashSet<char>,
         index: &FontIndex,
         carried: &[EmbeddedFont],
+        prefix: &str,
+        app: App,
     ) -> Self {
         let mut keys: Vec<FontKey> = keys.into_iter().collect();
         keys.sort();
@@ -681,6 +736,9 @@ impl Fonts {
             by_key: HashMap::new(),
             rescue: Vec::new(),
             rescue_split: Vec::new(),
+            app,
+            hdmx: HashMap::new(),
+            unhinted: HashMap::new(),
         };
         for (i, key) in keys.into_iter().enumerate() {
             let entry = doc.with_parts(|pdf, alloc| {
@@ -689,14 +747,19 @@ impl Fonts {
                     &key.name,
                     key.bold,
                     key.italic,
-                    format!("F{}", i + 1),
+                    format!("{prefix}{}", i + 1),
                     &mut || alloc(),
                     &ctx,
                 )
             });
-            let split = text_layout::office_split(&entry);
+            let line = FaceLine::of(&entry);
+            if app == App::Excel {
+                fonts
+                    .hdmx
+                    .insert(entry.pdf_name.clone(), face_hdmx(&entry, chars));
+            }
             fonts.by_key.insert(key, fonts.entries.len());
-            fonts.entries.push((entry, split));
+            fonts.entries.push((entry, line));
         }
         let missing: HashSet<char> = fonts
             .entries
@@ -705,7 +768,7 @@ impl Fonts {
             .filter(|c| !c.is_whitespace() && !c.is_control())
             .collect();
         for (name, chars) in office_fonts::rescue_fonts(&missing, index) {
-            let pdf_name = format!("F{}", fonts.entries.len() + fonts.rescue.len() + 1);
+            let pdf_name = format!("{prefix}{}", fonts.entries.len() + fonts.rescue.len() + 1);
             let ctx = FontContext {
                 used_chars: &chars,
                 ..ctx
@@ -713,7 +776,12 @@ impl Fonts {
             let entry = doc.with_parts(|pdf, alloc| {
                 register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
             });
-            fonts.rescue_split.push(text_layout::office_split(&entry));
+            fonts.rescue_split.push(FaceLine::of(&entry));
+            if app == App::Excel {
+                fonts
+                    .hdmx
+                    .insert(entry.pdf_name.clone(), face_hdmx(&entry, &chars));
+            }
             fonts.rescue.push((entry, chars));
         }
         fonts
@@ -737,7 +805,45 @@ impl Fonts {
             .collect()
     }
 
-    fn get(&self, key: &FontKey) -> Option<&(FontEntry, f32)> {
+    /// The size text of `size` points draws at: Excel's, a whole number of
+    /// printer pixels.
+    fn draw_size(&self, size: f32) -> f32 {
+        match self.app {
+            App::PowerPoint => size,
+            App::Excel => (size * EXCEL_DPI / 72.0).round().max(1.0) * 72.0 / EXCEL_DPI,
+        }
+    }
+
+    /// A single line at `size` (already [`Fonts::draw_size`]) in a face.
+    fn line_box(&self, size: f32, line: FaceLine) -> LineBox {
+        match self.app {
+            App::PowerPoint => LineBox::office(size, line.split),
+            App::Excel => {
+                let px = (size * EXCEL_DPI / 72.0 * line.height).round();
+                let height = px * 72.0 / EXCEL_DPI;
+                LineBox {
+                    ascent: height * line.split,
+                    descent: height * (1.0 - line.split),
+                }
+            }
+        }
+    }
+
+    /// Excel: `font`'s hinted advances at `size` points, the `hdmx` record
+    /// for its 600-dpi ppem (empty without one).
+    fn device_widths(&self, font: &FontEntry, size: f32) -> Option<&HashMap<char, u8>> {
+        if self.app != App::Excel {
+            return None;
+        }
+        let ppem = (size * EXCEL_DPI / 72.0).round();
+        let record = self
+            .hdmx
+            .get(&font.pdf_name)
+            .and_then(|records| records.iter().find(|(p, _)| f32::from(*p) == ppem));
+        Some(record.map_or(&self.unhinted, |(_, w)| w))
+    }
+
+    fn get(&self, key: &FontKey) -> Option<&(FontEntry, FaceLine)> {
         self.by_key
             .get(key)
             .and_then(|&i| self.entries.get(i))
@@ -758,16 +864,17 @@ fn span_in<'a>(
     fonts: &'a Fonts,
     rescue: Option<usize>,
 ) -> Option<Span<'a>> {
-    let (own, own_split) = fonts.get(&style.key)?;
+    let (own, own_line) = fonts.get(&style.key)?;
     let font = match rescue {
         Some(i) => fonts.rescue.get(i).map_or(own, |(e, _)| e),
         None => own,
     };
+    let size = fonts.draw_size(style.size);
     // Drawn in the East Asian font: the line is the Latin font's, and the
     // East Asian font moves its baseline unless a rescue face draws instead.
-    let (split, east_split) = match style.line_key.as_ref().and_then(|k| fonts.get(k)) {
-        Some((_, line)) => (line, rescue.is_none().then_some(*own_split)),
-        None => (own_split, None),
+    let (line, east_line) = match style.line_key.as_ref().and_then(|k| fonts.get(k)) {
+        Some((_, line)) => (line, rescue.is_none().then_some(*own_line)),
+        None => (own_line, None),
     };
     let raised = |b: LineBox| LineBox {
         ascent: b.ascent + style.rise,
@@ -777,21 +884,25 @@ fn span_in<'a>(
     let face_box = rescue
         .and_then(|i| fonts.rescue_split.get(i))
         .into_iter()
-        .chain(east_split.as_ref())
-        .map(|&s| raised(LineBox::office(style.size, s)))
+        .chain(east_line.as_ref())
+        .map(|&l| raised(fonts.line_box(size, l)))
         .reduce(|a, b| LineBox {
             ascent: a.ascent.max(b.ascent),
             descent: a.descent.max(b.descent),
         });
     Some(Span {
         color: style.color,
-        line_box: raised(LineBox::office(style.size, *split)),
+        line_box: raised(fonts.line_box(size, *line)),
         face_box,
         kern: style.kern,
         letter_spacing: style.letter_spacing,
         rise: style.rise,
-        advance_grid: Some(POWERPOINT_ADVANCE_GRID),
-        ..Span::new(text, font, style.size)
+        advance_grid: Some(match fonts.app {
+            App::PowerPoint => POWERPOINT_ADVANCE_GRID,
+            App::Excel => EXCEL_DPI / 72.0,
+        }),
+        device_widths: fonts.device_widths(font, size),
+        ..Span::new(text, font, size)
     })
 }
 

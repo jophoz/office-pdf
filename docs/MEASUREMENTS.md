@@ -1461,3 +1461,41 @@ de 450 × 270 pt (um de 300 × 180, uma pizza de 300 × 180 e outra de
 Conversor (`xlsx-pdf`): Jaccard 0,8363 e SSIM 0,8733. As pizzas e as
 roscas passam de 0,9; as linhas e a dispersão, de traços finos, sentem o
 deslocamento vertical da plotagem.
+
+## Formas no Excel
+
+Caso `xlsx/probe-shapes`: quatro planilhas com formas do `AddShape` no
+estilo padrão (retângulo, elipse, retângulo arredondado, seta, estrela),
+caixas de texto do `AddTextbox`, linhas e um conector com pontas, um grupo
+e formas giradas e espelhadas; fonte Normal e fontes do tema em Calibri.
+O Excel grava o DrawingML inteiro (`bodyPr anchor="t"`, `algn="l"`,
+`sz="1100"`, o `xdr:style` com `fontRef minor lt1`): a geometria, o
+preenchimento e o contorno saem como no PowerPoint.
+
+- **Texto**: as regras do texto em caixa do PowerPoint (margens internas
+  de 7,2 e 3,6 pt, ancoragem, quebra), mas nos pixels de 600 dpi da
+  impressora, como as células:
+  - o tamanho arredonda a pixels de ppem (11 pt sai a 92 px, 11,04 pt;
+    18 pt fica 150 px);
+  - uma linha é a caixa da fonte (a de onde sai a divisão, usWin na
+    Calibri: 2500/2048) no ppem, arredondada a pixels: 112 px, 13,44 pt
+    entre linhas (o PowerPoint daria 1,2 × 11 = 13,2; o GDI, 88 + 25 =
+    113); a linha de base fica a 1950/2500 dela;
+  - os avanços são pixels inteiros (o `n` da Calibri, 48 px), do `hdmx`
+    quando a fonte tem.
+
+  Com isso as linhas das caixas (duas linhas, parágrafo quebrado,
+  centrado no meio, 18 pt negrito, à direita embaixo) caem a 0,05 pt.
+- **Recorte e página**: os gráficos e as formas são recortados no canto
+  das margens (0,96 pt antes da grade), não na grade: o retângulo que
+  termina na borda da coluna K mostra meio contorno na página da coluna
+  K. E a âncora de uma forma alcança a célula onde termina mesmo com
+  deslocamento 0 (a mesma forma faz a área impressa ir até K; a de uma
+  imagem não, `probe-images`). Um caso só: pode ser o contorno que passa
+  da borda.
+- **Linhas**: a âncora de uma linha horizontal tem altura 0 e é
+  desenhada.
+
+Conversor (`xlsx-pdf`): Jaccard 0,9855 e SSIM 0,9896. O
+`xlsx/probe-theme-colors`, que tem formas nas cores do tema, foi de 0,66
+para 0,93.

@@ -35,25 +35,47 @@ pub fn data_line_split(data: &[u8], face_index: u32) -> Option<f32> {
 /// too: Cambria Math (version 3, usWin 6383/5045) splits a line at 0.81
 /// (docs/MEASUREMENTS.md "Fonte para o que falta").
 pub fn line_split(face: &Face) -> Option<f32> {
-    let split = |ascent: f32, descent: f32| {
-        (ascent > 0.0 && descent >= 0.0).then(|| ascent / (ascent + descent))
+    let (ascent, descent) = line_box(face)?;
+    Some(ascent / (ascent + descent))
+}
+
+/// The ascent and descent of a single line, per em, by the rules of
+/// [`line_split`]: Excel's shape text makes its line this tall
+/// (docs/MEASUREMENTS.md, "Formas no Excel").
+pub fn line_box(face: &Face) -> Option<(f32, f32)> {
+    let units = f32::from(face.units_per_em());
+    if units <= 0.0 {
+        return None;
+    }
+    let usable = |ascent: f32, descent: f32| {
+        (ascent > 0.0 && descent >= 0.0).then(|| (ascent / units, descent / units))
     };
     if let Some(os2) = face.tables().os2 {
         if use_typo_metrics(face) {
             let gap = f32::from(os2.typographic_line_gap()).max(0.0);
             let ascent = f32::from(os2.typographic_ascender()) + gap;
             let descent = -f32::from(os2.typographic_descender());
-            if let Some(s) = split(ascent, descent) {
-                return Some(s);
+            if let Some(b) = usable(ascent, descent) {
+                return Some(b);
             }
         }
         let ascent = f32::from(os2.windows_ascender());
         let descent = f32::from(os2.windows_descender()).abs();
-        if let Some(s) = split(ascent, descent) {
-            return Some(s);
+        if let Some(b) = usable(ascent, descent) {
+            return Some(b);
         }
     }
-    split(f32::from(face.ascender()), -f32::from(face.descender()))
+    usable(f32::from(face.ascender()), -f32::from(face.descender()))
+}
+
+/// [`line_box`] for a face in a file.
+pub fn file_line_box(path: &Path, face_index: u32) -> Option<(f32, f32)> {
+    probe_face(path, face_index, line_box).flatten()
+}
+
+/// [`line_box`] for a font program in memory.
+pub fn data_line_box(data: &[u8], face_index: u32) -> Option<(f32, f32)> {
+    line_box(&Face::parse(data, face_index).ok()?)
 }
 
 /// Hinted advances of `chars` at the sizes a face's `hdmx` holds: for each,

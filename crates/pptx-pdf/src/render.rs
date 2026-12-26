@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use drawingml::props::{Color, Fill, Line, StyleMatrix, Xfrm};
+use drawingml::props::{Color, Fill, StyleMatrix, Xfrm};
 use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
 use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
@@ -48,23 +48,14 @@ impl Scheme for Colors<'_> {
 }
 
 impl Colors<'_> {
-    fn reference_color(&self, color: Option<&Color>) -> Option<[u8; 3]> {
-        color
-            .and_then(|c| self.resolve(c, None))
-            .map(|(rgb, _)| rgb)
-    }
-
     /// The shape's fill: its own, else the style's `fillRef`.
     fn fill(&self, props: &ShapeProps, group: Option<&Fill>) -> Option<Paint> {
-        let reference = props.style.as_ref().and_then(|s| s.fill.as_ref());
-        let placeholder = self.reference_color(reference.and_then(|r| r.color.as_ref()));
-        match &props.fill {
-            Some(fill) => self.paint(fill, placeholder, group),
-            None => {
-                let r = reference?;
-                self.paint(self.styles.fill(r.index)?, placeholder, group)
-            }
-        }
+        self.shape_fill(
+            props.fill.as_ref(),
+            props.style.as_ref(),
+            self.styles,
+            group,
+        )
     }
 
     /// What a background fills the slide with: its own fill, or the
@@ -109,16 +100,7 @@ impl Colors<'_> {
 
     /// The shape's outline: its own `a:ln` over the style's `lnRef` line.
     fn stroke(&self, props: &ShapeProps) -> Option<Stroke> {
-        let reference = props.style.as_ref().and_then(|s| s.line.as_ref());
-        let placeholder = self.reference_color(reference.and_then(|r| r.color.as_ref()));
-        let base = reference.and_then(|r| self.styles.line(r.index));
-        let line: Line = match (&props.line, base) {
-            (Some(own), Some(base)) => own.over(base),
-            (Some(own), None) => own.clone(),
-            (None, Some(base)) => base.clone(),
-            (None, None) => return None,
-        };
-        self.line_stroke(&line, placeholder)
+        self.shape_stroke(props.line.as_ref(), props.style.as_ref(), self.styles)
     }
 }
 
@@ -366,7 +348,15 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             return Err(Error::Timeout);
         }
     }
-    let fonts = text::Fonts::register(&mut doc, keys, &chars, index, &p.embedded_fonts);
+    let fonts = text::Fonts::register(
+        &mut doc,
+        keys,
+        &chars,
+        index,
+        &p.embedded_fonts,
+        "F",
+        drawingml_pdf::App::PowerPoint,
+    );
 
     let mut images = ImageEmbedder::new(None);
     for &(number, slide) in &shown {
@@ -466,7 +456,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
     use drawingml::ShapeGeometry;
-    use drawingml::props::{LineCap, LineJoin, ShapeStyle, StyleRef};
+    use drawingml::props::{Line, LineCap, LineJoin, ShapeStyle, StyleRef};
 
     fn theme() -> Theme {
         let mut t = Theme::default();
