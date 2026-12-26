@@ -307,7 +307,7 @@ de gradiente.
   gradientes saem com a média das paradas; no texto oblíquo, as bordas e o preenchimento em
   paralelogramo das células com borda, a quebra de linha (sai numa linha
   só) e o resto de 0,2 a 0,4 pt dos ângulos negativos; o texto empilhado
-  (255);
+  com quebra, em mesclagens e que passa da célula (não medidos);
   o tamanho exato do `shrinkToFit` (o modelo erra 1 a 2 px de ppem em
   5 de 13 casos; MEASUREMENTS, "Ajustar, preencher e centralizar"), com
   rich text de tamanhos diferentes e girado (não medidos); `fill` com

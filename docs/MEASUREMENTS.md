@@ -924,8 +924,15 @@ externa) do GDI:
     direita (−15° à esquerda), sem regra achada.
   - Não feito: o paralelogramo das bordas e do preenchimento e a quebra de
     linha (a 45° o Excel quebra em duas linhas).
-- **Empilhado** (255, não feito): um caractere por linha, cada um centrado
-  num eixo comum; as linhas a cada 121 px na Calibri 11.
+- **Empilhado** (255; planilhas "Pilha" e "Pilha2", Calibri 8 a 40 e
+  Arial 11): um caractere por linha (o espaço também), as linhas a cada
+  linha padrão da fonte (121 px na Calibri 11), cada uma centrada num
+  bloco da largura de uma linha a 90° (altura + 5 px), que se põe entre
+  os recuos como ela (à esquerda, centrado com o meio arredondado para a
+  esquerda, à direita). Em cima, a primeira linha de base fica onde fica
+  a do texto deitado; embaixo, a última a **descendente + 6 px** da borda
+  (o texto com quebra fica a + 8 px); no meio, no meio caminho entre as
+  duas, o pixel ímpar em cima. As 90 letras conferem a 0,02 pt.
 
 ## Cabeçalho e rodapé
 

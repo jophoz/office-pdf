@@ -139,6 +139,10 @@ const QUARTER_BOX_PX: f32 = 5.0;
 /// The baseline sits this fraction of the font's ppem towards the descent
 /// from where the ascent puts it, in whole pixels.
 const QUARTER_SHIFT_PER_PPEM: f32 = 1.0 / 60.0;
+/// Stacked text (`textRotation` 255): bottom aligned, its last baseline
+/// sits the GDI descent and this many printer pixels over the cell's
+/// bottom (`xlsx/probe-text-rotation`, sheets "Pilha" and "Pilha2").
+const STACK_BOTTOM_PX: f32 = 6.0;
 /// Oblique text (`textRotation` 1–89 and 91–179), in printer pixels
 /// (`xlsx/probe-text-rotation`, sheet "Obliquos"; docs/MEASUREMENTS.md
 /// "Texto girado"): bottom aligned, its baseline sits this much nearer the
@@ -1965,7 +1969,9 @@ impl PageDrawer<'_> {
             d @ 91..=179 => Some(90.0 - d as f32),
             _ => None,
         };
-        let wrap = align.wrap_text || align.horizontal == HAlign::Justify;
+        // Stacked (255): a character to a line, each centred.
+        let stacked = align.text_rotation == 255;
+        let wrap = align.wrap_text || align.horizontal == HAlign::Justify || stacked;
         let level = quarter.is_none() && oblique.is_none() && !wrap;
         // Shrunk to its cell, repeated across it, or centred across the
         // empty cells after it that are centred across too.
@@ -2019,8 +2025,8 @@ impl PageDrawer<'_> {
                 general,
                 style,
             } => {
-                // Shrunk, a number shows whole.
-                let room = if shrink { f32::MAX } else { inner };
+                // Shrunk or stacked, a number shows whole.
+                let room = if shrink || stacked { f32::MAX } else { inner };
                 let runs = self
                     .fit_value(&parts, general, &style, room)
                     .into_iter()
@@ -2056,6 +2062,22 @@ impl PageDrawer<'_> {
             })
             .collect();
         let mut spans_src = spans_src;
+        if stacked {
+            // A line break after every character but the last.
+            let total: usize = spans_src.iter().map(|(t, _)| t.chars().count()).sum();
+            let mut seen = 0;
+            for (t, _) in &mut spans_src {
+                let mut broken = String::with_capacity(t.len() * 2);
+                for c in t.chars() {
+                    broken.push(c);
+                    seen += 1;
+                    if seen < total {
+                        broken.push('\n');
+                    }
+                }
+                *t = broken;
+            }
+        }
         // The text's width on one line, trailing spaces included.
         let natural = |src: &[(String, TextStyle)], rescues: &[Option<usize>]| {
             let style = ParagraphStyle {
@@ -2126,6 +2148,24 @@ impl PageDrawer<'_> {
             self.draw_oblique(content, (x, y, w, h), turn, &spans, &spans_src, align);
             return;
         }
+        // Stacked, the lines centre in a block as wide as a line turned a
+        // quarter, placed across as that line is (`draw_quarter`).
+        let mut stack_left = None;
+        if stacked && let Some((_, s)) = spans_src.first() {
+            let px = PX / self.scale;
+            let metrics = self.fonts.get(&s.key).1.with_size(s.size * self.scale);
+            let block = metrics.text_height(PRINT_DPI) as f32 * px + QUARTER_BOX_PX * px;
+            let (lo, hi) = (x + pad, x + w - pad);
+            stack_left = Some(match align.horizontal {
+                HAlign::Right => hi - block,
+                HAlign::Center | HAlign::CenterContinuous => {
+                    lo + ((hi - lo - block) / px / 2.0).floor() * px
+                }
+                _ => lo,
+            });
+            inner = block;
+        }
+        let halign = if stacked { Align::Center } else { halign };
         let style = ParagraphStyle {
             align: halign,
             breaks: BreakRules::Excel,
@@ -2183,7 +2223,24 @@ impl PageDrawer<'_> {
             }
             VAlign::Bottom => y + h - para.height,
         };
-        let left = x + pad + shift + if halign == Align::Right { 0.0 } else { indent };
+        // Stacked, the last baseline sits the GDI descent and 6 px over the
+        // bottom; in the middle, halfway (whole pixels, the odd one above)
+        // between that and the top.
+        let top = if stacked {
+            let px = PX / self.scale;
+            let last = para.lines.last().unwrap_or(first);
+            let high = y + TOP_PAD + leading;
+            let low = y + h - gdi_descent - STACK_BOTTOM_PX * px - last.baseline;
+            match align.vertical {
+                VAlign::Top | VAlign::Justify | VAlign::Distributed => high,
+                VAlign::Center => high + ((low - high) / px / 2.0).ceil() * px,
+                VAlign::Bottom => low,
+            }
+        } else {
+            top
+        };
+        let left = stack_left
+            .unwrap_or(x + pad + shift + if halign == Align::Right { 0.0 } else { indent });
         if let Some((icon, size, inset)) = icon {
             // Its bottom on the first line's descent.
             let bottom = top + first.baseline + gdi_descent;
