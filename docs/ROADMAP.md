@@ -86,8 +86,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   `xlsx/probe-chart-text` (como as distâncias crescem com o texto: uma
   parte fixa e uma proporcional, as mesmas no PowerPoint; a faixa da
   legenda medida nas pizzas, as chaves de linha e a legenda à direita em
-  quatro tamanhos). Falta: a rosca de várias séries e a dispersão, que
-  ainda ficam em 0,94–0,96.
+  quatro tamanhos; a legenda horizontal, que espalha as entradas conforme
+  os textos, se aperta em gráficos estreitos e quebra em linhas). Falta:
+  a legenda de chaves de linha em gráficos estreitos e a quebra de uma
+  legenda no alto (não medidas).
 - [x] **Formas das planilhas**: `xlsx::drawing` lê formas, conectores e
   grupos (com as imagens dentro deles); o `xlsx-pdf` os pinta pelo
   `drawingml-pdf` (o código das formas do PPTX), com a matriz de estilos

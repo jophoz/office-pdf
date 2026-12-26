@@ -1395,7 +1395,9 @@ fixas, não proporcionais ao quadro.
   1,71 pt abaixo da borda da margem. Chave quadrada de 6,57 pt centrada
   3,48 pt acima da linha de base, texto 2,95 pt depois dela; chave de
   linha de 19,2 pt com o marcador no meio e o texto 2,06 pt depois. Entre
-  entradas, 10,55 pt (11,3 depois de uma chave de linha). O conjunto fica
+  entradas, 10,55 pt com os nomes das séries (11,3 depois de uma chave de
+  linha); com chave quadrada o vão depende dos textos (ver "Legenda
+  horizontal" em "Gráficos no Excel"). O conjunto fica
   ~2,2 pt à direita do centro do quadro (nos quatro gráficos medidos). A
   dispersão sem linha usa a chave quadrada, só com o marcador.
 - **Legenda à direita**: entradas a 20,47 pt, centradas na altura que
@@ -1432,7 +1434,7 @@ fixas, não proporcionais ao quadro.
   (`General` com vírgula: 0,5); `m/d/yyyy` é a data curta do idioma
   (05/01/2002).
 
-Conversor (`pptx-pdf`): Jaccard 0,9874 e SSIM 0,9915 neste caso; o
+Conversor (`pptx-pdf`): Jaccard 0,9883 e SSIM 0,9944 neste caso; o
 gráfico do `corpus-features` dá 0,9921. Os caminhos batem a 0,05 pt; o que
 sobra são as legendas (até 0,5 pt, larguras de texto) e a página de
 dispersão, quase vazia, onde qualquer meio ponto pesa.
@@ -1458,17 +1460,18 @@ e imprime o texto dos gráficos em Calibri).
   anéis dividem por igual a faixa entre o furo (`holeSize` 75) e a borda.
   A legenda segue os pontos do primeiro anel.
 
-Conversor (`xlsx-pdf`): Jaccard 0,9745 e SSIM 0,9789. As pizzas batem a
-0,05 pt no diâmetro; o que sobra é a dispersão, quase vazia, e a rosca de
-várias séries.
+Conversor (`xlsx-pdf`): Jaccard 0,9819 e SSIM 0,9943. As pizzas batem a
+0,05 pt no diâmetro e a rosca de várias séries a 0,02 pt nos anéis; o
+que sobra são as linhas finas (dispersão, linhas).
 
 ### Texto dos gráficos
 
 Caso `xlsx/probe-chart-text`: o gráfico de colunas de 450 × 270 pt com o
 texto dos eixos e da legenda a 7, 9, 12 e 16 pt (título a 14) e o título a
 10, 14 e 20 pt (texto a 9), sem título, com a legenda à direita a 7, 9,
-12 e 16 pt, e pizzas e linhas com marcadores a 7, 9, 12 e 16 pt.
-Distâncias do quadro impresso (470,28 × 272,28 pt), em pontos, para o
+12 e 16 pt, pizzas e linhas com marcadores a 7, 9, 12 e 16 pt, e pizzas
+com categorias de larguras diferentes e em quadros de 140 a 550 pt
+(a legenda horizontal). Distâncias do quadro impresso (470,28 × 272,28 pt), em pontos, para o
 tamanho L do texto e T do título:
 
 | distância | 7 | 9 | 12 | 16 | reta |
@@ -1501,14 +1504,45 @@ tamanho L do texto e T do título:
 - A chave de linha (19,2 pt) e o vão até o texto (2,06 pt) não mudam com
   o tamanho; uma legenda que começa por chave de linha fica 1,71 pt à
   direita do centro, a qualquer tamanho.
+
+#### Legenda horizontal
+
+Com chaves quadradas, as entradas (chave, vão e texto) se espalham com
+vãos iguais por uma extensão, da primeira chave ao fim do último texto,
+que depende de todos os textos: para n entradas de larguras wᵢ no tamanho
+L, 1,1206 Σwᵢ + (1,4632 n − 1,2416) L. O vão entre "A", "Categoria
+longa", "WW" e "i" (0,845 L) não é o de "Categoria 1", "A", "Categoria
+longa" e "i" (0,961 L), nem o de quatro "Categoria N" (1,229 L). Nos
+casos medidos a reta erra até 0,1 pt (7 a 16 pt, 3 e 4 entradas, e o
+"1º Tri" do PowerPoint a 11,97 pt).
+
+Num gráfico estreito, a extensão para em 0,5418 W + 0,399 Σeᵢ + 0,157 L
+(W a largura do quadro, eᵢ as entradas inteiras; quadros de 146 a 575
+pt, erro até 0,12 pt). Se o vão fica abaixo de 0,302 L, a legenda quebra
+em linhas com esse vão: o máximo de colunas que cabe, reduzido ao mínimo
+que mantém o mesmo número de linhas (quatro entradas em 2 × 2, não 3 + 1),
+as colunas da largura da maior entrada delas. As linhas ficam a 5,98 +
+1,21 L, como as da legenda à direita; a última desce 1,49 pt, e a faixa
+cresce o passo menos esses 1,49 pt por linha.
+
+| legenda | quadro | vão | |
+|---|---|---|---|
+| 4 × "Categoria N", 16 pt | 574,84 | 1,222 L | natural |
+| 4 × "Categoria N", 16 pt | 470,28 | 1,004 L | limitado |
+| 4 × "Categoria N", 16 pt | 365,84 | 0,303 L | 2 × 2 |
+| 4 × "Categoria N", 12 pt | 313,56 | 0,422 L | limitado |
+| 4 × "Série N", 9 pt | 167,20 | 0,565 L | limitado |
+| 4 × "Série N", 9 pt | 146,36 | 0,302 L | 2 × 2 |
 - As retas reproduzem as distâncias medidas no PowerPoint (título de
   18,62 pt, texto de 11,97 pt) a 0,05 pt: o motor de gráficos é o mesmo, e
   o conversor as usa nos dois.
 
 Conversor (`xlsx-pdf`): a plotagem a 0,02 pt e o texto a 0,05 pt nas
-colunas, as pizzas a 0,05 pt, as legendas à direita a 0,16 pt e as de
-linha a 0,02 pt; Jaccard 0,9743 e SSIM 0,9806 nas 19 páginas (as linhas,
-finas, ficam em ~0,95).
+colunas, as pizzas a 0,05 pt, as legendas à direita a 0,16 pt, as de
+linha a 0,02 pt e as horizontais a 0,3 pt (0,6 quebradas a 16 pt);
+Jaccard 0,9722 e SSIM 0,9825 nas 41 páginas (as linhas, finas, ficam em
+~0,95, e a sobra do gráfico de 550 pt na página seguinte, quase vazia,
+em 0,71).
 
 ## Formas no Excel
 

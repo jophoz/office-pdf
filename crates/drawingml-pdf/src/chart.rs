@@ -12,10 +12,13 @@
 //! - 11 pt around the chart; a title takes a band of 9 + 1.221 × its size
 //!   at the top, its baseline 0.96 × its size − 3.6 below the margin;
 //! - a bottom legend takes 11.98 + 1.21 × its size (its baseline 0.32 × its
-//!   size − 2.09 below the margin's edge); a right one ends 0.97 pt into
-//!   the margin, 13.26 + 0.274 × its size after the plot, its entries
-//!   5.98 + 1.21 × its size apart and centred in the height left under the
-//!   title;
+//!   size − 2.09 below the margin's edge), its entries spread over
+//!   1.12 × their texts + (1.46 × their number − 1.24) × its size, at most
+//!   0.54 × the chart's width + 0.4 × the entries, and wrapping into rows
+//!   when that leaves under 0.3 × its size between them; a right one
+//!   ends 0.97 pt into the margin, 13.26 + 0.274 × its size after the
+//!   plot, its entries 5.98 + 1.21 × its size apart and centred in the
+//!   height left under the title;
 //! - labels of a vertical axis start 4.49 pt into the left margin, at any
 //!   size, and end 0.924 × their size before the plot; their line's centre
 //!   is 0.29 × their size above the baseline; the top value label lowers
@@ -131,8 +134,23 @@ const KEY_GAP: f64 = 2.95;
 /// (xlsx/probe-chart-text: 19.2 and 2.05–2.08 pt at 7, 9, 12 and 16 pt).
 const LINE_KEY: f64 = 19.2;
 const LINE_KEY_GAP: f64 = 2.06;
-/// After a square key's entry (of the label size).
+/// After a square key's entry (of the label size), in a legend of line
+/// keys.
 const ENTRY_GAP: f64 = 10.55;
+/// A horizontal legend of square keys, from the first key to the last
+/// entry's end, `a × Σ text + b × n × size + c × size` for n entries
+/// (xlsx/probe-chart-text: labels of different widths, three and four
+/// entries, 7 to 16 pt; PowerPoint's at 11.97 pt): its entries spread
+/// evenly over it.
+const LEGEND_SPAN: (f64, f64, f64) = (1.1206, 1.4632, -1.2416);
+/// At most `a × the chart's width + b × Σ entries + c × size` (charts of
+/// 146 to 575 pt).
+const LEGEND_SPAN_MAX: (f64, f64, f64) = (0.5418, 0.399, 0.157);
+/// The least gap between entries, of the size: under it the legend wraps
+/// into rows (as few columns as keep its rows even) at this gap.
+const WRAP_GAP: f64 = 0.302;
+/// How much lower a wrapped legend's last row stands, at any size.
+const WRAP_SINK: f64 = 1.49;
 /// After a line key's entry, `a + b × size` (xlsx/probe-chart-text: 9.24,
 /// 10.07, 11.33 and 12.97 pt; PowerPoint's 11.3 at 11.97 pt).
 const LINE_ENTRY_GAP: (f64, f64) = (6.34, 0.414);
@@ -1128,6 +1146,41 @@ fn label_width(l: &Label, fonts: &dyn TextHost) -> f64 {
     f64::from(fonts.width(l))
 }
 
+/// A horizontal legend's rows (entry indices) and the gap between its
+/// entries, for entries `widths` wide (key and text), of texts `labels`
+/// wide, at `size`, in a chart `chart_w` wide.
+fn legend_rows(widths: &[f64], labels: &[f64], size: f64, chart_w: f64) -> (Vec<Vec<usize>>, f64) {
+    let n = widths.len();
+    let all: Vec<usize> = (0..n).collect();
+    if n < 2 {
+        return (vec![all], 0.0);
+    }
+    let room = |entries: f64| {
+        let (a, b, c) = LEGEND_SPAN_MAX;
+        a * chart_w + b * entries + c * size
+    };
+    let entries: f64 = widths.iter().sum();
+    let (a, b, c) = LEGEND_SPAN;
+    let span = a * labels.iter().sum::<f64>() + (b * n as f64 + c) * size;
+    let gap = (span.min(room(entries)) - entries) / (n - 1) as f64;
+    let least = WRAP_GAP * size;
+    if gap >= least {
+        return (vec![all], gap);
+    }
+    // The most columns whose rows all fit at the least gap, then as few
+    // as keep the same number of rows.
+    let fits = |columns: usize| {
+        all.chunks(columns).all(|row| {
+            let entries: f64 = row.iter().map(|&i| widths[i]).sum();
+            room(entries) - entries >= (row.len() - 1) as f64 * least
+        })
+    };
+    let most = (1..n).rev().find(|&c| fits(c)).unwrap_or(1);
+    let rows = n.div_ceil(most);
+    let columns = n.div_ceil(rows);
+    (all.chunks(columns).map(<[usize]>::to_vec).collect(), least)
+}
+
 fn key_width(key: &Key, k: f64) -> (f64, f64) {
     match key {
         Key::Line(..) => (LINE_KEY, LINE_KEY_GAP),
@@ -1217,32 +1270,62 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
             .collect();
         match l.position {
             LegendPos::Bottom | LegendPos::Top => {
-                let gap = |e: &Entry| match e.key {
-                    Key::Line(..) => affine(LINE_ENTRY_GAP, l.size),
-                    _ => ENTRY_GAP * k,
+                let line_keys = matches!(l.entries.first().map(|e| &e.key), Some(Key::Line(..)));
+                let (rows, gap) = if line_keys {
+                    // One row, each entry's gap after it.
+                    let gap = |e: &Entry| match e.key {
+                        Key::Line(..) => affine(LINE_ENTRY_GAP, l.size),
+                        _ => ENTRY_GAP * k,
+                    };
+                    let gaps: Vec<f64> = l.entries.iter().map(gap).collect();
+                    (vec![(0..l.entries.len()).collect::<Vec<_>>()], gaps)
+                } else {
+                    let labels: Vec<f64> = l
+                        .entries
+                        .iter()
+                        .map(|e| label_width(&e.label, fonts))
+                        .collect();
+                    let (rows, gap) = legend_rows(&widths, &labels, l.size, w);
+                    (rows, vec![gap; l.entries.len()])
                 };
-                let gaps: f64 = l.entries.iter().skip(1).map(gap).sum();
-                let total: f64 = widths.iter().sum::<f64>() + gaps;
-                let shift = match l.entries.first().map(|e| &e.key) {
-                    Some(Key::Line(..)) => LINE_LEGEND_SHIFT,
-                    _ => LEGEND_SHIFT * k,
+                // Columns as wide as their widest entry when the legend wraps.
+                let columns = rows.first().map_or(0, Vec::len);
+                let mut column_width = vec![0.0f64; columns];
+                for row in &rows {
+                    for (c, &i) in row.iter().enumerate() {
+                        column_width[c] = column_width[c].max(widths[i]);
+                    }
+                }
+                let total: f64 = column_width.iter().sum::<f64>()
+                    + rows[0].iter().skip(1).map(|&i| gap[i]).sum::<f64>();
+                let shift = if line_keys {
+                    LINE_LEGEND_SHIFT
+                } else {
+                    LEGEND_SHIFT * k
                 };
-                let mut x = w / 2.0 - total / 2.0 + shift;
-                // A top legend mirrors a bottom one.
-                let baseline = if l.position == LegendPos::Bottom {
-                    bottom0 - affine(LEGEND_SINK, l.size)
+                let pitch = affine(LEGEND_PITCH, l.size);
+                let extra = rows.len().saturating_sub(1) as f64;
+                // A top legend mirrors a bottom one; a wrapped legend's
+                // last row sinks a little further.
+                let first = if l.position == LegendPos::Bottom {
+                    let sink = if extra > 0.0 { WRAP_SINK } else { 0.0 };
+                    bottom0 - affine(LEGEND_SINK, l.size) + sink - extra * pitch
                 } else {
                     top + affine(LEGEND_SINK, l.size) + 2.0 * LINE_CENTER * k
                 };
-                for (e, ew) in l.entries.iter().zip(&widths) {
-                    legend_draw.push((e, x, baseline));
-                    x += ew + gap(e);
+                for (r, row) in rows.iter().enumerate() {
+                    let mut x = w / 2.0 - total / 2.0 + shift;
+                    for (c, &i) in row.iter().enumerate() {
+                        legend_draw.push((&l.entries[i], x, first + r as f64 * pitch));
+                        x += column_width[c] + gap[i];
+                    }
                 }
                 if !l.overlay {
+                    let band = affine(LEGEND_BAND, l.size) + extra * (pitch - WRAP_SINK);
                     if l.position == LegendPos::Bottom {
-                        bottom = bottom0 - affine(LEGEND_BAND, l.size);
+                        bottom = bottom0 - band;
                     } else {
-                        top += affine(LEGEND_BAND, l.size);
+                        top += band;
                     }
                 }
             }
