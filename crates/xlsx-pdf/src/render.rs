@@ -2156,7 +2156,15 @@ impl PageDrawer<'_> {
                 slanted,
                 pad,
             };
-            self.draw_oblique(content, (x, y, w, h), turn, &spans, &spans_src, align);
+            self.draw_oblique(
+                content,
+                (x, y, w, h),
+                turn,
+                &spans,
+                &spans_src,
+                align,
+                wraps,
+            );
             return;
         }
         // Stacked, the lines centre in a block as wide as a line turned a
@@ -2376,6 +2384,7 @@ impl PageDrawer<'_> {
     /// placed by the vertical alignment (`xlsx/probe-text-rotation`, sheet
     /// "Obliquos"; docs/MEASUREMENTS.md "Texto girado"). Clipped to the
     /// cell.
+    #[allow(clippy::too_many_arguments)]
     fn draw_oblique(
         &self,
         content: &mut Content,
@@ -2388,15 +2397,10 @@ impl PageDrawer<'_> {
         spans: &[Span],
         runs: &[(String, TextStyle)],
         align: Alignment,
+        wraps: bool,
     ) {
         let px = PX / self.scale;
-        let style = ParagraphStyle {
-            breaks: BreakRules::Excel,
-            count_trailing_spaces: true,
-            ..ParagraphStyle::default()
-        };
-        let para = layout(spans, f32::MAX, false, &style);
-        let (Some(line), Some((_, s))) = (para.lines.first(), runs.first()) else {
+        let Some((_, s)) = runs.first() else {
             return;
         };
         let metrics = self.fonts.get(&s.key).1.with_size(s.size * self.scale);
@@ -2410,35 +2414,34 @@ impl PageDrawer<'_> {
         let pad_px = pad / px;
         let (sin, cos) = degrees.to_radians().sin_cos();
         let rising = degrees > 0.0;
-        // Across: the turned box between the pads, the baseline the font's
-        // top plus the shift from its ascent edge; General keeps the
-        // text's start corner (left rising, right falling).
-        let above = (y_max_px.round() + shift_px) * px;
-        let below = (height_px + QUARTER_BOX_PX) * px - above;
-        let len = line.width;
+        let (sa, ca) = (sin.abs(), cos);
         // Up from the cell's bottom, in pixels: the lowest point of the
         // baseline bottom aligned, the highest under the box's top corner
         // top aligned.
         let low =
             pad_px - OBLIQUE_BOTTOM_PX + (text_px - y_max_px - pad_px + OBLIQUE_BOTTOM_PX) * cos;
         let high = h / px - (pad_px + OBLIQUE_TOP_PX + leading_px) - (y_max_px + shift_px) * cos;
-        let rise = len / px * sin.abs();
-        let (bottom, top) = if rising {
-            (low, high - rise)
+        // Wrapped, a line is as long as fits between the two.
+        let room = if wraps && sa > 0.0 {
+            ((high - low) / sa * px).max(0.0)
         } else {
-            (low + rise, high)
+            f32::MAX
         };
-        let start = match align.vertical {
-            VAlign::Bottom => bottom,
-            VAlign::Center => (bottom + top) / 2.0,
-            _ => top,
+        let style = ParagraphStyle {
+            breaks: BreakRules::Excel,
+            count_trailing_spaces: !wraps,
+            ..ParagraphStyle::default()
         };
-        let start_y = y + h - start * px;
-        // Across: where the start goes for the box to touch the left pad
-        // and the right one. A parallelogram's sides lean with the text:
-        // each pad counts from the side at the height of the box's corner
-        // that touches it.
-        let (sa, ca) = (sin.abs(), cos);
+        let para = layout(spans, room, wraps, &style);
+        let Some(first) = para.lines.first() else {
+            return;
+        };
+        // Across: the turned box between the pads, the baseline the font's
+        // top plus the shift from its ascent edge.
+        let above = (y_max_px.round() + shift_px) * px;
+        let below = (height_px + QUARTER_BOX_PX) * px - above;
+        // A parallelogram's sides lean with the text: each pad counts from
+        // the side at the height of the box's corner that touches it.
         let lean = |height_px: f32| {
             if slanted && sa > 0.0 {
                 height_px * ca / sa * px * if rising { 1.0 } else { -1.0 }
@@ -2447,39 +2450,130 @@ impl PageDrawer<'_> {
             }
         };
         let (lo, hi) = (x + pad, x + w - pad);
-        let rise_px = len / px * sa;
-        let (at_left, at_right) = if rising {
-            let left = start + above / px * ca;
-            let right = start + rise_px - below / px * ca;
-            (
-                lo + lean(left) + above * sa,
-                hi + lean(right) - len * ca - below * sa,
-            )
-        } else {
-            let left = start - below / px * ca;
-            let right = start - rise_px + above / px * ca;
-            (
-                lo + lean(left) + below * sa,
-                hi + lean(right) - len * ca - above * sa,
-            )
+        // Each line along the cell's height by the vertical alignment, the
+        // lines a line apart across (towards the descent), and the block
+        // of them between the pads by the horizontal one. A line's start
+        // at height `y_l` (down the page) and `u` across lies at
+        // x = (u − y_l cos) / sin.
+        // Bottom aligned, the lines' starts share a height, top aligned
+        // their ends: falling, the longest line sets it.
+        let most = para
+            .lines
+            .iter()
+            .map(|l| l.width / px * sa)
+            .fold(0.0, f32::max);
+        struct Placed {
+            y: f32,
+            offset: f32,
+            left: f32,
+            right: f32,
+        }
+        let place = |vertical: VAlign| -> Vec<Placed> {
+            para.lines
+                .iter()
+                .map(|line| {
+                    let len = line.width;
+                    let rise = len / px * sa;
+                    let (bottom, top) = if rising {
+                        (low, high - rise)
+                    } else {
+                        (low + most, high - most + rise)
+                    };
+                    let start = match vertical {
+                        VAlign::Bottom => bottom,
+                        VAlign::Center => (bottom + top) / 2.0,
+                        _ => top,
+                    };
+                    // Where its start goes for its box to touch the left pad
+                    // and the right one.
+                    let (left, right) = if rising {
+                        let l = start + above / px * ca;
+                        let r = start + rise - below / px * ca;
+                        (
+                            lo + lean(l) + above * sa,
+                            hi + lean(r) - len * ca - below * sa,
+                        )
+                    } else {
+                        let l = start - below / px * ca;
+                        let r = start - rise + above / px * ca;
+                        (
+                            lo + lean(l) + below * sa,
+                            hi + lean(r) - len * ca - above * sa,
+                        )
+                    };
+                    Placed {
+                        y: y + h - start * px,
+                        offset: line.baseline - first.baseline,
+                        left,
+                        right,
+                    }
+                })
+                .collect()
         };
-        let start_x = match align.horizontal {
+        let placed = place(align.vertical);
+        // The block's place across (u of the first line) that keeps every
+        // line right of the left pad, and left of the right one.
+        let u = |p: &Placed, at_x: f32| at_x * sin + p.y * cos - p.offset;
+        let pick = |placed: &[Placed], bound: fn(&Placed) -> f32, leftmost: bool| {
+            let us = placed.iter().map(|p| u(p, bound(p)));
+            // u grows with x rising, shrinks falling.
+            if leftmost == rising {
+                us.fold(f32::MIN, f32::max)
+            } else {
+                us.fold(f32::MAX, f32::min)
+            }
+        };
+        let at_left = pick(&placed, |p| p.left, true);
+        let at_right = pick(&placed, |p| p.right, false);
+        let x_of = |p: &Placed, u: f32| (u + p.offset - p.y * cos) / sin;
+        let u_block = match align.horizontal {
             HAlign::Right => at_right,
             HAlign::General if !rising => at_right,
             HAlign::Center | HAlign::CenterContinuous => {
-                at_left + ((at_right - at_left) / px / 2.0).floor() * px
+                // The first line's start halfway, in whole pixels, as the
+                // lines lie bottom aligned (top aligned, as they lie): the
+                // first one keeps that x at its own height.
+                let base = match align.vertical {
+                    VAlign::Center => place(VAlign::Bottom),
+                    v => place(v),
+                };
+                let (l, r) = (
+                    x_of(&base[0], pick(&base, |p| p.left, true)),
+                    x_of(&base[0], pick(&base, |p| p.right, false)),
+                );
+                let mid = l + ((r - l) / px / 2.0).floor() * px;
+                u(&placed[0], mid)
             }
             _ => at_left,
         };
-        let frame = [
-            cos,
-            -sin,
-            sin,
-            cos,
-            start_x - sin * line.baseline,
-            start_y - cos * line.baseline,
-        ];
-        self.draw_in_frame(content, Some((x, y, w, h)), frame, &para, spans, runs);
+        // Wrapped, the text overflowing the cell is clipped to a window of
+        // whole columns from the left of its box, wide enough for it: in
+        // effect only by the row and the page.
+        let clip = if wraps {
+            let right = self.x(self.block.range.last.col + 1);
+            (-right, y, 3.0 * right, h)
+        } else {
+            (x, y, w, h)
+        };
+        for (line, p) in para.lines.iter().zip(&placed) {
+            let start_x = x_of(p, u_block);
+            let mut one = line.clone();
+            one.top = first.top;
+            one.baseline = first.baseline;
+            let single = text_layout::Paragraph {
+                height: one.height,
+                lines: vec![one],
+            };
+            let frame = [
+                cos,
+                -sin,
+                sin,
+                cos,
+                start_x - sin * first.baseline,
+                p.y - cos * first.baseline,
+            ];
+            self.draw_in_frame(content, Some(clip), frame, &single, spans, runs);
+        }
     }
 }
 

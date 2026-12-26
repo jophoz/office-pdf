@@ -875,7 +875,8 @@ nos alinhamentos, empilhado, com bordas, com quebra, e as planilhas
 "Tamanhos", "Tamanhos2" e "Quebra2": a 90° e −90° em Calibri de 6 a 60 pt,
 Arial 11 e 20 e Times 11 e 20, com e sem quebra, nos três alinhamentos dos
 dois eixos; "Obliquos": 60°, 30°, −30° e −60° em Calibri 8 a 40 e Arial
-11. Em pixels de 600 dpi, com P o recuo do texto deitado
+11; "Quebra3": um texto que quebra a 60°, 45°, 30°, −30° e −45° em
+Calibri 11 e 20 e Arial 11. Em pixels de 600 dpi, com P o recuo do texto deitado
 (⌈MDW/4⌉ + 4) e a ascendente, a descendente e a altura (com a entrelinha
 externa) do GDI:
 
@@ -925,8 +926,24 @@ externa) do GDI:
   - Com isso, os ângulos positivos ficam a até 0,2 pt na horizontal e
     0,64 pt na vertical (Calibri 40); os negativos saem 0,2 a 0,4 pt à
     direita (−15° à esquerda), sem regra achada.
-  - Não feito: a quebra de linha (a 45° o Excel quebra em duas linhas) e
-    o paralelogramo com bordas médias, grossas ou duplas (não medidos).
+  - **Com quebra** (planilha "Quebra3"): as linhas quebram no
+    comprimento que cabe entre o ponto mais baixo e o mais alto acima,
+    (alto − baixo) / |sen θ|, sem contar os espaços do fim, e ficam a uma
+    linha padrão uma da outra através (para o lado da descendente). Cada
+    linha se põe sozinha ao longo da altura: embaixo, os começos numa
+    altura só e em cima os fins (descendo, a linha mais comprida marca as
+    duas: os começos sobem e os fins descem o quanto ela sobe); no meio, a
+    média. Através, o bloco fica entre os recuos pela linha que mais
+    aperta de cada lado (à esquerda, à direita). Centrado, o meio se
+    calcula com as linhas como ficam embaixo (em cima, como ficam): a
+    primeira linha guarda esse x na sua altura e as outras a seguem.
+    Recorte: uma janela de colunas inteiras a partir da esquerda da caixa
+    do texto, larga o bastante para ele, cortada na área impressa; na
+    prática, só a linha e a página cortam. Com isso as linhas das páginas
+    15 a 17 ficam a até 0,3 pt nos ângulos positivos e 0,74 nos negativos
+    (o mesmo resto do texto numa linha).
+  - Não feito: o paralelogramo com bordas médias, grossas ou duplas (não
+    medidos).
 - **Empilhado** (255; planilhas "Pilha" e "Pilha2", Calibri 8 a 40 e
   Arial 11): um caractere por linha (o espaço também), as linhas a cada
   linha padrão da fonte (121 px na Calibri 11), cada uma centrada num

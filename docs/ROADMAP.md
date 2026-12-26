@@ -304,8 +304,10 @@ de gradiente.
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
   sintético e de dois itálicos seguidos em fontes diferentes (não
   medidos; MEASUREMENTS, "Itálico no Excel");
-  gradientes saem com a média das paradas; no texto oblíquo, a quebra de linha (sai numa
-  linha só) e o paralelogramo com bordas mais grossas que a fina e o resto de 0,2 a 0,4 pt dos ângulos negativos; o texto empilhado
+  gradientes saem com a média das paradas; no texto oblíquo, o paralelogramo com bordas mais grossas que a fina e o resto de 0,2 a 0,7 pt dos ângulos negativos, o
+  texto oblíquo com quebra que vem de uma célula da página anterior, o
+  alinhamento centrado na horizontal com vertical embaixo ou em cima e o
+  à esquerda ou à direita no meio (não medidos); o texto empilhado
   com quebra, em mesclagens e que passa da célula (não medidos);
   o tamanho exato do `shrinkToFit` (o modelo erra 1 a 2 px de ppem em
   5 de 13 casos; MEASUREMENTS, "Ajustar, preencher e centralizar"), com
