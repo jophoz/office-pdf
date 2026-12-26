@@ -1,5 +1,7 @@
-//! Charts (roadmap P7), laid out as PowerPoint exports them
-//! (docs/MEASUREMENTS.md, "Gráficos"; probe-charts).
+//! Charts (roadmap P7), laid out as PowerPoint and Excel export them
+//! (docs/MEASUREMENTS.md, "Gráficos" and "Gráficos no Excel";
+//! probe-charts). Shared by the PPTX and XLSX converters: each brings its
+//! colour scheme ([`Scheme`]) and its text ([`TextHost`]).
 //!
 //! PowerPoint lays out a chart without a manual layout by fixed distances
 //! in points, measured at the default sizes (11.97 pt labels, 18.62 pt
@@ -22,7 +24,9 @@
 //!   leaves at most 10 intervals;
 //! - bars follow `gapWidth` and `overlap`; filled series (bars, areas)
 //!   draw under the axis lines, lines and markers over them; a gridline
-//!   where a visible axis line crosses is left out.
+//!   where a visible axis line crosses is left out;
+//! - a pie shows its first series, a doughnut a ring for each; Excel's pie
+//!   is 5.4 pt shorter when the height limits it.
 //!
 //! Numbers and dates are shown as Excel shows them in pt-BR, by
 //! `xlsx::numfmt`.
@@ -43,11 +47,52 @@ use pdf_out::canvas::Content;
 use xlsx::numfmt::{PT_BR, builtin_code, format_value};
 use xlsx::sheet::CellValue;
 
+use crate::colors::Scheme;
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::Placement;
-use crate::render::Colors;
-use crate::text::{Env, FontKey, Fonts, Label};
-use std::collections::HashSet;
+
+/// The application whose export a chart follows where Excel and
+/// PowerPoint differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum App {
+    PowerPoint,
+    Excel,
+}
+
+/// Excel's pie is this much shorter than the room left for it, when the
+/// height limits it (probe-charts, xlsx: 5.4 pt at 450 × 270 and at
+/// 300 × 180; none when the width limits it, nor in PowerPoint).
+const EXCEL_PIE_SHRINK: f64 = 5.4;
+
+/// One line of chart text: what it says and its properties, resolved
+/// over the chart's and Office's defaults. The converter lays it out.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub text: String,
+    pub props: RunProps,
+}
+
+impl Label {
+    fn new(text: &str, props: RunProps) -> Self {
+        Self {
+            text: text.to_string(),
+            props,
+        }
+    }
+
+    pub fn size(&self) -> f32 {
+        self.props.size.unwrap_or(DEFAULT_TEXT_SIZE)
+    }
+}
+
+/// How a converter measures and draws a chart's one-line texts, with its
+/// own fonts.
+pub trait TextHost {
+    /// The advance of the whole line.
+    fn width(&self, label: &Label) -> f32;
+    /// Draw the line from `x` on the baseline `y`, in the current space.
+    fn draw(&self, content: &mut Content, label: &Label, x: f32, y: f32);
+}
 
 /// The margin around the chart.
 const PAD: f64 = 11.0;
@@ -241,8 +286,9 @@ struct Axes<'c> {
 #[derive(Clone, Debug)]
 struct Pie<'c> {
     plot: &'c Plot,
-    /// Each point's fill and outline.
-    slices: Vec<(f64, Option<Paint>, Option<Stroke>)>,
+    /// Each ring's points (one ring in a pie, a doughnut's series from the
+    /// inside out), with their fills and outlines.
+    rings: Vec<Vec<(f64, Option<Paint>, Option<Stroke>)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -254,7 +300,8 @@ enum Body<'c> {
 
 /// A chart ready to lay out once the fonts are known.
 #[derive(Clone, Debug)]
-pub(crate) struct Prepared<'c> {
+pub struct Prepared<'c> {
+    app: App,
     background: Option<Paint>,
     border: Option<Stroke>,
     plot_fill: Option<Paint>,
@@ -265,7 +312,8 @@ pub(crate) struct Prepared<'c> {
 }
 
 impl Prepared<'_> {
-    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut HashSet<char>) {
+    /// Every text the chart draws, for the converter to gather fonts.
+    pub fn labels(&self) -> Vec<&Label> {
         let mut labels: Vec<&Label> = Vec::new();
         labels.extend(self.title.as_ref().map(|t| &t.0));
         if let Some(l) = &self.legend {
@@ -274,21 +322,18 @@ impl Prepared<'_> {
         if let Body::Axes(a) = &self.body {
             labels.extend(a.x.labels.iter().chain(&a.y.labels));
         }
-        for l in labels {
-            l.collect(keys, chars);
-        }
+        labels
     }
 }
 
 struct Ctx<'a, 'c> {
     chart: &'c ChartSpace,
-    colors: &'a Colors<'a>,
-    env: &'a Env<'a>,
+    colors: &'a dyn Scheme,
 }
 
 impl Ctx<'_, '_> {
     fn label(&self, text: &str, own: &RunProps) -> Label {
-        Label::new(text, &text_props(own, self.chart), self.env)
+        Label::new(text, text_props(own, self.chart))
     }
 
     fn look_fill(&self, look: &Look) -> Option<Option<Paint>> {
@@ -743,18 +788,25 @@ fn text_size(ctx: &Ctx, own: &RunProps) -> f64 {
     f64::from(text_props(own, ctx.chart).size.unwrap_or(DEFAULT_TEXT_SIZE))
 }
 
-/// Prepare `chart` for its slide.
-pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> Prepared<'c> {
-    let ctx = Ctx { chart, colors, env };
+/// The chart laid out up to its text, with `colors` for the scheme, as
+/// `app` exports it.
+pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme, app: App) -> Prepared<'c> {
+    let ctx = Ctx { chart, colors };
     let plots: Vec<&Plot> = chart.plots.iter().collect();
     let pie = plots
         .iter()
         .find(|p| matches!(p.kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. }));
     let body = match pie {
         Some(&plot) => {
-            let slices = plot
+            // A pie shows its first series; a doughnut a ring for each.
+            let shown = match plot.kind {
+                PlotKind::Doughnut { .. } => plot.series.len(),
+                _ => 1,
+            };
+            let rings = plot
                 .series
-                .first()
+                .iter()
+                .take(shown)
                 .map(|s| {
                     (0..s.values.len())
                         .map(|i| {
@@ -772,8 +824,8 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
                         })
                         .collect()
                 })
-                .unwrap_or_default();
-            Body::Pie(Pie { plot, slices })
+                .collect();
+            Body::Pie(Pie { plot, rings })
         }
         None if !plots.is_empty() => prepare_axes(&ctx, plots)
             .map(|a| Body::Axes(Box::new(a)))
@@ -781,7 +833,22 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
         None => Body::Empty,
     };
 
-    let series_count: usize = chart.plots.iter().map(|p| p.series.len()).sum();
+    // A pie counts the one series it shows.
+    let series_count: usize = chart
+        .plots
+        .iter()
+        .map(|p| match p.kind {
+            PlotKind::Pie { .. } => p.series.len().min(1),
+            _ => p.series.len(),
+        })
+        .sum();
+    let first_series = || {
+        chart
+            .plots
+            .iter()
+            .flat_map(|p| &p.series)
+            .find_map(|s| s.name.clone())
+    };
     let title = match &chart.title {
         Some(t) => {
             let rich = t.rich.as_ref().and_then(|r| {
@@ -807,15 +874,7 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
                 (!text.trim().is_empty()).then_some((text, props))
             });
             let (text, own) = rich.unwrap_or_else(|| {
-                let auto = (series_count == 1)
-                    .then(|| {
-                        chart
-                            .plots
-                            .iter()
-                            .flat_map(|p| &p.series)
-                            .find_map(|s| s.name.clone())
-                    })
-                    .flatten();
+                let auto = (series_count == 1).then(first_series).flatten();
                 (
                     auto.unwrap_or_else(|| DEFAULT_TITLE.into()),
                     RunProps::default(),
@@ -823,12 +882,9 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
             });
             Some((title_label(&ctx, &text, &own.over(&t.text)), t.overlay))
         }
-        None if !chart.auto_title_deleted && series_count == 1 => chart
-            .plots
-            .iter()
-            .flat_map(|p| &p.series)
-            .find_map(|s| s.name.clone())
-            .map(|name| (title_label(&ctx, &name, &RunProps::default()), false)),
+        None if !chart.auto_title_deleted && series_count == 1 => {
+            first_series().map(|name| (title_label(&ctx, &name, &RunProps::default()), false))
+        }
         None => None,
     };
 
@@ -836,7 +892,7 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
         let mut entries = Vec::new();
         match &body {
             Body::Pie(pie) => {
-                for (i, (_, fill, stroke)) in pie.slices.iter().enumerate() {
+                for (i, (_, fill, stroke)) in pie.rings.first().into_iter().flatten().enumerate() {
                     let text = category_text(&[pie.plot], i, None, chart.date1904);
                     entries.push(Entry {
                         label: ctx.label(&text, &l.text),
@@ -891,6 +947,7 @@ pub(crate) fn prepare<'c>(chart: &'c ChartSpace, colors: &Colors, env: &Env) -> 
     let fill_of = |look: &Look| ctx.look_fill(look).flatten();
     let stroke_of = |look: &Look| ctx.look_stroke(look).flatten();
     Prepared {
+        app,
         background: fill_of(&chart.look),
         border: stroke_of(&chart.look),
         plot_fill: fill_of(&chart.plot_look),
@@ -1049,8 +1106,8 @@ struct Rect {
     y1: f64,
 }
 
-fn label_width(l: &Label, fonts: &Fonts) -> f64 {
-    f64::from(l.width(fonts))
+fn label_width(l: &Label, fonts: &dyn TextHost) -> f64 {
+    f64::from(fonts.width(l))
 }
 
 fn key_width(key: &Key, k: f64) -> (f64, f64) {
@@ -1099,7 +1156,8 @@ fn draw_marker(painter: &mut Painter, frame: &Frame, m: &MarkerLook, x: f64, y: 
 }
 
 /// Draw a prepared chart in its frame.
-pub(crate) fn draw(painter: &mut Painter, fonts: &Fonts, t: &Prepared, place: &Placement) {
+/// Draw a prepared chart in `place`, its text through `fonts`.
+pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &Placement) {
     if !place.is_drawable() || place.w <= 0.0 || place.h <= 0.0 {
         return;
     }
@@ -1193,7 +1251,11 @@ pub(crate) fn draw(painter: &mut Painter, fonts: &Fonts, t: &Prepared, place: &P
 
     match &t.body {
         Body::Pie(pie) => {
-            let d = (right - left).min(bottom - top).max(0.0);
+            let shrink = match t.app {
+                App::Excel => EXCEL_PIE_SHRINK,
+                App::PowerPoint => 0.0,
+            };
+            let d = (right - left).min(bottom - top - shrink).max(0.0);
             let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
             draw_pie(painter, &frame, pie, cx, cy, d / 2.0);
         }
@@ -1254,13 +1316,13 @@ pub(crate) fn draw(painter: &mut Painter, fonts: &Fonts, t: &Prepared, place: &P
     content.save_state();
     content.transform(place.matrix(painter.page_height));
     for (label, x, baseline) in texts {
-        label.draw(content, fonts, x as f32, (h - baseline) as f32);
+        fonts.draw(content, label, x as f32, (h - baseline) as f32);
     }
     content.restore_state();
 }
 
 /// Where the plot goes inside `left`..`right`, `top`..`bottom`.
-fn plot_rect(a: &Axes, fonts: &Fonts, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+fn plot_rect(a: &Axes, fonts: &dyn TextHost, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
     let mut r = Rect {
         x0: left,
         y0: top,
@@ -1325,7 +1387,7 @@ fn draw_axes<'l>(
     frame: &Frame,
     a: &'l Axes,
     r: Rect,
-    fonts: &Fonts,
+    fonts: &dyn TextHost,
     texts: &mut Vec<(&'l Label, f64, f64)>,
 ) {
     let place = frame.place;
@@ -1743,9 +1805,10 @@ fn draw_lines(
     }
 }
 
+/// A pie, or a doughnut's rings: the series split the band between the
+/// hole and the edge evenly, the first innermost (probe-charts, xlsx).
 fn draw_pie(painter: &mut Painter, frame: &Frame, pie: &Pie, cx: f64, cy: f64, r: f64) {
-    let total: f64 = pie.slices.iter().map(|s| s.0).sum();
-    if total <= 0.0 || r <= 0.0 {
+    if r <= 0.0 {
         return;
     }
     let (first, hole) = match pie.plot.kind {
@@ -1753,17 +1816,37 @@ fn draw_pie(painter: &mut Painter, frame: &Frame, pie: &Pie, cx: f64, cy: f64, r
         PlotKind::Doughnut { first_slice, hole } => (first_slice, hole / 100.0),
         _ => (0.0, 0.0),
     };
+    let n = pie.rings.len().max(1) as f64;
+    for (k, ring) in pie.rings.iter().enumerate() {
+        let inner = r * (hole + (1.0 - hole) * k as f64 / n);
+        let outer = r * (hole + (1.0 - hole) * (k + 1) as f64 / n);
+        draw_ring(painter, frame, ring, (cx, cy), (inner, outer), first);
+    }
+}
+
+fn draw_ring(
+    painter: &mut Painter,
+    frame: &Frame,
+    slices: &[(f64, Option<Paint>, Option<Stroke>)],
+    (cx, cy): (f64, f64),
+    (inner, r): (f64, f64),
+    first: f64,
+) {
+    let total: f64 = slices.iter().map(|s| s.0).sum();
+    if total <= 0.0 || r <= 0.0 {
+        return;
+    }
     let mut a0 = first;
-    for (v, fill, stroke) in &pie.slices {
+    for (v, fill, stroke) in slices {
         let sweep = 360.0 * v / total;
         if sweep <= 0.0 {
             continue;
         }
         let a1 = a0 + sweep;
         let mut path = Vec::new();
-        if hole > 0.0 {
+        if inner > 0.0 {
             path.extend(frame.arc(cx, cy, r, a0, a1, true));
-            path.extend(frame.arc(cx, cy, r * hole, a1, a0, false));
+            path.extend(frame.arc(cx, cy, inner, a1, a0, false));
         } else if sweep >= 360.0 {
             path.extend(frame.circle(cx, cy, r));
         } else {

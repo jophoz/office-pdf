@@ -16,8 +16,8 @@
 
 use std::collections::HashSet;
 
-use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, StyleMatrix, Xfrm};
-use drawingml::{ImageEmbedder, ShapeGeometry, Theme, pattern};
+use drawingml::props::{Color, Fill, Line, StyleMatrix, Xfrm};
+use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
 use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
@@ -31,9 +31,7 @@ use crate::error::{Deadline, Error};
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
 use crate::{chart, table, text};
-
-/// The width PowerPoint gives an outline that names none.
-const DEFAULT_LINE_WIDTH: f32 = 0.75;
+use drawingml_pdf::colors::Scheme;
 
 /// Colour resolution for one slide.
 pub(crate) struct Colors<'a> {
@@ -42,81 +40,18 @@ pub(crate) struct Colors<'a> {
     styles: &'a StyleMatrix,
 }
 
-impl Colors<'_> {
+impl Scheme for Colors<'_> {
     fn scheme(&self, name: &str) -> Option<[u8; 3]> {
         let slot = self.map.slot(name);
         self.theme.colors.get(slot).copied()
     }
+}
 
-    /// `color`, with `placeholder` standing for `phClr`.
-    pub(crate) fn resolve(
-        &self,
-        color: &Color,
-        placeholder: Option<[u8; 3]>,
-    ) -> Option<([u8; 3], f32)> {
-        let rgba = color.resolve(&|name| {
-            if name == "phClr" {
-                placeholder
-            } else {
-                self.scheme(name)
-            }
-        })?;
-        Some((rgba.rgb, rgba.alpha))
-    }
-
+impl Colors<'_> {
     fn reference_color(&self, color: Option<&Color>) -> Option<[u8; 3]> {
         color
             .and_then(|c| self.resolve(c, None))
             .map(|(rgb, _)| rgb)
-    }
-
-    pub(crate) fn paint(
-        &self,
-        fill: &Fill,
-        placeholder: Option<[u8; 3]>,
-        group: Option<&Fill>,
-    ) -> Option<Paint> {
-        match fill {
-            Fill::None => None,
-            Fill::Solid(c) => {
-                let (rgb, alpha) = self.resolve(c, placeholder)?;
-                Some(Paint::Solid { rgb, alpha })
-            }
-            Fill::Gradient(g) => {
-                let mut stops: Vec<(f32, [u8; 3])> = g
-                    .stops
-                    .iter()
-                    .filter_map(|s| Some((s.position, self.resolve(&s.color, placeholder)?.0)))
-                    .collect();
-                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-                if stops.is_empty() {
-                    return None;
-                }
-                Some(Paint::Gradient {
-                    stops,
-                    shape: g.shape.clone(),
-                })
-            }
-            Fill::Picture(p) => Some(Paint::Picture(p.clone())),
-            // ponytail: the colours' transparency is left out; an unknown
-            // preset fills with the background colour.
-            Fill::Pattern { preset, fg, bg } => {
-                let color = |c: &Option<Color>, default| {
-                    c.as_ref()
-                        .and_then(|c| self.resolve(c, placeholder))
-                        .map_or(default, |c| c.0)
-                };
-                let (fg, bg) = (color(fg, [0, 0, 0]), color(bg, [255, 255, 255]));
-                Some(match pattern::preset_pixels(preset, fg, bg) {
-                    Some(cells) => Paint::Pattern(cells),
-                    None => Paint::Solid {
-                        rgb: bg,
-                        alpha: 1.0,
-                    },
-                })
-            }
-            Fill::Group => group.and_then(|g| self.paint(g, placeholder, None)),
-        }
     }
 
     /// The shape's fill: its own, else the style's `fillRef`.
@@ -184,31 +119,6 @@ impl Colors<'_> {
             (None, None) => return None,
         };
         self.line_stroke(&line, placeholder)
-    }
-
-    /// An outline as drawn, with `placeholder` standing for `phClr`.
-    pub(crate) fn line_stroke(&self, line: &Line, placeholder: Option<[u8; 3]>) -> Option<Stroke> {
-        let (rgb, alpha) = match self.paint(line.fill.as_ref()?, placeholder, None)? {
-            Paint::Solid { rgb, alpha } => (rgb, alpha),
-            // ponytail: a gradient outline drawn in its first colour.
-            Paint::Gradient { stops, .. } => (stops.first()?.1, 1.0),
-            // ponytail: a pattern outline drawn in its first cell's colour.
-            Paint::Pattern(cells) => ([cells[0], cells[1], cells[2]], 1.0),
-            Paint::Picture(_) => return None,
-        };
-        let open_end = |e: Option<drawingml::props::LineEnd>| e.filter(|e| e.kind != EndKind::None);
-        Some(Stroke {
-            rgb,
-            alpha,
-            width: line.width.unwrap_or(DEFAULT_LINE_WIDTH),
-            dash: line.dash.clone().unwrap_or_default(),
-            cap: line.cap.unwrap_or(LineCap::Flat),
-            // The export joins round when the outline names no join
-            // (probe-shapes, the outlined picture).
-            join: line.join.unwrap_or(LineJoin::Round),
-            head: open_end(line.head),
-            tail: open_end(line.tail),
-        })
     }
 }
 
@@ -380,23 +290,11 @@ fn shape_table<'s>(
 }
 
 /// A chart frame's chart, prepared for its slide.
-fn shape_chart<'s>(
-    number: usize,
-    colors: &Colors,
-    fonts: &FontIndex,
-    shape: &'s Shape,
-) -> Option<chart::Prepared<'s>> {
+fn shape_chart<'s>(colors: &Colors, shape: &'s Shape) -> Option<chart::Prepared<'s>> {
     let ShapeKind::GraphicFrame { chart: Some(c), .. } = &shape.kind else {
         return None;
     };
-    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
-    let env = text::Env {
-        theme: colors.theme,
-        color: &color,
-        slide_number: number,
-        fonts,
-    };
-    Some(chart::prepare(c, colors, &env))
+    Some(chart::prepare(c, colors, chart::App::PowerPoint))
 }
 
 fn geometry_of(shape: &Shape) -> ShapeGeometry {
@@ -451,8 +349,17 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             if let Some(t) = shape_table(p, slide, number, &colors, index, shape) {
                 t.collect(&mut keys, &mut chars);
             }
-            if let Some(c) = shape_chart(number, &colors, index, shape) {
-                c.collect(&mut keys, &mut chars);
+            if let Some(c) = shape_chart(&colors, shape) {
+                let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+                let env = text::Env {
+                    theme: colors.theme,
+                    color: &color,
+                    slide_number: number,
+                    fonts: index,
+                };
+                for l in c.labels() {
+                    text::Label::new(&l.text, &l.props, &env).collect(&mut keys, &mut chars);
+                }
             }
         });
         if late {
@@ -501,8 +408,19 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 table::draw(&mut painter, &colors, &fonts, &t, place);
                 return;
             }
-            if let Some(c) = shape_chart(number, &colors, index, shape) {
-                chart::draw(&mut painter, &fonts, &c, place);
+            if let Some(c) = shape_chart(&colors, shape) {
+                let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+                let env = text::Env {
+                    theme: colors.theme,
+                    color: &color,
+                    slide_number: number,
+                    fonts: index,
+                };
+                let host = text::ChartText {
+                    env: &env,
+                    fonts: &fonts,
+                };
+                chart::draw(&mut painter, &host, &c, place);
                 return;
             }
             paint_shape(&mut painter, &colors, shape, place, group_fill);
@@ -548,7 +466,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
     use drawingml::ShapeGeometry;
-    use drawingml::props::{ShapeStyle, StyleRef};
+    use drawingml::props::{LineCap, LineJoin, ShapeStyle, StyleRef};
 
     fn theme() -> Theme {
         let mut t = Theme::default();

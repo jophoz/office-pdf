@@ -4,14 +4,12 @@
 //! transforms ([`place`]), their text ([`text`]), tables ([`table`]),
 //! SmartArt and charts ([`chart`]); one page per shown slide ([`render`]).
 
-pub mod chart;
 pub mod error;
-pub mod paint;
-pub mod place;
 pub mod render;
 pub mod table;
 pub mod text;
 
+pub use drawingml_pdf::{chart, paint, place};
 use std::time::Duration;
 
 use office_fonts::FontSetup;

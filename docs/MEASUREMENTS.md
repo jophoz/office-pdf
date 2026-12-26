@@ -1436,3 +1436,28 @@ Conversor (`pptx-pdf`): Jaccard 0,9874 e SSIM 0,9915 neste caso; o
 gráfico do `corpus-features` dá 0,9921. Os caminhos batem a 0,05 pt; o que
 sobra são as legendas (até 0,5 pt, larguras de texto) e a página de
 dispersão, quase vazia, onde qualquer meio ponto pesa.
+
+## Gráficos no Excel
+
+Caso `xlsx/probe-charts`: onze planilhas com os dados em A1:D5 e um
+gráfico do `AddChart2` a 20 pt da esquerda e 100 pt do topo, quase todos
+de 450 × 270 pt (um de 300 × 180, uma pizza de 300 × 180 e outra de
+260 × 400). O texto padrão é 9 pt e o título, 14 pt.
+
+- **Leiaute**: as regras do PowerPoint, com as distâncias escaladas pelo
+  texto, acertam a largura, a legenda e os rótulos dos eixos a ~0,7 pt;
+  a área de plotagem do Excel começa ~1 pt mais abaixo e termina ~1,8 pt
+  mais acima (pendente).
+- **Pizza**: quando a altura limita, o diâmetro é 5,4 pt menor que a
+  altura que sobra (199,44 em vez de 204,84 a 450 × 270; 108,72 em vez de
+  114,12 a 300 × 180); quando a largura limita (260 × 400), é a largura
+  (248,04). O PowerPoint usa o menor dos dois sem desconto.
+- **Pizza de várias séries**: mostra só a primeira, e o título automático
+  é o nome dela (conta como gráfico de uma série).
+- **Rosca de várias séries**: um anel por série, a primeira por dentro; os
+  anéis dividem por igual a faixa entre o furo (`holeSize` 75) e a borda.
+  A legenda segue os pontos do primeiro anel.
+
+Conversor (`xlsx-pdf`): Jaccard 0,8363 e SSIM 0,8733. As pizzas e as
+roscas passam de 0,9; as linhas e a dispersão, de traços finos, sentem o
+deslocamento vertical da plotagem.

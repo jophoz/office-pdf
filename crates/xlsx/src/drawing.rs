@@ -1,10 +1,11 @@
 //! A sheet's drawing part (`xl/drawings/drawingN.xml`): the pictures and
-//! where they are anchored. Shapes, charts and groups are not read yet.
+//! charts and where they are anchored. Shapes and groups are not read yet.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
 use drawingml::Picture;
+use drawingml::chart::ChartSpace;
 use opc::Package;
 
 use crate::xml::{El, attr, child};
@@ -49,6 +50,81 @@ pub struct SheetPicture {
     pub name: String,
     pub anchor: Anchor,
     pub picture: Picture,
+}
+
+#[derive(Clone, Debug)]
+pub struct SheetChart {
+    pub name: String,
+    pub anchor: Anchor,
+    pub chart: ChartSpace,
+}
+
+const CHART_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+
+/// The printed charts of a drawing part: chart frames (`graphicFrame`)
+/// whose chart part reads. Hidden frames and those not printed with the
+/// sheet are left out.
+pub fn read_charts<R: Read + Seek>(
+    pkg: &Package<R>,
+    part: &str,
+) -> Result<Vec<SheetChart>, opc::Error> {
+    let Some(xml) = pkg.text(part)? else {
+        return Ok(Vec::new());
+    };
+    let Ok(doc) = opc::parse_xml(part, &xml) else {
+        return Ok(Vec::new());
+    };
+    let rels = pkg.relationships(part)?;
+    let mut out = Vec::new();
+    for node in doc.root_element().children().filter(|n| n.is_element()) {
+        let Some(anchor) = parse_anchor(node) else {
+            continue;
+        };
+        let printed = child(node, "clientData")
+            .and_then(|c| attr(c, "fPrintsWithSheet"))
+            .is_none_or(|v| v != "0" && v != "false");
+        let Some(frame) = child(node, "graphicFrame") else {
+            continue;
+        };
+        let nv = child(frame, "nvGraphicFramePr").and_then(|n| child(n, "cNvPr"));
+        let hidden = nv
+            .and_then(|n| attr(n, "hidden"))
+            .is_some_and(|v| v == "1" || v == "true");
+        if !printed || hidden {
+            continue;
+        }
+        let Some(data) = child(frame, "graphic").and_then(|g| child(g, "graphicData")) else {
+            continue;
+        };
+        if attr(data, "uri") != Some(CHART_URI) {
+            continue;
+        }
+        let Some(id) = child(data, "chart").and_then(|c| {
+            c.attributes()
+                .find(|a| a.name() == "id")
+                .map(|a| a.value().to_string())
+        }) else {
+            continue;
+        };
+        let Some(target) = rels.iter().find(|r| r.id == id && !r.external) else {
+            continue;
+        };
+        let Some(chart_xml) = pkg.text(&target.target)? else {
+            continue;
+        };
+        let Ok(chart_doc) = opc::parse_xml(&target.target, &chart_xml) else {
+            continue;
+        };
+        out.push(SheetChart {
+            name: nv
+                .and_then(|n| attr(n, "name"))
+                .unwrap_or_default()
+                .to_string(),
+            anchor,
+            chart: ChartSpace::parse(chart_doc.root_element()),
+        });
+    }
+    Ok(out)
 }
 
 /// The printed pictures of a drawing part. Hidden pictures, pictures not

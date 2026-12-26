@@ -338,6 +338,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "drawingml-pdf"
+version = "0.1.0"
+dependencies = [
+ "drawingml",
+ "pdf-out",
+ "pdf-writer",
+ "xlsx",
+]
+
+[[package]]
 name = "ecb"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -858,6 +868,7 @@ name = "pptx-pdf"
 version = "0.1.0"
 dependencies = [
  "drawingml",
+ "drawingml-pdf",
  "log",
  "office-fonts",
  "opc",
@@ -1362,6 +1373,7 @@ name = "xlsx-pdf"
 version = "0.1.0"
 dependencies = [
  "drawingml",
+ "drawingml-pdf",
  "lopdf",
  "office-fonts",
  "pdf-out",

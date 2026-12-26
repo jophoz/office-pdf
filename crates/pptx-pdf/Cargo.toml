@@ -10,6 +10,7 @@ publish.workspace = true
 pptx.workspace = true
 opc.workspace = true
 drawingml.workspace = true
+drawingml-pdf.workspace = true
 pdf-out.workspace = true
 pdf-writer.workspace = true
 office-fonts.workspace = true

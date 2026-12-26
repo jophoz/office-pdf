@@ -2,6 +2,7 @@
 //! X3), cell drawing ([`render`], X4), pagination ([`page`], X5) and
 //! headers and footers ([`headfoot`], X5).
 
+pub mod chart;
 pub mod color;
 pub mod conditional;
 pub mod error;

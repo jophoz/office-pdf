@@ -594,6 +594,22 @@ impl Label {
     }
 }
 
+/// A chart's text laid out with the presentation's fonts.
+pub struct ChartText<'a> {
+    pub env: &'a Env<'a>,
+    pub fonts: &'a Fonts,
+}
+
+impl drawingml_pdf::chart::TextHost for ChartText<'_> {
+    fn width(&self, label: &drawingml_pdf::chart::Label) -> f32 {
+        Label::new(&label.text, &label.props, self.env).width(self.fonts)
+    }
+
+    fn draw(&self, content: &mut Content, label: &drawingml_pdf::chart::Label, x: f32, y: f32) {
+        Label::new(&label.text, &label.props, self.env).draw(content, self.fonts, x, y);
+    }
+}
+
 /// The embedded faces of the families `keys` name, decoded from Embedded
 /// OpenType, keyed as `office_fonts` looks them up. A face that does not
 /// decode is left out (the text falls back as if it were not there).

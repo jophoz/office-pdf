@@ -24,6 +24,7 @@ use xlsx::styles::{
 };
 use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, Workbook};
 
+use crate::chart::{ChartText, WorkbookScheme};
 use crate::color::{self, Role};
 use crate::conditional::{Bar, Marks};
 use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
@@ -31,6 +32,8 @@ use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, Normal, PageNumber};
 use crate::page::{self, Block, Layout, Sizes, Titles};
 use crate::pattern::{self, Tile};
+use drawingml_pdf::paint::Painter;
+use drawingml_pdf::place::Placement;
 
 /// Blank between a cell's edge and its text, on either side:
 /// `⌈MDW / 4⌉ + 4` printer pixels, with the maximum digit width of the
@@ -294,6 +297,11 @@ impl Fonts {
             .get(&font.pdf_name)
             .and_then(|records| records.iter().find(|(p, _)| f32::from(*p) == ppem));
         Some(record.map_or(&self.unhinted, |(_, w)| w))
+    }
+
+    /// `key` when it is registered.
+    pub(crate) fn known<'k>(&self, key: &'k FontKey) -> Option<&'k FontKey> {
+        self.by_key.contains_key(key).then_some(key)
     }
 
     pub(crate) fn get(&self, key: &FontKey) -> &(FontEntry, FontMetrics) {
@@ -723,6 +731,33 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     for sheet in &sheets {
         headfoot::collect(sheet, &hf_normal, &field_chars, &mut keys, &mut chars);
     }
+    // The sheets' charts, laid out up to their text.
+    let scheme = WorkbookScheme(&wb.theme);
+    let charts: HashMap<usize, Vec<(Anchor, drawingml_pdf::chart::Prepared)>> = printed
+        .iter()
+        .map(|&i| {
+            let prepared = wb.sheets[i]
+                .charts
+                .iter()
+                .map(|c| {
+                    (
+                        c.anchor,
+                        drawingml_pdf::chart::prepare(
+                            &c.chart,
+                            &scheme,
+                            drawingml_pdf::chart::App::Excel,
+                        ),
+                    )
+                })
+                .collect();
+            (i, prepared)
+        })
+        .collect();
+    for prepared in charts.values() {
+        for (_, c) in prepared {
+            crate::chart::collect(&c.labels(), &wb.theme, &mut keys, &mut chars);
+        }
+    }
     let mut keys: Vec<FontKey> = keys.into_iter().collect();
     keys.sort_by(|a, b| (&a.name, a.bold, a.italic).cmp(&(&b.name, b.bold, b.italic)));
     let embedded = EmbeddedFonts::new();
@@ -831,12 +866,18 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             rows: title_rows.map(|r| (r.first.row, r.last.row)),
             cols: title_cols.map(|r| (r.first.col, r.last.col)),
         };
-        let no_pictures = Vec::new();
-        let sheet_pictures = pictures.get(&i).unwrap_or(&no_pictures);
+        let anchors: Vec<Anchor> = pictures
+            .get(&i)
+            .into_iter()
+            .flatten()
+            .map(|(a, _)| *a)
+            .chain(charts.get(&i).into_iter().flatten().map(|(a, _)| *a))
+            .collect();
         let mut areas = print_ranges(wb, i);
         if !has_area {
-            // Excel prints the pictures too: the range grows to hold them.
-            if let Some(p) = picture_range(sheet, &grid, sheet_pictures) {
+            // Excel prints the pictures and charts too: the range grows to
+            // hold them.
+            if let Some(p) = picture_range(sheet, &grid, &anchors) {
                 areas = vec![match areas.first() {
                     Some(a) => CellRange {
                         first: CellRef::new(0, 0),
@@ -908,6 +949,8 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         let grid = Grid::new(normal_metrics.clone(), &sheet.format, options.screen_dpi);
         let no_pictures = Vec::new();
         let sheet_pictures = pictures.get(i).unwrap_or(&no_pictures);
+        let no_charts = Vec::new();
+        let sheet_charts = charts.get(i).unwrap_or(&no_charts);
         if last_sheet != Some(*i) {
             sheet_page = 0;
             last_sheet = Some(*i);
@@ -924,6 +967,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             let page_tiles = RefCell::new(BTreeSet::new());
             let gradients = RefCell::new(Vec::new());
             let mut content = Content::new();
+            let mut chart_patterns = Vec::new();
             content.save_state();
             let stretch = device_stretch(
                 page.width,
@@ -962,6 +1006,47 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     gradients: &gradients,
                 };
                 drawer.draw(&mut content);
+                if body && !sheet_charts.is_empty() {
+                    let anchors: Vec<Anchor> = sheet_charts.iter().map(|(a, _)| *a).collect();
+                    let frames = drawer.frames(&anchors);
+                    if !frames.is_empty() {
+                        drawer.enter_cells(&mut content);
+                        // Back to y up, with y_up = -y_grid: a placement in
+                        // grid space on a page 0 pt tall.
+                        content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+                        let mut painter = Painter {
+                            content: std::mem::replace(&mut content, Content::new()),
+                            doc: &mut doc,
+                            images: &mut embedder,
+                            patterns: Vec::new(),
+                            page_height: 0.0,
+                        };
+                        let host = ChartText {
+                            fonts: &fonts,
+                            theme: &wb.theme,
+                        };
+                        for (k, (x, y, w, h)) in frames {
+                            let place = Placement {
+                                x: f64::from(x),
+                                y: f64::from(y),
+                                w: f64::from(w),
+                                h: f64::from(h),
+                                rotation: 0.0,
+                                flip_h: false,
+                                flip_v: false,
+                            };
+                            drawingml_pdf::chart::draw(
+                                &mut painter,
+                                &host,
+                                &sheet_charts[k].1,
+                                &place,
+                            );
+                        }
+                        content = painter.content;
+                        chart_patterns.extend(painter.patterns);
+                        content.restore_state();
+                    }
+                }
             }
             pages += 1;
             let number = PageNumber {
@@ -987,6 +1072,8 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             content.restore_state();
             sheet_page += 1;
             let mut page_resources = resources.clone();
+            page_resources.patterns.extend(chart_patterns);
+            page_resources.xobjects = embedder.xobjects().to_vec();
             for &t in page_tiles.borrow().iter() {
                 let key = (t, page.height.to_bits());
                 let r = match tile_patterns.get(&key) {
@@ -1023,13 +1110,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     Ok(doc.finish(&Metadata::default()))
 }
 
-/// The last row and column a sheet's pictures reach, for the print range of
-/// a sheet without a print area.
-fn picture_range(
-    sheet: &SheetData,
-    grid: &Grid,
-    pictures: &[(Anchor, String)],
-) -> Option<(u32, u32)> {
+/// The last row and column a sheet's pictures and charts reach, for the
+/// print range of a sheet without a print area.
+fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[Anchor]) -> Option<(u32, u32)> {
     let (sx, sy) = (grid.col_scale(), grid.row_scale());
     // The cell `len` printed points past the start of `first`.
     let walk = |first: u32, len: f32, size: &dyn Fn(u32) -> f32, max: u32| {
@@ -1044,7 +1127,7 @@ fn picture_range(
     let col_w = |c: u32| grid.col_width(sheet, c);
     let row_h = |r: u32| grid.row_height(sheet, r, None);
     let mut last: Option<(u32, u32)> = None;
-    for (anchor, _) in pictures {
+    for anchor in anchors {
         let (row, col) = match anchor {
             // A corner at offset 0 does not reach into its cell.
             Anchor::TwoCell { from, to } => (
@@ -1325,41 +1408,76 @@ impl PageDrawer<'_> {
         )
     }
 
-    /// Pictures over the cells. Excel measures them from the margins'
-    /// corner, 4 printer pixels up and left of the grid.
-    fn draw_pictures(&self, content: &mut Content, width: f32, height: f32) {
+    /// The block's grid space, clipped to its cells: `draw`'s transform.
+    /// Restore the state after.
+    fn enter_cells(&self, content: &mut Content) {
+        let b = self.block;
+        let s = self.scale;
+        let r = b.range;
+        content.save_state();
+        content.transform([s, 0.0, 0.0, s, b.origin.0, b.origin.1]);
+        content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+        content.rect(0.0, 0.0, self.x(r.last.col + 1), self.y(r.last.row + 1));
+        content.clip_nonzero();
+        content.end_path();
+    }
+
+    /// The boxes (grid space: x, y down, w, h) of the anchored frames
+    /// that show in this block, with their indices.
+    fn frames(&self, anchors: &[Anchor]) -> Vec<(usize, (f32, f32, f32, f32))> {
+        let r = self.block.range;
+        let (width, height) = (self.x(r.last.col + 1), self.y(r.last.row + 1));
+        anchors
+            .iter()
+            .enumerate()
+            .filter_map(|(k, a)| Some((k, self.anchor_box(a, width, height)?)))
+            .collect()
+    }
+
+    /// Where an anchored picture or chart lands in grid space; None when
+    /// it misses the block. Excel measures them from the margins' corner,
+    /// 4 printer pixels up and left of the grid.
+    fn anchor_box(&self, anchor: &Anchor, width: f32, height: f32) -> Option<(f32, f32, f32, f32)> {
         let (sx, sy) = self.picture_scale;
         let r = self.block.range;
         let inset = page::GRID_INSET / self.scale;
+        // Skip frames that start past the block before measuring.
+        if let Some((row, col)) = anchor.first_cell()
+            && (row > r.last.row || col > r.last.col)
+        {
+            return None;
+        }
+        let (x, y, w, h) = match anchor {
+            Anchor::TwoCell { from, to } => {
+                let (x0, y0) = self.marker_point(from);
+                let (x1, y1) = self.marker_point(to);
+                (x0, y0, x1 - x0, y1 - y0)
+            }
+            Anchor::OneCell { from, size } => {
+                let (x0, y0) = self.marker_point(from);
+                (x0, y0, size.0 * sx, size.1 * sy)
+            }
+            // From the sheet's corner, cell A1.
+            Anchor::Absolute { at, size } => (
+                self.x(0) + at.0 * sx,
+                self.y(0) + at.1 * sy,
+                size.0 * sx,
+                size.1 * sy,
+            ),
+        };
+        let (x, y) = (x - inset, y - inset);
+        if w <= 0.0 || h <= 0.0 || x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0 {
+            return None;
+        }
+        Some((x, y, w, h))
+    }
+
+    /// Pictures over the cells.
+    fn draw_pictures(&self, content: &mut Content, width: f32, height: f32) {
         for (anchor, name) in self.pictures {
-            // Skip pictures that start past the block before measuring.
-            if let Some((row, col)) = anchor.first_cell()
-                && (row > r.last.row || col > r.last.col)
-            {
+            let Some((x, y, w, h)) = self.anchor_box(anchor, width, height) else {
                 continue;
-            }
-            let (x, y, w, h) = match anchor {
-                Anchor::TwoCell { from, to } => {
-                    let (x0, y0) = self.marker_point(from);
-                    let (x1, y1) = self.marker_point(to);
-                    (x0, y0, x1 - x0, y1 - y0)
-                }
-                Anchor::OneCell { from, size } => {
-                    let (x0, y0) = self.marker_point(from);
-                    (x0, y0, size.0 * sx, size.1 * sy)
-                }
-                // From the sheet's corner, cell A1.
-                Anchor::Absolute { at, size } => (
-                    self.x(0) + at.0 * sx,
-                    self.y(0) + at.1 * sy,
-                    size.0 * sx,
-                    size.1 * sy,
-                ),
             };
-            let (x, y) = (x - inset, y - inset);
-            if w <= 0.0 || h <= 0.0 || x >= width || y >= height || x + w <= 0.0 || y + h <= 0.0 {
-                continue;
-            }
             // Excel prints the picture in whole pixels: only its place
             // stretches with the page (`probe-images`: 627 px wide, 75.24 pt).
             let (w, h) = (w / self.stretch.0, h / self.stretch.1);

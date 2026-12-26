@@ -11,6 +11,7 @@ xlsx.workspace = true
 office-fonts.workspace = true
 ttf-parser.workspace = true
 drawingml.workspace = true
+drawingml-pdf.workspace = true
 pdf-out.workspace = true
 pdf-writer.workspace = true
 text-layout.workspace = true

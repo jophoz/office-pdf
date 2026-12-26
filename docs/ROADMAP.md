@@ -78,6 +78,15 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   as desenha sobre as células, escaladas como a grade e medidas do canto
   das margens, cortadas entre páginas, e a área impressa cresce para
   contê-las. Casos `xlsx/probe-images` e `xlsx/probe-picture-pages`.
+- [x] **Gráficos das planilhas**: `xlsx::drawing` lê os quadros de
+  gráfico e as partes deles; o desenho sai do `drawingml-pdf` (o mesmo do
+  PPTX, agora compartilhado) na âncora, com as cores do tema da pasta e o
+  texto pelas fontes do Excel. Caso `xlsx/probe-charts` (os tipos do PPTX,
+  pizza e rosca de várias séries, três tamanhos). Falta: a área de
+  plotagem do Excel fica ~2 pt mais baixa em cima e mais alta embaixo
+  (as distâncias medidas no PowerPoint escaladas para o texto de 9 pt
+  não bastam; precisa de mais tamanhos medidos), formas e grupos do
+  desenho.
 - [x] **Linhas de grade impressas** (`printOptions gridLines`): 1 px de
   impressora, fora de mesclagens, bordas e células preenchidas, com a
   moldura de 8 px. Caso `xlsx/probe-print-gridlines`.

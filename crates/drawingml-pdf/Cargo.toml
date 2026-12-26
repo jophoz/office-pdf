@@ -1,0 +1,13 @@
+[package]
+name = "drawingml-pdf"
+description = "DrawingML painted into pdf-out content: fills, outlines, placement and charts, shared by the PPTX and XLSX converters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+drawingml.workspace = true
+pdf-out.workspace = true
+pdf-writer.workspace = true
+xlsx.workspace = true

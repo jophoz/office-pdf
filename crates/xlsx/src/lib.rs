@@ -1,6 +1,6 @@
 //! SpreadsheetML reader for the XLSX converter (roadmap X1), the number
 //! formatter ([`numfmt`], X2), the header and footer codes ([`headfoot`],
-//! X5) and the sheets' pictures ([`drawing`]).
+//! X5) and the sheets' pictures and charts ([`drawing`]).
 //!
 //! [`Workbook::from_bytes`] (or [`Workbook::read`]) reads a package through
 //! `opc` (which caps part sizes): `xl/workbook.xml` (sheets, defined names,
@@ -68,6 +68,8 @@ pub struct Sheet {
     pub drawing: Option<String>,
     /// The printed pictures of the drawing part.
     pub pictures: Vec<drawing::SheetPicture>,
+    /// The printed charts of the drawing part.
+    pub charts: Vec<drawing::SheetChart>,
     /// Why the part could not be read, when it could not.
     pub error: Option<String>,
 }
@@ -193,6 +195,7 @@ impl Workbook {
                 data: SheetData::default(),
                 drawing: None,
                 pictures: Vec::new(),
+                charts: Vec::new(),
                 error: None,
             };
             if kind == SheetKind::Worksheet {
@@ -327,6 +330,11 @@ fn read_sheet<R: Read + Seek>(
         // A damaged drawing loses its pictures, not the sheet.
         match drawing::read_pictures(pkg, part) {
             Ok(pictures) => sheet.pictures = pictures,
+            Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
+            Err(_) => {}
+        }
+        match drawing::read_charts(pkg, part) {
+            Ok(charts) => sheet.charts = charts,
             Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
             Err(_) => {}
         }

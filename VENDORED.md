@@ -48,6 +48,6 @@ docxide antes.
 Código escrito aqui, sem origem no docxide: `crates/office-fonts/src/metrics.rs`, `crates/office-fonts/src/eot.rs` (segue a especificação EOT e a MicroType Express do W3C), `crates/drawingml/src/props.rs`,
 `text.rs`, `pattern.rs` (os bitmaps vêm do PDF do PowerPoint) e `path_shade.rs` (a tabela vem do `presetShapeDefinitions.xml` do ECMA-376),
 `crates/pdf-out/src/shading.rs` (a costura de funções segue
-`src/pdf/assembly.rs`), `crates/pdf-out/src/tiling.rs`, `crates/pptx`, `crates/pptx-pdf`, `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/xlsx-pdf`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
+`src/pdf/assembly.rs`), `crates/pdf-out/src/tiling.rs`, `crates/pptx`, `crates/pptx-pdf`, `crates/drawingml-pdf`, `crates/pdf-probe`, `crates/visual-test/src/lib.rs` e `tests/visual.rs`, `tools/office-export`, `crates/text-layout`, `crates/xlsx`, `crates/xlsx-pdf`, `crates/pdf-out/src/document.rs` (o XMP, o Info e o catálogo seguem `src/pdf/assembly.rs`), `crates/opc` (baseado nas ideias
 de `read_zip_*`, `part_path` e `parse_rels_xml` de `src/docx/mod.rs`) e
 `crates/smoke`.

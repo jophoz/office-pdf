@@ -30,6 +30,7 @@ opc = { path = "crates/opc" }
 office-fonts = { path = "crates/office-fonts" }
 pdf-out = { path = "crates/pdf-out" }
 drawingml = { path = "crates/drawingml" }
+drawingml-pdf = { path = "crates/drawingml-pdf" }
 text-layout = { path = "crates/text-layout" }
 xlsx = { path = "crates/xlsx" }
 xlsx-pdf = { path = "crates/xlsx-pdf" }
