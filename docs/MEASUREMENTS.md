@@ -1444,10 +1444,9 @@ gráfico do `AddChart2` a 20 pt da esquerda e 100 pt do topo, quase todos
 de 450 × 270 pt (um de 300 × 180, uma pizza de 300 × 180 e outra de
 260 × 400). O texto padrão é 9 pt e o título, 14 pt.
 
-- **Leiaute**: as regras do PowerPoint, com as distâncias escaladas pelo
-  texto, acertam a largura, a legenda e os rótulos dos eixos a ~0,7 pt;
-  a área de plotagem do Excel começa ~1 pt mais abaixo e termina ~1,8 pt
-  mais acima (pendente).
+- **Leiaute**: as regras do PowerPoint; as distâncias que dependem do
+  tamanho do texto não são proporcionais a ele (abaixo, "Texto dos
+  gráficos").
 - **Pizza**: quando a altura limita, o diâmetro é 5,4 pt menor que a
   altura que sobra (199,44 em vez de 204,84 a 450 × 270; 108,72 em vez de
   114,12 a 300 × 180); quando a largura limita (260 × 400), é a largura
@@ -1458,9 +1457,43 @@ de 450 × 270 pt (um de 300 × 180, uma pizza de 300 × 180 e outra de
   anéis dividem por igual a faixa entre o furo (`holeSize` 75) e a borda.
   A legenda segue os pontos do primeiro anel.
 
-Conversor (`xlsx-pdf`): Jaccard 0,8363 e SSIM 0,8733. As pizzas e as
-roscas passam de 0,9; as linhas e a dispersão, de traços finos, sentem o
-deslocamento vertical da plotagem.
+Conversor (`xlsx-pdf`): Jaccard 0,8802 e SSIM 0,9064.
+
+### Texto dos gráficos
+
+Caso `xlsx/probe-chart-text`: o gráfico de colunas de 450 × 270 pt com o
+texto dos eixos e da legenda a 7, 9, 12 e 16 pt (título a 14) e o título a
+10, 14 e 20 pt (texto a 9), sem título, e a 12 pt com a legenda à
+direita. Distâncias do quadro impresso (470,28 × 272,28 pt), em pontos,
+para o tamanho L do texto e T do título:
+
+| distância | 7 | 9 | 12 | 16 | reta |
+|---|---|---|---|---|---|
+| base da plotagem acima da borda | 39,95 | 46,07 | 55,27 | 67,52 | 18,50 + 3,064 L |
+| linha de base da legenda acima da borda | 11,10 | 11,85 | 12,78 | 14,01 | 8,91 + 0,32 L |
+| linha de base das categorias sob a plotagem | 11,23 | 14,28 | 19,06 | 25,46 | 1,59 L |
+| topo da plotagem sob a borda (título 14) | 37,09 | 37,09 | 38,42 | 40,86 | ver abaixo |
+| rótulos de valor: início | 6,52 | 6,52 | 6,52 | 6,52 | fixo |
+| rótulos de valor: fim até a plotagem | 6,49 | 8,33 | 11,11 | 14,84 | 0,925 L |
+
+| título | 10 | 14 | 20 | reta |
+|---|---|---|---|---|
+| linha de base sob a borda | 17,00 | 20,84 | 26,60 | 7,40 + 0,96 T |
+| topo da plotagem sob a borda (texto 9) | 32,21 | 37,09 | 44,42 | 20,00 + 1,221 T |
+
+- Sem título, a plotagem começa na margem (11,00): o rótulo de valor do
+  topo, centrado na linha de grade, não a empurra a 9 pt. A 12 e 16 pt ela
+  desce 1,33 e 3,77 pt: o que meia linha do rótulo (0,61 L) passa de
+  5,99 pt. O PowerPoint a 11,97 pt dá os 1,31 pt medidos lá.
+- A base da plotagem se divide entre a faixa da legenda (7,50 + 1,584 L)
+  e a dos rótulos de categoria (1,48 L, proporcional); as duas dão as do
+  PowerPoint a 11,97 pt (26,46 e 17,71).
+- As retas reproduzem as distâncias medidas no PowerPoint (título de
+  18,62 pt, texto de 11,97 pt) a 0,05 pt: o motor de gráficos é o mesmo, e
+  o conversor as usa nos dois.
+
+Conversor (`xlsx-pdf`): a plotagem a 0,02 pt e o texto a 0,05 pt nas oito
+páginas; Jaccard 0,9821 e SSIM 0,9880.
 
 ## Formas no Excel
 

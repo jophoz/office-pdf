@@ -82,10 +82,11 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   gráfico e as partes deles; o desenho sai do `drawingml-pdf` (o mesmo do
   PPTX, agora compartilhado) na âncora, com as cores do tema da pasta e o
   texto pelas fontes do Excel. Caso `xlsx/probe-charts` (os tipos do PPTX,
-  pizza e rosca de várias séries, três tamanhos). Falta: a área de
-  plotagem do Excel fica ~2 pt mais baixa em cima e mais alta embaixo
-  (as distâncias medidas no PowerPoint escaladas para o texto de 9 pt
-  não bastam; precisa de mais tamanhos medidos).
+  pizza e rosca de várias séries, três tamanhos) e
+  `xlsx/probe-chart-text` (como as distâncias crescem com o texto: uma
+  parte fixa e uma proporcional, as mesmas no PowerPoint). Falta: a
+  legenda à direita e o passo entre entradas em outros tamanhos (medidos
+  num só).
 - [x] **Formas das planilhas**: `xlsx::drawing` lê formas, conectores e
   grupos (com as imagens dentro deles); o `xlsx-pdf` os pinta pelo
   `drawingml-pdf` (o código das formas do PPTX), com a matriz de estilos

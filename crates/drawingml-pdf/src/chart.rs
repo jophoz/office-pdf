@@ -3,22 +3,26 @@
 //! probe-charts). Shared by the PPTX and XLSX converters: each brings its
 //! colour scheme ([`Scheme`]) and its text ([`TextHost`]).
 //!
-//! PowerPoint lays out a chart without a manual layout by fixed distances
-//! in points, measured at the default sizes (11.97 pt labels, 18.62 pt
-//! title) and scaled here with the text they belong to:
+//! Office lays out a chart without a manual layout by distances in points
+//! (the same in PowerPoint and Excel), measured at PowerPoint's default
+//! sizes (11.97 pt labels, 18.62 pt title) and, for how they grow with
+//! the text, at Excel's (xlsx/probe-chart-text: labels 7 to 16 pt, titles
+//! 10 to 20 pt):
 //!
-//! - 11 pt around the chart; a title takes a band of 1.704 × its size at
-//!   the top, its baseline 0.767 × its size below the margin;
-//! - a bottom legend takes 26.46 pt (its baseline 1.71 pt below the
-//!   margin's edge), a right one its widest entry plus 15.48 pt; the right
-//!   legend's entries are 20.47 pt apart and centred in the height left
-//!   under the title;
-//! - labels of a vertical axis start 4.49 pt into the left margin and end
-//!   11.06 pt before the plot; their line's centre is 3.48 pt above the
-//!   baseline; a vertical value axis lowers the plot by 1.31 pt; labels of
-//!   a horizontal axis take a band of 17.71 pt, their baseline 19.08 pt
-//!   under the plot; labels on the plot's edges (a value axis, or dates
-//!   between gridlines) push it in so they keep to the margin;
+//! - 11 pt around the chart; a title takes a band of 9 + 1.221 × its size
+//!   at the top, its baseline 0.96 × its size − 3.6 below the margin;
+//! - a bottom legend takes 7.5 + 1.584 × its size (its baseline 0.32 × its
+//!   size − 2.09 below the margin's edge), a right one its widest entry
+//!   plus 15.48 pt; the right legend's entries are 20.47 pt apart and
+//!   centred in the height left under the title;
+//! - labels of a vertical axis start 4.49 pt into the left margin, at any
+//!   size, and end 0.924 × their size before the plot; their line's centre
+//!   is 0.29 × their size above the baseline; the top value label lowers
+//!   the plot by what half its line (0.61 × its size) passes 5.99 pt;
+//!   labels of a horizontal axis take a band of 1.48 × their size, their
+//!   baseline 1.59 × their size under the plot; labels on the plot's edges
+//!   (a value axis, or dates between gridlines) push it in so they keep to
+//!   the margin;
 //! - the automatic scale starts at zero, adds 5 % of the range above the
 //!   highest value, and takes the first step of 1, 2 or 5 × 10ⁿ that
 //!   leaves at most 10 intervals;
@@ -94,15 +98,28 @@ const PAD: f64 = 11.0;
 const LABEL_SIZE: f64 = 11.97;
 /// The title size they were measured at (1862).
 const TITLE_SIZE: f64 = 18.62;
-/// Of the label size, measured at 11.97 pt.
+/// How far the vertical axis' labels start into the left margin, whatever
+/// their size (xlsx/probe-chart-text: 4.48 pt at 7, 9, 12 and 16 pt).
 const LABEL_OUTDENT: f64 = 4.49;
+/// Of the label size, measured at 11.97 pt.
 const LABEL_GAP: f64 = 11.06;
 const LINE_CENTER: f64 = 3.48;
-const TOP_OVERHANG: f64 = 1.31;
 const AXIS_BAND: f64 = 17.71;
 const AXIS_BASELINE: f64 = 19.08;
-const LEGEND_BAND: f64 = 26.46;
-const LEGEND_SINK: f64 = 1.71;
+/// Distances that grow with their text by a fixed part and a part in
+/// proportion, `(a, b)` for `a + b × size` (xlsx/probe-chart-text: labels
+/// at 7, 9, 12 and 16 pt, titles at 10, 14 and 20 pt; at 11.97 and
+/// 18.62 pt they are PowerPoint's, pptx/probe-charts):
+/// - a bottom legend's band, and its baseline's sink below the margin;
+const LEGEND_BAND: (f64, f64) = (7.50, 1.584);
+const LEGEND_SINK: (f64, f64) = (-2.09, 0.32);
+/// - the title's baseline below the margin, and its band;
+const TITLE_BASELINE: (f64, f64) = (-3.60, 0.96);
+const TITLE_BAND: (f64, f64) = (9.00, 1.221);
+/// - how far the top value label's line may rise above the plot's room
+///   before it lowers the plot: half its line (0.61 × the size) less this.
+const TOP_REACH: f64 = 5.99;
+const HALF_LINE: f64 = 0.61;
 const LEGEND_PITCH: f64 = 20.47;
 const LEGEND_OVERHANG: f64 = 1.06;
 const LEGEND_GAP: f64 = 16.54;
@@ -115,9 +132,6 @@ const ENTRY_GAP: f64 = 10.55;
 const LINE_ENTRY_GAP: f64 = 11.3;
 /// A horizontal legend stands this far right of the centre.
 const LEGEND_SHIFT: f64 = 2.2;
-/// Of the title size, measured at 18.62 pt.
-const TITLE_BASELINE: f64 = 14.28;
-const TITLE_BAND: f64 = 31.73;
 /// A major tick mark's length.
 const TICK: f64 = 3.8;
 /// Text a chart gives no size.
@@ -1174,11 +1188,10 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
 
     if let Some((title, overlay)) = &t.title {
         let ts = f64::from(title.size());
-        let k = ts / TITLE_SIZE;
         let tw = label_width(title, fonts);
-        texts.push((title, w / 2.0 - tw / 2.0, PAD + TITLE_BASELINE * k));
+        texts.push((title, w / 2.0 - tw / 2.0, PAD + affine(TITLE_BASELINE, ts)));
         if !overlay {
-            top = PAD + TITLE_BAND * k;
+            top = PAD + affine(TITLE_BAND, ts);
         }
     }
 
@@ -1206,9 +1219,9 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
                 let mut x = w / 2.0 - total / 2.0 + LEGEND_SHIFT * k;
                 // A top legend mirrors a bottom one.
                 let baseline = if l.position == LegendPos::Bottom {
-                    bottom0 - LEGEND_SINK * k
+                    bottom0 - affine(LEGEND_SINK, l.size)
                 } else {
-                    top + LEGEND_SINK * k + 2.0 * LINE_CENTER * k
+                    top + affine(LEGEND_SINK, l.size) + 2.0 * LINE_CENTER * k
                 };
                 for (e, ew) in l.entries.iter().zip(&widths) {
                     legend_draw.push((e, x, baseline));
@@ -1216,9 +1229,9 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
                 }
                 if !l.overlay {
                     if l.position == LegendPos::Bottom {
-                        bottom = bottom0 - LEGEND_BAND * k;
+                        bottom = bottom0 - affine(LEGEND_BAND, l.size);
                     } else {
-                        top += LEGEND_BAND * k;
+                        top += affine(LEGEND_BAND, l.size);
                     }
                 }
             }
@@ -1318,6 +1331,11 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
     content.restore_state();
 }
 
+/// `a + b × size`.
+fn affine((a, b): (f64, f64), size: f64) -> f64 {
+    a + b * size
+}
+
 /// Where the plot goes inside `left`..`right`, `top`..`bottom`.
 fn plot_rect(a: &Axes, fonts: &dyn TextHost, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
     let mut r = Rect {
@@ -1334,9 +1352,9 @@ fn plot_rect(a: &Axes, fonts: &dyn TextHost, left: f64, top: f64, right: f64, bo
                 .iter()
                 .map(|l| label_width(l, fonts))
                 .fold(0.0, f64::max);
-        r.x0 = r.x0.max(left - LABEL_OUTDENT * k + widest + LABEL_GAP * k);
+        r.x0 = r.x0.max(left - LABEL_OUTDENT + widest + LABEL_GAP * k);
         if a.y.labels_on_edges() {
-            r.y0 += TOP_OVERHANG * k;
+            r.y0 += (HALF_LINE * a.y.size - TOP_REACH).max(0.0);
         }
     }
     // The horizontal axis' labels, under the plot.
