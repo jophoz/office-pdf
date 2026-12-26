@@ -826,7 +826,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     // Pictures as stored: Excel already reduced them to 220 ppi on saving,
     // and its export keeps those pixels (docs/MEASUREMENTS.md, "Imagens").
     let mut embedder = ImageEmbedder::new(None);
-    let pictures: HashMap<usize, Vec<(Anchor, String)>> = printed
+    let pictures: HashMap<usize, Vec<(usize, Anchor, String)>> = printed
         .iter()
         .map(|&i| {
             let named = wb.sheets[i]
@@ -836,7 +836,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     let name = doc.with_parts(|pdf, alloc| {
                         embedder.embed(pdf, alloc, &p.picture, (72.0, 72.0))
                     });
-                    (p.anchor, name)
+                    (p.order, p.anchor, name)
                 })
                 .collect();
             (i, named)
@@ -887,7 +887,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .get(&i)
             .into_iter()
             .flatten()
-            .map(|(a, _)| (*a, false))
+            .map(|(_, a, _)| (*a, false))
             .chain(
                 charts
                     .get(&i)
@@ -1020,7 +1020,6 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     indent,
                     hidden_edges: RefCell::default(),
                     grid: &grid,
-                    pictures: if body { sheet_pictures } else { &[] },
                     picture_scale: (*col_scale, *row_scale),
                     stretch,
                     tiles: &tiles,
@@ -1030,15 +1029,26 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     gradients: &gradients,
                 };
                 drawer.draw(&mut content);
-                // Charts and shapes over the cells, in the drawing's order.
+                // Pictures, charts and shapes over the cells, in the
+                // drawing's order.
                 let sheet_shapes = &wb.sheets[*i].shapes;
-                if body && (!sheet_charts.is_empty() || !sheet_shapes.is_empty()) {
+                if body
+                    && (!sheet_pictures.is_empty()
+                        || !sheet_charts.is_empty()
+                        || !sheet_shapes.is_empty())
+                {
                     let mut items: Vec<(usize, Anchor, Frame)> = wb.sheets[*i]
                         .charts
                         .iter()
                         .zip(sheet_charts)
                         .enumerate()
                         .map(|(k, (c, (a, _)))| (c.order, *a, Frame::Chart(k)))
+                        .chain(
+                            sheet_pictures
+                                .iter()
+                                .enumerate()
+                                .map(|(k, (order, a, _))| (*order, *a, Frame::Picture(k))),
+                        )
                         .chain(
                             sheet_shapes
                                 .iter()
@@ -1084,6 +1094,14 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                                         &sheet_charts[k].1,
                                         &place,
                                     );
+                                }
+                                Frame::Picture(k) => {
+                                    // Back to grid space, y down.
+                                    let content = &mut painter.content;
+                                    content.save_state();
+                                    content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+                                    drawer.draw_picture(content, &sheet_pictures[k].2, frame);
+                                    content.restore_state();
                                 }
                                 Frame::Shape(k) => {
                                     let shape = &sheet_shapes[k].shape;
@@ -1173,6 +1191,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
 /// What an anchored frame over the cells draws.
 #[derive(Clone, Copy)]
 enum Frame {
+    Picture(usize),
     Chart(usize),
     Shape(usize),
 }
@@ -1330,8 +1349,6 @@ struct PageDrawer<'a> {
     /// For columns and rows outside the print range (merges and pictures
     /// that reach past it).
     grid: &'a Grid,
-    /// Embedded pictures with their anchors.
-    pictures: &'a [(Anchor, String)],
     /// Printed points per stored point, across and down.
     picture_scale: (f32, f32),
     /// The page's [`device_stretch`], which pictures' sizes escape.
@@ -1455,15 +1472,6 @@ impl PageDrawer<'_> {
         if self.sheet.print_options.grid_lines {
             self.draw_frame(content, width, height);
         }
-        if !self.pictures.is_empty() {
-            // Pictures stop at the page's cells.
-            content.save_state();
-            content.rect(0.0, 0.0, width, height);
-            content.clip_nonzero();
-            content.end_path();
-            self.draw_pictures(content, width, height);
-            content.restore_state();
-        }
         content.restore_state();
     }
 
@@ -1552,21 +1560,22 @@ impl PageDrawer<'_> {
         Some((x, y, w, h))
     }
 
-    /// Pictures over the cells.
-    fn draw_pictures(&self, content: &mut Content, width: f32, height: f32) {
-        for (anchor, name) in self.pictures {
-            let Some((x, y, w, h)) = self.anchor_box(anchor, width, height) else {
-                continue;
-            };
-            // Excel prints the picture in whole pixels: only its place
-            // stretches with the page (`probe-images`: 627 px wide, 75.24 pt).
-            let (w, h) = (w / self.stretch.0, h / self.stretch.1);
-            // Grid space is y down: the image's top row goes at `y`.
-            content.save_state();
-            content.transform([w, 0.0, 0.0, -h, x, y + h]);
-            content.x_object(Name(name.as_bytes()));
-            content.restore_state();
-        }
+    /// A picture over the cells in its box (grid space), in `draw`'s
+    /// space; it stops at the page's cells.
+    fn draw_picture(&self, content: &mut Content, name: &str, (x, y, w, h): (f32, f32, f32, f32)) {
+        let r = self.block.range;
+        let (width, height) = (self.x(r.last.col + 1), self.y(r.last.row + 1));
+        content.save_state();
+        content.rect(0.0, 0.0, width, height);
+        content.clip_nonzero();
+        content.end_path();
+        // Excel prints the picture in whole pixels: only its place
+        // stretches with the page (`probe-images`: 627 px wide, 75.24 pt).
+        let (w, h) = (w / self.stretch.0, h / self.stretch.1);
+        // Grid space is y down: the image's top row goes at `y`.
+        content.transform([w, 0.0, 0.0, -h, x, y + h]);
+        content.x_object(Name(name.as_bytes()));
+        content.restore_state();
     }
 
     fn cells(&self) -> impl Iterator<Item = CellRef> + '_ {

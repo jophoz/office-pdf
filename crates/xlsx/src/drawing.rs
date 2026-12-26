@@ -53,6 +53,8 @@ impl Anchor {
 
 #[derive(Clone, Debug)]
 pub struct SheetPicture {
+    /// The anchor's place among the part's objects.
+    pub order: usize,
     pub name: String,
     pub anchor: Anchor,
     pub picture: Picture,
@@ -207,7 +209,12 @@ pub fn read_pictures<R: Read + Seek>(
     let rels = pkg.relationships(part)?;
     let mut media: HashMap<String, Option<Picture>> = HashMap::new();
     let mut out = Vec::new();
-    for node in doc.root_element().children().filter(|n| n.is_element()) {
+    for (order, node) in doc
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+        .enumerate()
+    {
         let Some(anchor) = parse_anchor(node) else {
             continue;
         };
@@ -250,6 +257,7 @@ pub fn read_pictures<R: Read + Seek>(
             continue;
         };
         out.push(SheetPicture {
+            order,
             name: nv
                 .and_then(|n| attr(n, "name"))
                 .unwrap_or_default()

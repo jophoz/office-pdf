@@ -1464,10 +1464,11 @@ deslocamento vertical da plotagem.
 
 ## Formas no Excel
 
-Caso `xlsx/probe-shapes`: quatro planilhas com formas do `AddShape` no
+Caso `xlsx/probe-shapes`: cinco planilhas com formas do `AddShape` no
 estilo padrão (retângulo, elipse, retângulo arredondado, seta, estrela),
-caixas de texto do `AddTextbox`, linhas e um conector com pontas, um grupo
-e formas giradas e espelhadas; fonte Normal e fontes do tema em Calibri.
+caixas de texto do `AddTextbox`, linhas e um conector com pontas, um grupo,
+formas giradas e espelhadas, e a ordem entre imagens e formas e o texto
+que não cabe; fonte Normal e fontes do tema em Calibri.
 O Excel grava o DrawingML inteiro (`bodyPr anchor="t"`, `algn="l"`,
 `sz="1100"`, o `xdr:style` com `fontRef minor lt1`): a geometria, o
 preenchimento e o contorno saem como no PowerPoint.
@@ -1495,7 +1496,16 @@ preenchimento e o contorno saem como no PowerPoint.
   da borda.
 - **Linhas**: a âncora de uma linha horizontal tem altura 0 e é
   desenhada.
+- **Ordem**: imagens, gráficos e formas se empilham na ordem das âncoras
+  no desenho (retângulo, imagem por cima, elipse por cima da imagem).
+- **Texto que não cabe** (`vertOverflow="clip"`, o que o Excel grava nas
+  caixas de texto): nada é recortado, as linhas que terminam abaixo da
+  margem interna de baixo ficam de fora inteiras. Três linhas de 13,44 pt
+  a partir de 3,6 pt: numa caixa de 30 pt e numa de 32 pt sai só a
+  primeira (a segunda termina a 30,48 pt, dentro da caixa de 32 mas depois
+  de 32 − 3,6); numa de 40 pt, duas. Uma palavra mais larga que a caixa
+  quebra entre letras, como no PowerPoint.
 
-Conversor (`xlsx-pdf`): Jaccard 0,9855 e SSIM 0,9896. O
+Conversor (`xlsx-pdf`): Jaccard 0,9861 e SSIM 0,9906. O
 `xlsx/probe-theme-colors`, que tem formas nas cores do tema, foi de 0,66
 para 0,93.

@@ -20,7 +20,9 @@
 //!   the size; small caps draw lower case as capitals at 0.8 of the size;
 //!   underline and strikeout come from the font's `post` and `OS/2`;
 //! - the text turns with its shape; a vertical flip turns it 180°, a
-//!   horizontal flip leaves it.
+//!   horizontal flip leaves it;
+//! - with `vertOverflow="clip"`, a line that ends below the bottom inset
+//!   is left out whole (measured in Excel).
 //!
 //! Excel lays a shape's text out by the same rules in its printer's
 //! 600-dpi pixels ([`App::Excel`], `xlsx/probe-shapes`, docs/MEASUREMENTS.md
@@ -150,6 +152,9 @@ pub struct Prepared {
     insets: [f32; 4],
     anchor: Anchor,
     wrap: bool,
+    /// `vertOverflow="clip"`: lines that end past the bottom inset are not
+    /// drawn.
+    clip: bool,
 }
 
 /// What preparing needs from the slide.
@@ -526,6 +531,7 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
         insets: std::array::from_fn(|i| body.insets[i].unwrap_or(DEFAULT_INSETS[i]).max(0.0)),
         anchor: body.anchor.unwrap_or(Anchor::Top),
         wrap: body.wrap.unwrap_or(true),
+        clip: body.vert_overflow.as_deref() == Some("clip"),
     }
 }
 
@@ -1087,12 +1093,26 @@ pub fn draw(
     let width = (rw - li - ri).max(0.0);
     let inner_top = b + rh - ti;
     let inner_height = rh - ti - bi;
-    let (laid, total) = lay_out(text, fonts, width);
+    let (mut laid, total) = lay_out(text, fonts, width);
     let mut top = match text.anchor {
         Anchor::Center => inner_top - (inner_height - total) / 2.0,
         Anchor::Bottom => inner_top - (inner_height - total),
         _ => inner_top,
     };
+
+    if text.clip {
+        // Excel draws the lines that end above the bottom inset, whole
+        // (`xlsx/probe-shapes`, sheet "Ordem": boxes 30, 32 and 40 pt tall).
+        let limit = b + bi - 0.01;
+        let mut para_top = top;
+        for l in &mut laid {
+            let start = para_top;
+            l.para
+                .lines
+                .retain(|line| start - line.top - line.height >= limit);
+            para_top -= l.para.height;
+        }
+    }
 
     content.save_state();
     content.transform(text_placement(place).matrix(page_height));

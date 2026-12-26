@@ -12,6 +12,11 @@
 #    straight connector with an oval head.
 # 4. Grupo: a group of a rectangle, an oval and a text box; a rectangle
 #    turned 30 degrees with text; a right arrow flipped horizontally.
+# 5. Ordem: a rectangle, a picture over it and an oval over the picture
+#    (the drawing order across pictures and shapes); a text box too short
+#    for its three lines (Excel writes vertOverflow="clip"), the same 32 pt
+#    tall (its second line ends inside the box but in the bottom inset),
+#    and one too narrow for a long word.
 #
 # Measures (docs/MEASUREMENTS.md, "Formas no Excel"): whether Excel draws
 # shapes and their text as PowerPoint does.
@@ -27,7 +32,12 @@ Use-Excel {
     $fonts = $wb.Theme.ThemeFontScheme
     $fonts.MinorFont.Item(1).Name = 'Calibri'   # msoThemeLatin
     $fonts.MajorFont.Item(1).Name = 'Calibri Light'
-    while ($wb.Worksheets.Count -lt 4) { [void]$wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) }
+    $scratch = New-ScratchDir
+    $photo = New-PhotoBitmap 800 400
+    Save-Jpeg $photo "$scratch\photo.jpg" 92
+    $photo.Dispose()
+    try {
+    while ($wb.Worksheets.Count -lt 5) { [void]$wb.Worksheets.Add([Type]::Missing, $wb.Worksheets.Item($wb.Worksheets.Count)) }
 
     $ws = $wb.Worksheets.Item(1)
     $ws.Name = 'Formas'
@@ -95,6 +105,28 @@ Use-Excel {
     $f = $ws.Shapes.AddShape(33, 280, 180, 160, 60)
     $f.Flip(0)                                               # msoFlipHorizontal
 
+    $ws = $wb.Worksheets.Item(5)
+    $ws.Name = 'Ordem'
+    $ws.Range('A1').Value2 = 'Ordem'
+    [void]$ws.Shapes.AddShape(1, 20, 40, 200, 100)
+    [void]$ws.Shapes.AddPicture("$scratch\photo.jpg", 0, -1, 120, 80, 200, 100)
+    [void]$ws.Shapes.AddShape(9, 260, 120, 120, 80)
+    $tb = $ws.Shapes.AddTextbox(1, 20, 250, 140, 30)
+    $tb.TextFrame2.TextRange.Text = "Primeira linha`rSegunda linha`rTerceira linha"
+    $tb.TextFrame2.AutoSize = 0
+    $tb.Height = 30
+    $tb = $ws.Shapes.AddTextbox(1, 300, 250, 140, 32)
+    $tb.TextFrame2.TextRange.Text = "Primeira linha`rSegunda linha`rTerceira linha"
+    $tb.TextFrame2.AutoSize = 0
+    $tb.Height = 32
+    $tb = $ws.Shapes.AddTextbox(1, 200, 250, 60, 40)
+    $tb.TextFrame2.TextRange.Text = 'Inconstitucionalissimamente'
+    $tb.TextFrame2.AutoSize = 0
+    $tb.Height = 40
+
     $wb.Worksheets.Item(1).Activate()
     Save-Workbook $wb $PSScriptRoot
+    } finally {
+        Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+    }
 }

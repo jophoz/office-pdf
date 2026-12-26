@@ -414,6 +414,8 @@ pub struct BodyProps {
     /// `spcCol`, in points.
     pub column_spacing: Option<f32>,
     pub rtl_columns: Option<bool>,
+    /// `vertOverflow`: `overflow`, `ellipsis` or `clip`.
+    pub vert_overflow: Option<String>,
 }
 
 impl BodyProps {
@@ -460,13 +462,14 @@ impl BodyProps {
                 .filter(|v| (1..=16).contains(v)),
             column_spacing: emu(node, "spcCol"),
             rtl_columns: flag(node, "rtlCol"),
+            vert_overflow: string(node, "vertOverflow"),
         }
     }
 
     pub fn over(&self, base: &Self) -> Self {
         over_fields!(self, base; anchor, anchor_center, wrap,
             autofit, vertical, rotation, upright, columns, column_spacing,
-            rtl_columns;
+            rtl_columns, vert_overflow;
             insets: std::array::from_fn(|i| self.insets[i].or(base.insets[i])))
     }
 }
