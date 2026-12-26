@@ -276,7 +276,7 @@ fn shape_chart<'s>(colors: &Colors, shape: &'s Shape) -> Option<chart::Prepared<
     let ShapeKind::GraphicFrame { chart: Some(c), .. } = &shape.kind else {
         return None;
     };
-    Some(chart::prepare(c, colors, chart::App::PowerPoint))
+    Some(chart::prepare(c, colors))
 }
 
 fn geometry_of(shape: &Shape) -> ShapeGeometry {

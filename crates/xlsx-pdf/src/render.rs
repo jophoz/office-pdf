@@ -739,16 +739,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             let prepared = wb.sheets[i]
                 .charts
                 .iter()
-                .map(|c| {
-                    (
-                        c.anchor,
-                        drawingml_pdf::chart::prepare(
-                            &c.chart,
-                            &scheme,
-                            drawingml_pdf::chart::App::Excel,
-                        ),
-                    )
-                })
+                .map(|c| (c.anchor, drawingml_pdf::chart::prepare(&c.chart, &scheme)))
                 .collect();
             (i, prepared)
         })

@@ -84,9 +84,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   texto pelas fontes do Excel. Caso `xlsx/probe-charts` (os tipos do PPTX,
   pizza e rosca de várias séries, três tamanhos) e
   `xlsx/probe-chart-text` (como as distâncias crescem com o texto: uma
-  parte fixa e uma proporcional, as mesmas no PowerPoint). Falta: a
-  legenda à direita e o passo entre entradas em outros tamanhos (medidos
-  num só).
+  parte fixa e uma proporcional, as mesmas no PowerPoint; a faixa da
+  legenda medida nas pizzas, as chaves de linha e a legenda à direita em
+  quatro tamanhos). Falta: a rosca de várias séries e a dispersão, que
+  ainda ficam em 0,94–0,96.
 - [x] **Formas das planilhas**: `xlsx::drawing` lê formas, conectores e
   grupos (com as imagens dentro deles); o `xlsx-pdf` os pinta pelo
   `drawingml-pdf` (o código das formas do PPTX), com a matriz de estilos

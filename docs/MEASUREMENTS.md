@@ -1399,8 +1399,8 @@ fixas, não proporcionais ao quadro.
   ~2,2 pt à direita do centro do quadro (nos quatro gráficos medidos). A
   dispersão sem linha usa a chave quadrada, só com o marcador.
 - **Legenda à direita**: entradas a 20,47 pt, centradas na altura que
-  sobra sob o título; o texto termina 1,06 pt além da margem e a
-  plotagem para 16,54 pt antes da chave.
+  sobra sob o título; o texto termina 1,06 pt além da margem (0,97 no
+  Excel, a qualquer tamanho) e a plotagem para 16,54 pt antes da chave.
 - **Ordem da legenda**: invertida nas barras horizontais e nas pilhas com
   legenda vertical (bate com a ordem da pilha).
 - **Eixo vertical**: os rótulos começam 4,49 pt dentro da margem esquerda
@@ -1442,30 +1442,34 @@ dispersão, quase vazia, onde qualquer meio ponto pesa.
 Caso `xlsx/probe-charts`: onze planilhas com os dados em A1:D5 e um
 gráfico do `AddChart2` a 20 pt da esquerda e 100 pt do topo, quase todos
 de 450 × 270 pt (um de 300 × 180, uma pizza de 300 × 180 e outra de
-260 × 400). O texto padrão é 9 pt e o título, 14 pt.
+260 × 400). O texto padrão é 9 pt e o título, 14 pt; o script fixa as
+fontes do tema em Calibri (o Excel desta máquina não acha a Aptos Narrow
+e imprime o texto dos gráficos em Calibri).
 
 - **Leiaute**: as regras do PowerPoint; as distâncias que dependem do
   tamanho do texto não são proporcionais a ele (abaixo, "Texto dos
   gráficos").
-- **Pizza**: quando a altura limita, o diâmetro é 5,4 pt menor que a
-  altura que sobra (199,44 em vez de 204,84 a 450 × 270; 108,72 em vez de
-  114,12 a 300 × 180); quando a largura limita (260 × 400), é a largura
-  (248,04). O PowerPoint usa o menor dos dois sem desconto.
+- **Pizza**: o círculo inscrito na área que sobra, como no PowerPoint
+  (203,74 pt de diâmetro a 450 × 270, 110,48 a 300 × 180, 249,76 a
+  260 × 400). A área termina na faixa da legenda, sem eixo embaixo.
 - **Pizza de várias séries**: mostra só a primeira, e o título automático
   é o nome dela (conta como gráfico de uma série).
 - **Rosca de várias séries**: um anel por série, a primeira por dentro; os
   anéis dividem por igual a faixa entre o furo (`holeSize` 75) e a borda.
   A legenda segue os pontos do primeiro anel.
 
-Conversor (`xlsx-pdf`): Jaccard 0,8802 e SSIM 0,9064.
+Conversor (`xlsx-pdf`): Jaccard 0,9745 e SSIM 0,9789. As pizzas batem a
+0,05 pt no diâmetro; o que sobra é a dispersão, quase vazia, e a rosca de
+várias séries.
 
 ### Texto dos gráficos
 
 Caso `xlsx/probe-chart-text`: o gráfico de colunas de 450 × 270 pt com o
 texto dos eixos e da legenda a 7, 9, 12 e 16 pt (título a 14) e o título a
-10, 14 e 20 pt (texto a 9), sem título, e a 12 pt com a legenda à
-direita. Distâncias do quadro impresso (470,28 × 272,28 pt), em pontos,
-para o tamanho L do texto e T do título:
+10, 14 e 20 pt (texto a 9), sem título, com a legenda à direita a 7, 9,
+12 e 16 pt, e pizzas e linhas com marcadores a 7, 9, 12 e 16 pt.
+Distâncias do quadro impresso (470,28 × 272,28 pt), em pontos, para o
+tamanho L do texto e T do título:
 
 | distância | 7 | 9 | 12 | 16 | reta |
 |---|---|---|---|---|---|
@@ -1475,6 +1479,11 @@ para o tamanho L do texto e T do título:
 | topo da plotagem sob a borda (título 14) | 37,09 | 37,09 | 38,42 | 40,86 | ver abaixo |
 | rótulos de valor: início | 6,52 | 6,52 | 6,52 | 6,52 | fixo |
 | rótulos de valor: fim até a plotagem | 6,49 | 8,33 | 11,11 | 14,84 | 0,925 L |
+| faixa da legenda embaixo (pizza) | 20,45 | 22,87 | 26,51 | 31,33 | 11,98 + 1,21 L |
+| legenda à direita: entre entradas | 14,46 | 16,87 | 20,51 | 25,35 | 5,98 + 1,21 L |
+| legenda à direita: da plotagem à chave | 15,18 | 15,72 | 16,55 | 17,64 | 13,26 + 0,274 L |
+| legenda à direita: fim do texto à borda | 10,03 | 10,04 | 10,04 | 10,03 | fixo |
+| chave de linha: entre entradas | 9,24 | 10,07 | 11,31 | 12,96 | 6,34 + 0,414 L |
 
 | título | 10 | 14 | 20 | reta |
 |---|---|---|---|---|
@@ -1485,15 +1494,21 @@ para o tamanho L do texto e T do título:
   topo, centrado na linha de grade, não a empurra a 9 pt. A 12 e 16 pt ela
   desce 1,33 e 3,77 pt: o que meia linha do rótulo (0,61 L) passa de
   5,99 pt. O PowerPoint a 11,97 pt dá os 1,31 pt medidos lá.
-- A base da plotagem se divide entre a faixa da legenda (7,50 + 1,584 L)
-  e a dos rótulos de categoria (1,48 L, proporcional); as duas dão as do
-  PowerPoint a 11,97 pt (26,46 e 17,71).
+- A base da plotagem se divide entre a faixa da legenda (11,98 + 1,21 L,
+  medida nas pizzas, que não têm eixo embaixo) e a dos rótulos de
+  categoria (1,854 L − 4,48, o resto); as duas dão as do PowerPoint a
+  11,97 pt (26,46 e 17,71).
+- A chave de linha (19,2 pt) e o vão até o texto (2,06 pt) não mudam com
+  o tamanho; uma legenda que começa por chave de linha fica 1,71 pt à
+  direita do centro, a qualquer tamanho.
 - As retas reproduzem as distâncias medidas no PowerPoint (título de
   18,62 pt, texto de 11,97 pt) a 0,05 pt: o motor de gráficos é o mesmo, e
   o conversor as usa nos dois.
 
-Conversor (`xlsx-pdf`): a plotagem a 0,02 pt e o texto a 0,05 pt nas oito
-páginas; Jaccard 0,9821 e SSIM 0,9880.
+Conversor (`xlsx-pdf`): a plotagem a 0,02 pt e o texto a 0,05 pt nas
+colunas, as pizzas a 0,05 pt, as legendas à direita a 0,16 pt e as de
+linha a 0,02 pt; Jaccard 0,9743 e SSIM 0,9806 nas 19 páginas (as linhas,
+finas, ficam em ~0,95).
 
 ## Formas no Excel
 

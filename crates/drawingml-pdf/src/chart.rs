@@ -11,26 +11,27 @@
 //!
 //! - 11 pt around the chart; a title takes a band of 9 + 1.221 × its size
 //!   at the top, its baseline 0.96 × its size − 3.6 below the margin;
-//! - a bottom legend takes 7.5 + 1.584 × its size (its baseline 0.32 × its
-//!   size − 2.09 below the margin's edge), a right one its widest entry
-//!   plus 15.48 pt; the right legend's entries are 20.47 pt apart and
-//!   centred in the height left under the title;
+//! - a bottom legend takes 11.98 + 1.21 × its size (its baseline 0.32 × its
+//!   size − 2.09 below the margin's edge); a right one ends 0.97 pt into
+//!   the margin, 13.26 + 0.274 × its size after the plot, its entries
+//!   5.98 + 1.21 × its size apart and centred in the height left under the
+//!   title;
 //! - labels of a vertical axis start 4.49 pt into the left margin, at any
 //!   size, and end 0.924 × their size before the plot; their line's centre
 //!   is 0.29 × their size above the baseline; the top value label lowers
 //!   the plot by what half its line (0.61 × its size) passes 5.99 pt;
-//!   labels of a horizontal axis take a band of 1.48 × their size, their
-//!   baseline 1.59 × their size under the plot; labels on the plot's edges
-//!   (a value axis, or dates between gridlines) push it in so they keep to
-//!   the margin;
+//!   labels of a horizontal axis take a band of 1.854 × their size − 4.48,
+//!   their baseline 1.59 × their size under the plot; labels on the plot's
+//!   edges (a value axis, or dates between gridlines) push it in so they
+//!   keep to the margin;
 //! - the automatic scale starts at zero, adds 5 % of the range above the
 //!   highest value, and takes the first step of 1, 2 or 5 × 10ⁿ that
 //!   leaves at most 10 intervals;
 //! - bars follow `gapWidth` and `overlap`; filled series (bars, areas)
 //!   draw under the axis lines, lines and markers over them; a gridline
 //!   where a visible axis line crosses is left out;
-//! - a pie shows its first series, a doughnut a ring for each; Excel's pie
-//!   is 5.4 pt shorter when the height limits it.
+//! - a pie fills the room left (its height, or its width when that is
+//!   less), showing its first series; a doughnut a ring for each.
 //!
 //! Numbers and dates are shown as Excel shows them in pt-BR, by
 //! `xlsx::numfmt`.
@@ -54,13 +55,6 @@ use xlsx::sheet::CellValue;
 use crate::colors::Scheme;
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::Placement;
-
-pub use crate::App;
-
-/// Excel's pie is this much shorter than the room left for it, when the
-/// height limits it (probe-charts, xlsx: 5.4 pt at 450 × 270 and at
-/// 300 × 180; none when the width limits it, nor in PowerPoint).
-const EXCEL_PIE_SHRINK: f64 = 5.4;
 
 /// One line of chart text: what it says and its properties, resolved
 /// over the chart's and Office's defaults. The converter lays it out.
@@ -104,15 +98,19 @@ const LABEL_OUTDENT: f64 = 4.49;
 /// Of the label size, measured at 11.97 pt.
 const LABEL_GAP: f64 = 11.06;
 const LINE_CENTER: f64 = 3.48;
-const AXIS_BAND: f64 = 17.71;
 const AXIS_BASELINE: f64 = 19.08;
 /// Distances that grow with their text by a fixed part and a part in
 /// proportion, `(a, b)` for `a + b × size` (xlsx/probe-chart-text: labels
 /// at 7, 9, 12 and 16 pt, titles at 10, 14 and 20 pt; at 11.97 and
 /// 18.62 pt they are PowerPoint's, pptx/probe-charts):
-/// - a bottom legend's band, and its baseline's sink below the margin;
-const LEGEND_BAND: (f64, f64) = (7.50, 1.584);
+/// - a bottom legend's band (a pie's room ends on it: 20.45, 22.87, 26.51
+///   and 31.33 pt), and its baseline's sink below the margin;
+const LEGEND_BAND: (f64, f64) = (11.98, 1.21);
 const LEGEND_SINK: (f64, f64) = (-2.09, 0.32);
+/// - a horizontal axis' labels' band (the rest of the room a column
+///   chart leaves under its plot: 18.5 + 3.064 × the size with the legend
+///   and the margin);
+const AXIS_BAND: (f64, f64) = (-4.48, 1.854);
 /// - the title's baseline below the margin, and its band;
 const TITLE_BASELINE: (f64, f64) = (-3.60, 0.96);
 const TITLE_BAND: (f64, f64) = (9.00, 1.221);
@@ -120,18 +118,29 @@ const TITLE_BAND: (f64, f64) = (9.00, 1.221);
 ///   before it lowers the plot: half its line (0.61 × the size) less this.
 const TOP_REACH: f64 = 5.99;
 const HALF_LINE: f64 = 0.61;
-const LEGEND_PITCH: f64 = 20.47;
-const LEGEND_OVERHANG: f64 = 1.06;
-const LEGEND_GAP: f64 = 16.54;
+/// - a side legend's entries' pitch (14.46, 16.87, 20.51 and 25.35 pt),
+///   and the gap between the plot and its keys (15.18, 15.72, 16.55 and
+///   17.64 pt).
+const LEGEND_PITCH: (f64, f64) = (5.98, 1.21);
+const LEGEND_GAP: (f64, f64) = (13.26, 0.274);
+/// A right legend's text ends this far into the right margin, at any size.
+const LEGEND_OVERHANG: f64 = 0.97;
 const KEY_SIZE: f64 = 6.57;
 const KEY_GAP: f64 = 2.95;
+/// A line key and the gap after it, whatever the text's size
+/// (xlsx/probe-chart-text: 19.2 and 2.05–2.08 pt at 7, 9, 12 and 16 pt).
 const LINE_KEY: f64 = 19.2;
 const LINE_KEY_GAP: f64 = 2.06;
-/// After a square key's entry, and after a line key's.
+/// After a square key's entry (of the label size).
 const ENTRY_GAP: f64 = 10.55;
-const LINE_ENTRY_GAP: f64 = 11.3;
-/// A horizontal legend stands this far right of the centre.
+/// After a line key's entry, `a + b × size` (xlsx/probe-chart-text: 9.24,
+/// 10.07, 11.33 and 12.97 pt; PowerPoint's 11.3 at 11.97 pt).
+const LINE_ENTRY_GAP: (f64, f64) = (6.34, 0.414);
+/// A horizontal legend stands this far right of the centre (of the label
+/// size), and one of line keys this far whatever the size
+/// (xlsx/probe-chart-text: 1.62–1.81 pt at 7, 9, 12 and 16 pt).
 const LEGEND_SHIFT: f64 = 2.2;
+const LINE_LEGEND_SHIFT: f64 = 1.71;
 /// A major tick mark's length.
 const TICK: f64 = 3.8;
 /// Text a chart gives no size.
@@ -312,7 +321,6 @@ enum Body<'c> {
 /// A chart ready to lay out once the fonts are known.
 #[derive(Clone, Debug)]
 pub struct Prepared<'c> {
-    app: App,
     background: Option<Paint>,
     border: Option<Stroke>,
     plot_fill: Option<Paint>,
@@ -801,7 +809,7 @@ fn text_size(ctx: &Ctx, own: &RunProps) -> f64 {
 
 /// The chart laid out up to its text, with `colors` for the scheme, as
 /// `app` exports it.
-pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme, app: App) -> Prepared<'c> {
+pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
     let ctx = Ctx { chart, colors };
     let plots: Vec<&Plot> = chart.plots.iter().collect();
     let pie = plots
@@ -958,7 +966,6 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme, app: App) -> Prep
     let fill_of = |look: &Look| ctx.look_fill(look).flatten();
     let stroke_of = |look: &Look| ctx.look_stroke(look).flatten();
     Prepared {
-        app,
         background: fill_of(&chart.look),
         border: stroke_of(&chart.look),
         plot_fill: fill_of(&chart.plot_look),
@@ -1123,7 +1130,7 @@ fn label_width(l: &Label, fonts: &dyn TextHost) -> f64 {
 
 fn key_width(key: &Key, k: f64) -> (f64, f64) {
     match key {
-        Key::Line(..) => (LINE_KEY * k, LINE_KEY_GAP * k),
+        Key::Line(..) => (LINE_KEY, LINE_KEY_GAP),
         _ => (KEY_SIZE * k, KEY_GAP * k),
     }
 }
@@ -1211,12 +1218,16 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
         match l.position {
             LegendPos::Bottom | LegendPos::Top => {
                 let gap = |e: &Entry| match e.key {
-                    Key::Line(..) => LINE_ENTRY_GAP * k,
+                    Key::Line(..) => affine(LINE_ENTRY_GAP, l.size),
                     _ => ENTRY_GAP * k,
                 };
                 let gaps: f64 = l.entries.iter().skip(1).map(gap).sum();
                 let total: f64 = widths.iter().sum::<f64>() + gaps;
-                let mut x = w / 2.0 - total / 2.0 + LEGEND_SHIFT * k;
+                let shift = match l.entries.first().map(|e| &e.key) {
+                    Some(Key::Line(..)) => LINE_LEGEND_SHIFT,
+                    _ => LEGEND_SHIFT * k,
+                };
+                let mut x = w / 2.0 - total / 2.0 + shift;
                 // A top legend mirrors a bottom one.
                 let baseline = if l.position == LegendPos::Bottom {
                     bottom0 - affine(LEGEND_SINK, l.size)
@@ -1237,22 +1248,22 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
             }
             _ => {
                 let ew = widths.iter().copied().fold(0.0, f64::max);
-                let pitch = LEGEND_PITCH * k;
+                let pitch = affine(LEGEND_PITCH, l.size);
                 let mid = (top + bottom0) / 2.0;
                 let first = mid - pitch * (l.entries.len() - 1) as f64 / 2.0;
                 let x = if l.position == LegendPos::Left {
-                    left0 - LEGEND_OVERHANG * k
+                    left0 - LEGEND_OVERHANG
                 } else {
-                    right0 + LEGEND_OVERHANG * k - ew
+                    right0 + LEGEND_OVERHANG - ew
                 };
                 for (i, e) in l.entries.iter().enumerate() {
                     legend_draw.push((e, x, first + pitch * i as f64 + LINE_CENTER * k));
                 }
                 if !l.overlay {
                     if l.position == LegendPos::Left {
-                        left = x + ew + LEGEND_GAP * k;
+                        left = x + ew + affine(LEGEND_GAP, l.size);
                     } else {
-                        right = x - LEGEND_GAP * k;
+                        right = x - affine(LEGEND_GAP, l.size);
                     }
                 }
             }
@@ -1261,11 +1272,7 @@ pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &P
 
     match &t.body {
         Body::Pie(pie) => {
-            let shrink = match t.app {
-                App::Excel => EXCEL_PIE_SHRINK,
-                App::PowerPoint => 0.0,
-            };
-            let d = (right - left).min(bottom - top - shrink).max(0.0);
+            let d = (right - left).min(bottom - top).max(0.0);
             let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
             draw_pie(painter, &frame, pie, cx, cy, d / 2.0);
         }
@@ -1359,8 +1366,7 @@ fn plot_rect(a: &Axes, fonts: &dyn TextHost, left: f64, top: f64, right: f64, bo
     }
     // The horizontal axis' labels, under the plot.
     if !a.x.labels.is_empty() {
-        let k = a.x.size / LABEL_SIZE;
-        r.y1 -= AXIS_BAND * k;
+        r.y1 -= affine(AXIS_BAND, a.x.size).max(0.0);
         if a.x.labels_on_edges() {
             let (first, last) = (a.x.labels.first(), a.x.labels.last());
             let (first, last) = if a.x.reversed() {

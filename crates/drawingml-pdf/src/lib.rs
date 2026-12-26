@@ -12,7 +12,7 @@ pub mod place;
 pub mod text;
 
 /// The application whose export the drawing follows where Excel and
-/// PowerPoint differ (a chart's pie, the metrics of text in shapes).
+/// PowerPoint differ (the metrics of text in shapes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
     PowerPoint,

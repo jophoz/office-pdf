@@ -1,4 +1,5 @@
-﻿# probe-charts: charts as Excel prints them (the Normal font Calibri 11),
+﻿# probe-charts: charts as Excel prints them (the Normal font and the
+# theme's fonts Calibri),
 # with the data PowerPoint gives a new chart (three series over four
 # categories) in A1:D5 of each sheet and the chart below it (left 20 pt,
 # top 100 pt), in Excel's default style.
@@ -27,6 +28,11 @@ Use-Excel {
     $normal = $wb.Styles.Item('Normal').Font
     Set-ComInvariant $normal 'Name' 'Calibri'
     Set-ComInvariant $normal 'Size' ([double]11)
+    # The theme's fonts too: this machine's Excel lacks Aptos Narrow and
+    # draws chart text in Calibri.
+    $fonts = $wb.Theme.ThemeFontScheme
+    $fonts.MinorFont.Item(1).Name = 'Calibri'   # msoThemeLatin
+    $fonts.MajorFont.Item(1).Name = 'Calibri Light'
     $charts = @(
         @{ Name = 'Colunas'; Type = 51 },                  # xlColumnClustered
         @{ Name = 'Pequeno'; Type = 51; W = 300; H = 180 },
