@@ -139,6 +139,10 @@ const QUARTER_BOX_PX: f32 = 5.0;
 /// The baseline sits this fraction of the font's ppem towards the descent
 /// from where the ascent puts it, in whole pixels.
 const QUARTER_SHIFT_PER_PPEM: f32 = 1.0 / 60.0;
+/// A slanted cell's sides and fill sit this many printer pixels left of
+/// its grid lines (half a thin line; `xlsx/probe-text-rotation`, sheet
+/// "Bordas").
+const SLANT_SHIFT_PX: f32 = 4.0;
 /// Stacked text (`textRotation` 255): bottom aligned, its last baseline
 /// sits the GDI descent and this many printer pixels over the cell's
 /// bottom (`xlsx/probe-text-rotation`, sheets "Pilha" and "Pilha2").
@@ -1651,10 +1655,24 @@ impl PageDrawer<'_> {
                 continue;
             };
             let (x, y, w, h) = self.rect(owner);
+            // A slanted cell fills its parallelogram.
+            let shape = |content: &mut Content| match self.slant(owner) {
+                Some(dx) => {
+                    let x = x - SLANT_SHIFT_PX * PX / self.scale;
+                    content.move_to(x, y + h);
+                    content.line_to(x + w, y + h);
+                    content.line_to(x + w + dx, y);
+                    content.line_to(x + dx, y);
+                    content.close_path();
+                }
+                None => {
+                    content.rect(x, y, w, h);
+                }
+            };
             match paint {
                 Paint::Solid(rgb) => {
                     set_fill(content, rgb);
-                    content.rect(x, y, w, h);
+                    shape(content);
                     content.fill_nonzero();
                 }
                 Paint::Tile(tile) => {
@@ -1662,7 +1680,7 @@ impl PageDrawer<'_> {
                     content.save_state();
                     content.set_fill_color_space(ColorSpaceOperand::Pattern);
                     content.set_fill_pattern([], Name(name.as_bytes()));
-                    content.rect(x, y, w, h);
+                    shape(content);
                     content.fill_nonzero();
                     content.restore_state();
                 }
@@ -2132,14 +2150,7 @@ impl PageDrawer<'_> {
         }
         if let Some(degrees) = oblique {
             // A bordered cell turns into a parallelogram.
-            let slanted = self.sheet.cell(at).is_some_and(|c| {
-                let xf = self.ctx.wb.styles.xf(c.style);
-                self.ctx.wb.styles.border(xf.border_id).is_some_and(|b| {
-                    [b.left, b.right, b.top, b.bottom]
-                        .iter()
-                        .any(|e| e.style != BorderStyle::None)
-                })
-            });
+            let slanted = self.slant(at).is_some();
             let turn = Oblique {
                 degrees,
                 slanted,
@@ -2790,10 +2801,12 @@ impl PageDrawer<'_> {
                     .filter(|&c| c >= r.first.col)
                     .map(|c| CellRef::new(row, c));
                 let b = (col <= r.last.col).then(|| CellRef::new(row, col));
+                // A slanted cell draws its sides itself.
+                let straight = |at: &CellRef| self.slant(*at).is_none();
                 let edge = if hidden.contains(&(row, col)) {
                     None
                 } else {
-                    self.edge(a, b, true)
+                    self.edge(a.filter(straight), b.filter(straight), true)
                 };
                 run = self.extend_run(content, run, edge, y, y + h, |c, e, from, to| {
                     self.stroke_edge(c, e, (x, from), (x, to))
@@ -2813,7 +2826,9 @@ impl PageDrawer<'_> {
                 }
                 let x = self.x(col);
                 let a = prev(row).map(|rw| CellRef::new(rw, col));
-                let edge = self.edge(a, Some(CellRef::new(row, col)), false);
+                // A slanted cell draws its top itself.
+                let b = Some(CellRef::new(row, col)).filter(|&at| self.slant(at).is_none());
+                let edge = self.edge(a, b, false);
                 run = self.extend_run(content, run, edge, x, x + w, |c, e, from, to| {
                     self.stroke_edge(c, e, (from, y), (to, y))
                 });
@@ -2822,6 +2837,45 @@ impl PageDrawer<'_> {
                 self.stroke_edge(content, e, (from, y), (to, y));
             }
         }
+        // Slanted cells: the top moved over, the sides from the bottom
+        // corners to the top ones.
+        for at in self.cells() {
+            let Some(dx) = self.slant(at) else {
+                continue;
+            };
+            let xf = self.ctx.wb.styles.xf(self.ctx.style_at(self.sheet, at));
+            let Some(border) = self.ctx.wb.styles.border(xf.border_id).cloned() else {
+                continue;
+            };
+            let (x, y, w, h) = self.rect(at);
+            let shift = SLANT_SHIFT_PX * PX / self.scale;
+            // The top starts where the left side ends.
+            self.stroke_edge(content, border.top, (x + dx, y), (x + w + dx - shift, y));
+            let x = x - shift;
+            self.stroke_edge(content, border.left, (x, y + h), (x + dx, y));
+            self.stroke_edge(content, border.right, (x + w, y + h), (x + w + dx, y));
+        }
+    }
+
+    /// How far a cell's top moves right when it is drawn as a
+    /// parallelogram: oblique text in a bordered cell, its sides at the
+    /// text's angle (`xlsx/probe-text-rotation`, sheet "Bordas").
+    fn slant(&self, at: CellRef) -> Option<f32> {
+        if self.merge(at).is_some() {
+            return None;
+        }
+        let cell = self.sheet.cell(at)?;
+        let xf = self.ctx.wb.styles.xf(cell.style);
+        let degrees = match xf.alignment.text_rotation {
+            d @ 1..=89 => d as f32,
+            d @ 91..=179 => 90.0 - d as f32,
+            _ => return None,
+        };
+        let border = self.ctx.wb.styles.border(xf.border_id)?;
+        [border.left, border.right, border.top, border.bottom]
+            .iter()
+            .any(|e| e.style != BorderStyle::None)
+            .then(|| self.row_h(at.row) / degrees.to_radians().tan())
     }
 
     /// Continue `run` with the edge from `from` to `to`, drawing the run
@@ -2873,10 +2927,18 @@ impl PageDrawer<'_> {
             BorderStyle::MediumDashDotDot => (2.0 * thin, &[5.76, 1.92, 1.92, 1.92, 1.92, 1.92]),
         };
         let horizontal = from.1 == to.1;
-        // Solid lines run half their width past each end to close corners.
-        let ext = if dash.is_empty() { width / 2.0 } else { 0.0 };
+        let slanted = !horizontal && from.0 != to.0;
+        // Solid lines run half their width past each end to close corners
+        // (a slanted side runs between the edges' centres).
+        let ext = if dash.is_empty() && !slanted {
+            width / 2.0
+        } else {
+            0.0
+        };
         let line = |content: &mut Content, offset: f32| {
-            let (a, b) = if horizontal {
+            let (a, b) = if slanted {
+                ((from.0 + offset, from.1), (to.0 + offset, to.1))
+            } else if horizontal {
                 ((from.0 - ext, from.1 + offset), (to.0 + ext, to.1 + offset))
             } else {
                 ((from.0 + offset, from.1 - ext), (to.0 + offset, to.1 + ext))

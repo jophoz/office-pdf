@@ -913,17 +913,20 @@ externa) do GDI:
     ajuste: confere a 1–2 px na Calibri 8 e 11, a 4 na Arial 11 e a 5 na
     Calibri 40.
   - Numa célula **com borda** a célula vira um paralelogramo: o lado de
-    cima desloca altura / tan θ, as bordas laterais são retas inclinadas e
-    o preenchimento é o paralelogramo (planilha "Bordas"); o recuo de cada
-    lado conta do lado inclinado, na altura do canto da caixa que o toca.
-    Sem borda, a célula fica retangular.
+    cima desloca altura / tan θ (para a direita com θ positivo), o de
+    baixo fica; as bordas laterais são retas inclinadas entre os centros
+    das de cima e de baixo e o preenchimento é o paralelogramo, os dois
+    meia linha fina (4 px) à esquerda das linhas da grade; a borda de cima
+    começa onde acaba o lado esquerdo (planilha "Bordas", a 0,01 pt). O
+    recuo de cada lado conta do lado inclinado, na altura do canto da
+    caixa que o toca. Sem borda, a célula fica retangular.
   - Os avanços no `TJ` do Excel encolhem 1,5 a 2,2 % com o ângulo, sem
     regra; a largura que alinha é a do texto deitado.
   - Com isso, os ângulos positivos ficam a até 0,2 pt na horizontal e
     0,64 pt na vertical (Calibri 40); os negativos saem 0,2 a 0,4 pt à
     direita (−15° à esquerda), sem regra achada.
-  - Não feito: o paralelogramo das bordas e do preenchimento e a quebra de
-    linha (a 45° o Excel quebra em duas linhas).
+  - Não feito: a quebra de linha (a 45° o Excel quebra em duas linhas) e
+    o paralelogramo com bordas médias, grossas ou duplas (não medidos).
 - **Empilhado** (255; planilhas "Pilha" e "Pilha2", Calibri 8 a 40 e
   Arial 11): um caractere por linha (o espaço também), as linhas a cada
   linha padrão da fonte (121 px na Calibri 11), cada uma centrada num
