@@ -680,7 +680,7 @@ pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, Error> {
 pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let deadline = Deadline::new(options.timeout);
     // Conditional formats become the cells' own.
-    let applied = crate::conditional::apply(wb);
+    let applied = crate::conditional::apply(wb, options.now, options.locale);
     let wb: &Workbook = &applied.wb;
     let no_marks = Marks::default();
     let normal_font = wb.styles.normal_font();

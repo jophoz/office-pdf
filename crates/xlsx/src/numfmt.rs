@@ -1153,7 +1153,7 @@ fn best_fraction(f: f64, max_den: u64) -> (u64, u64) {
 const MAX_SERIAL_1900: f64 = 2_958_466.0;
 const MAX_SERIAL_1904: f64 = MAX_SERIAL_1900 - 1462.0;
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -1178,7 +1178,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// Year, month, day and weekday (0 = Sunday) of a whole serial. In the
 /// 1900 system serial 0 is 1900-01-00 and 60 the 1900-02-29 that Lotus
 /// invented; weekdays count from serial 1 as a Sunday, as Excel does.
-fn serial_date(days: i64, date1904: bool) -> (i64, u32, u32, usize) {
+pub(crate) fn serial_date(days: i64, date1904: bool) -> (i64, u32, u32, usize) {
     if date1904 {
         let (y, m, d) = civil_from_days(days_from_civil(1904, 1, 1) + days);
         return (y, m, d, (days + 5).rem_euclid(7) as usize);
@@ -1194,7 +1194,7 @@ fn serial_date(days: i64, date1904: bool) -> (i64, u32, u32, usize) {
 }
 
 /// A `t="d"` cell's ISO 8601 text as a serial.
-fn iso_serial(iso: &str, date1904: bool) -> Option<f64> {
+pub(crate) fn iso_serial(iso: &str, date1904: bool) -> Option<f64> {
     let (date, time) = iso.split_once('T').unwrap_or((iso, ""));
     let mut ymd = date.splitn(3, '-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (ymd.next()??, ymd.next()??, ymd.next()??);

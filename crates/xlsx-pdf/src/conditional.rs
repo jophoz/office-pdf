@@ -8,10 +8,12 @@
 //! workbook ([`Bar`], `xlsx/probe-data-bars`, "Barras de dados"; [`Icon`],
 //! `xlsx/probe-icon-sets`, "Conjuntos de ícones").
 //!
-//! Read: comparisons with a number, a text or a cell (`cellIs`), text that
-//! contains, begins or ends with another, blanks, errors, duplicates,
-//! top and bottom ranks, averages, colour scales, data bars and icon sets.
-//! Formulas (`expression`) and time periods are not applied.
+//! Read: comparisons (`cellIs`), text that contains, begins or ends with
+//! another, blanks, errors, duplicates, top and bottom ranks, averages,
+//! colour scales, data bars, icon sets, formulas (`expression`) and time
+//! periods. Formulas go through `xlsx::formula`; one it cannot read
+//! leaves its rule unapplied. Time periods and `TODAY()` need the print
+//! time (`Options::now`).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +21,10 @@ use std::collections::{BTreeMap, HashMap};
 use drawingml::Theme;
 use xlsx::conditional::{
     AxisPosition, Condition, ConditionalFormat, DataBar, Dxf, IconSet, Operator, Rule, Threshold,
+    TimePeriod,
 };
+use xlsx::formula::{self, Cells, Env, ErrorKind, Formula, Value};
+use xlsx::numfmt::Locale;
 use xlsx::sheet::SheetData;
 use xlsx::styles::{Color, ColorKind, Edge, Fill, Pattern};
 use xlsx::{Cell, CellRange, CellRef, CellValue, Styles, Workbook};
@@ -27,6 +32,10 @@ use xlsx::{Cell, CellRange, CellRef, CellValue, Styles, Workbook};
 /// Most cells of a sheet a rule tests one by one, blanks included; past it
 /// only the cells the sheet stores are tested.
 const MAX_TESTED: u64 = 2_000_000;
+
+/// Most cells the formulas of one sheet's rules read; past it the rest
+/// evaluate to an error, and their rules do not apply.
+const FORMULA_BUDGET: u64 = 50_000_000;
 
 /// The format of the cell at `at`: its own, else its row's, else its
 /// column's, else the first.
@@ -94,8 +103,9 @@ pub struct Applied<'a> {
 }
 
 /// The workbook with its conditional formatting applied to the cells'
-/// formats; borrowed as is when no sheet has any.
-pub fn apply(wb: &Workbook) -> Applied<'_> {
+/// formats; borrowed as is when no sheet has any. `now` is the print time
+/// (a serial in local time) for time periods and `TODAY()`.
+pub fn apply<'a>(wb: &'a Workbook, now: Option<f64>, locale: &Locale) -> Applied<'a> {
     let mut marks = HashMap::new();
     if wb.sheets.iter().all(|s| s.data.conditional.is_empty()) {
         return Applied {
@@ -105,11 +115,23 @@ pub fn apply(wb: &Workbook) -> Applied<'_> {
     }
     let mut out = wb.clone();
     let mut made: HashMap<String, u32> = HashMap::new();
+    let extents: Vec<Option<CellRef>> = wb.sheets.iter().map(|s| extent(&s.data)).collect();
     for i in 0..out.sheets.len() {
         if out.sheets[i].data.conditional.is_empty() {
             continue;
         }
-        let (overlays, sheet_marks) = sheet_overlays(&out.sheets[i].data, &wb.styles, &wb.theme);
+        let budget = std::cell::Cell::new(FORMULA_BUDGET);
+        let ctx = Ctx {
+            book: Book {
+                wb,
+                sheet: i,
+                extents: &extents,
+            },
+            now,
+            locale,
+            budget: &budget,
+        };
+        let (overlays, sheet_marks) = sheet_overlays(&ctx);
         if !sheet_marks.bars.is_empty() || !sheet_marks.icons.is_empty() {
             marks.insert(i, sheet_marks);
         }
@@ -258,53 +280,119 @@ fn merged_style(styles: &mut Styles, base: u32, overlay: &Overlay) -> u32 {
     (styles.cell_xfs.len() - 1) as u32
 }
 
+/// The last row and column holding a cell.
+fn extent(sheet: &SheetData) -> Option<CellRef> {
+    let last = sheet.cells.keys().next_back()?;
+    let col = sheet.cells.keys().map(|c| c.col).max()?;
+    Some(CellRef::new(last.row, col))
+}
+
 /// A cell's value as the rules see it.
-#[derive(Clone, Debug, PartialEq)]
-enum Value {
-    Blank,
-    Number(f64),
-    Text(String),
-    Bool(bool),
-    Error,
+fn cell_value(sheet: &SheetData, at: CellRef, date1904: bool) -> Value {
+    sheet
+        .cell(at)
+        .map_or(Value::Blank, |c| Value::of(&c.value, date1904))
 }
 
-impl Value {
-    fn of(cell: Option<&Cell>) -> Self {
-        match cell.map(|c| &c.value) {
-            None | Some(CellValue::Empty) => Value::Blank,
-            Some(CellValue::Number(n)) => Value::Number(*n),
-            Some(CellValue::Text(t)) => {
-                Value::Text(t.runs.iter().map(|r| r.text.as_str()).collect())
-            }
-            Some(CellValue::Bool(b)) => Value::Bool(*b),
-            Some(CellValue::Error(_)) => Value::Error,
-            Some(CellValue::Date(d)) => Value::Text(d.clone()),
+/// What a sheet's formulas read: the workbook's cells, seen from it.
+struct Book<'w> {
+    wb: &'w Workbook,
+    sheet: usize,
+    extents: &'w [Option<CellRef>],
+}
+
+impl Book<'_> {
+    fn index(&self, sheet: Option<&str>) -> Option<usize> {
+        match sheet {
+            None => Some(self.sheet),
+            Some(name) => self
+                .wb
+                .sheets
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(name)),
         }
     }
 
-    /// As `SEARCH` and `LEFT` read it.
-    fn text(&self) -> String {
-        match self {
-            Value::Blank | Value::Error => String::new(),
-            Value::Number(n) => format_number(*n),
+    fn data(&self) -> &SheetData {
+        &self.wb.sheets[self.sheet].data
+    }
+}
+
+impl Cells for Book<'_> {
+    fn value(&self, sheet: Option<&str>, at: CellRef) -> Value {
+        match self.index(sheet) {
+            Some(i) => cell_value(&self.wb.sheets[i].data, at, self.wb.date1904),
+            None => Value::Error(ErrorKind::Ref),
+        }
+    }
+
+    fn extent(&self, sheet: Option<&str>) -> Option<CellRef> {
+        self.extents.get(self.index(sheet)?).copied().flatten()
+    }
+
+    fn name(&self, name: &str) -> Option<String> {
+        self.wb
+            .defined_name(name, self.sheet)
+            .map(|d| d.formula.clone())
+    }
+}
+
+/// Everything the rules of one sheet are worked out with.
+struct Ctx<'c> {
+    book: Book<'c>,
+    now: Option<f64>,
+    locale: &'c Locale,
+    budget: &'c std::cell::Cell<u64>,
+}
+
+impl Ctx<'_> {
+    fn value(&self, at: CellRef) -> Value {
+        cell_value(self.book.data(), at, self.book.wb.date1904)
+    }
+
+    /// A formula's value at `at`, its relative references written from
+    /// `origin`.
+    fn eval(&self, f: &Formula, origin: CellRef, at: CellRef) -> Value {
+        f.eval(&Env {
+            cells: &self.book,
+            origin,
+            at,
+            now: self.now,
+            date1904: self.book.wb.date1904,
+            locale: self.locale,
+            budget: self.budget,
+        })
+    }
+
+    /// A threshold's formula, worked out at the range's first cell.
+    fn number(&self, text: &str, origin: CellRef) -> Option<f64> {
+        match self.eval(&Formula::parse(text)?, origin, origin) {
+            Value::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// A value as the text rules read it (`SEARCH`, `LEFT`).
+    fn text(&self, v: &Value) -> String {
+        match v {
+            Value::Blank | Value::Error(_) => String::new(),
+            Value::Number(n) => formula::number_text(*n, self.locale.decimal),
             Value::Text(t) => t.clone(),
-            Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
+            Value::Bool(b) => if *b {
+                self.locale.true_text
+            } else {
+                self.locale.false_text
+            }
+            .into(),
         }
     }
-}
-
-fn format_number(n: f64) -> String {
-    let s = format!("{n}");
-    s.strip_suffix(".0").map_or(s.clone(), str::to_string)
 }
 
 /// The cells of a sheet the rules change, with what they change, and the
 /// cells' bars and icons.
-fn sheet_overlays(
-    sheet: &SheetData,
-    styles: &Styles,
-    theme: &Theme,
-) -> (BTreeMap<CellRef, Overlay>, Marks) {
+fn sheet_overlays(ctx: &Ctx) -> (BTreeMap<CellRef, Overlay>, Marks) {
+    let sheet = ctx.book.data();
+    let styles = &ctx.book.wb.styles;
     let mut marks = Marks::default();
     let Some(bounds) = stored_bounds(sheet) else {
         return (BTreeMap::new(), marks);
@@ -320,20 +408,24 @@ fn sheet_overlays(
     let mut stopped: std::collections::HashSet<CellRef> = Default::default();
     for (rule, cf) in rules {
         let cells = rule_cells(sheet, &cf.ranges, bounds);
-        let Some(test) = Test::new(rule, cf, sheet, &cells, styles, theme) else {
+        let Some(test) = Test::new(rule, cf, ctx, &cells) else {
             continue;
         };
         for &at in &cells {
             if stopped.contains(&at) {
                 continue;
             }
-            let value = Value::of(sheet.cell(at));
-            let Some(effect) = test.check(at, &value, sheet) else {
+            let value = ctx.value(at);
+            let Some(effect) = test.check(at, &value, ctx) else {
                 continue;
             };
             match effect {
                 Effect::Dxf => {
-                    if let Some(dxf) = rule.dxf.and_then(|d| styles.dxfs.get(d as usize)) {
+                    let dxf = rule
+                        .inline_dxf
+                        .as_deref()
+                        .or_else(|| rule.dxf.and_then(|d| styles.dxfs.get(d as usize)));
+                    if let Some(dxf) = dxf {
                         overlays.entry(at).or_default().take_dxf(dxf);
                     }
                 }
@@ -425,11 +517,14 @@ enum Effect {
 enum Test<'r> {
     CellIs {
         operator: Operator,
-        formulas: &'r [String],
+        formulas: Vec<Formula>,
         /// The top-left cell of the rule's first range: relative references
         /// count from it.
         origin: CellRef,
     },
+    Expression(Formula, CellRef),
+    /// Dates from the first day to the last, whole serials.
+    Period(f64, f64),
     Text(&'r Condition),
     Blanks(bool),
     Errors(bool),
@@ -506,10 +601,10 @@ struct BarScale {
 }
 
 impl BarScale {
+    /// `number` works out a threshold's formula.
     fn new(
         bar: &DataBar,
-        origin: CellRef,
-        sheet: &SheetData,
+        number: &dyn Fn(&str) -> Option<f64>,
         sorted: &[f64],
         styles: &Styles,
         theme: &Theme,
@@ -521,12 +616,7 @@ impl BarScale {
                 Threshold::Max => max,
                 Threshold::AutoMin => min.min(0.0),
                 Threshold::AutoMax => max.max(0.0),
-                Threshold::Number(s) | Threshold::Formula(s) => {
-                    match operand(s, origin, origin, sheet)? {
-                        Value::Number(n) => n,
-                        _ => return None,
-                    }
-                }
+                Threshold::Number(s) | Threshold::Formula(s) => number(s)?,
                 Threshold::Percent(s) => {
                     min + (max - min) * parse_number(s)?.clamp(0.0, 100.0) / 100.0
                 }
@@ -623,30 +713,33 @@ impl BarScale {
 }
 
 impl<'r> Test<'r> {
-    fn new(
-        rule: &'r Rule,
-        cf: &ConditionalFormat,
-        sheet: &SheetData,
-        cells: &[CellRef],
-        styles: &Styles,
-        theme: &Theme,
-    ) -> Option<Self> {
+    fn new(rule: &'r Rule, cf: &ConditionalFormat, ctx: &Ctx, cells: &[CellRef]) -> Option<Self> {
+        let (styles, theme) = (&ctx.book.wb.styles, &ctx.book.wb.theme);
         let numbers = || -> Vec<f64> {
             cells
                 .iter()
-                .filter_map(|at| match Value::of(sheet.cell(*at)) {
+                .filter_map(|at| match ctx.value(*at) {
                     Value::Number(n) => Some(n),
                     _ => None,
                 })
                 .collect()
         };
         let origin = cf.ranges.first()?.first;
+        let number = |s: &str| ctx.number(s, origin);
         Some(match &rule.condition {
             Condition::CellIs { operator, formulas } => Test::CellIs {
                 operator: *operator,
-                formulas,
+                formulas: formulas
+                    .iter()
+                    .map(|f| Formula::parse(f))
+                    .collect::<Option<_>>()?,
                 origin,
             },
+            Condition::Expression(f) => Test::Expression(Formula::parse(f)?, origin),
+            Condition::TimePeriod(period) => {
+                let (first, last) = period_days(*period, ctx.now?, ctx.book.wb.date1904);
+                Test::Period(first, last)
+            }
             c @ (Condition::ContainsText(_)
             | Condition::NotContainsText(_)
             | Condition::BeginsWith(_)
@@ -658,7 +751,7 @@ impl<'r> Test<'r> {
             Condition::Duplicate | Condition::Unique => {
                 let mut counts = HashMap::new();
                 for at in cells {
-                    if let Some(k) = repeat_key(&Value::of(sheet.cell(*at))) {
+                    if let Some(k) = repeat_key(&ctx.value(*at)) {
                         *counts.entry(k).or_insert(0) += 1;
                     }
                 }
@@ -726,12 +819,7 @@ impl<'r> Test<'r> {
                         Threshold::Max => max,
                         Threshold::AutoMin => min.min(0.0),
                         Threshold::AutoMax => max.max(0.0),
-                        Threshold::Number(s) | Threshold::Formula(s) => {
-                            match operand(s, origin, origin, sheet)? {
-                                Value::Number(n) => n,
-                                _ => return None,
-                            }
-                        }
+                        Threshold::Number(s) | Threshold::Formula(s) => number(s)?,
                         Threshold::Percent(s) => {
                             min + (max - min) * parse_number(s)?.clamp(0.0, 100.0) / 100.0
                         }
@@ -746,7 +834,7 @@ impl<'r> Test<'r> {
             Condition::DataBar(bar) => {
                 let mut v = numbers();
                 v.sort_by(f64::total_cmp);
-                Test::Bars(BarScale::new(bar, origin, sheet, &v, styles, theme)?)
+                Test::Bars(BarScale::new(bar, &number, &v, styles, theme)?)
             }
             Condition::IconSet(set) => {
                 let mut v = numbers();
@@ -760,12 +848,7 @@ impl<'r> Test<'r> {
                     let at = match threshold {
                         Threshold::Min | Threshold::AutoMin => min,
                         Threshold::Max | Threshold::AutoMax => max,
-                        Threshold::Number(s) | Threshold::Formula(s) => {
-                            match operand(s, origin, origin, sheet)? {
-                                Value::Number(n) => n,
-                                _ => return None,
-                            }
-                        }
+                        Threshold::Number(s) | Threshold::Formula(s) => number(s)?,
                         Threshold::Percent(s) => {
                             min + (max - min) * parse_number(s)?.clamp(0.0, 100.0) / 100.0
                         }
@@ -777,19 +860,32 @@ impl<'r> Test<'r> {
                 }
                 Test::Icons(IconScale { set, thresholds })
             }
-            Condition::Expression(_) | Condition::Other => return None,
+            Condition::Other => return None,
         })
     }
 
-    fn check(&self, at: CellRef, value: &Value, sheet: &SheetData) -> Option<Effect> {
+    fn check(&self, at: CellRef, value: &Value, ctx: &Ctx) -> Option<Effect> {
         let hit = match self {
+            Test::Expression(f, origin) => ctx.eval(f, *origin, at).is_true(),
+            Test::Period(first, last) => match value {
+                Value::Number(n) => (*first..=*last).contains(&n.floor()),
+                _ => false,
+            },
             Test::CellIs {
                 operator,
                 formulas,
                 origin,
             } => {
-                let side =
-                    |i: usize| -> Option<Value> { operand(formulas.get(i)?, *origin, at, sheet) };
+                // An error on either side leaves the cell out.
+                let side = |i: usize| -> Option<Value> {
+                    match ctx.eval(formulas.get(i)?, *origin, at) {
+                        Value::Error(_) => None,
+                        v => Some(v),
+                    }
+                };
+                if let Value::Error(_) = value {
+                    return None;
+                }
                 let cmp = |v: &Value| compare(value, v);
                 match operator {
                     Operator::Between | Operator::NotBetween => {
@@ -817,13 +913,13 @@ impl<'r> Test<'r> {
                 }
             }
             Test::Text(condition) => {
-                let hay = value.text().to_lowercase();
+                let hay = ctx.text(value).to_lowercase();
                 match condition {
                     Condition::ContainsText(t) => {
-                        !matches!(value, Value::Error) && hay.contains(&t.to_lowercase())
+                        !matches!(value, Value::Error(_)) && hay.contains(&t.to_lowercase())
                     }
                     Condition::NotContainsText(t) => {
-                        matches!(value, Value::Error) || !hay.contains(&t.to_lowercase())
+                        matches!(value, Value::Error(_)) || !hay.contains(&t.to_lowercase())
                     }
                     Condition::BeginsWith(t) => hay.starts_with(&t.to_lowercase()),
                     Condition::EndsWith(t) => hay.ends_with(&t.to_lowercase()),
@@ -831,9 +927,9 @@ impl<'r> Test<'r> {
                 }
             }
             Test::Blanks(blank) => {
-                (value.text().trim().is_empty() && !matches!(value, Value::Error)) == *blank
+                (ctx.text(value).trim().is_empty() && !matches!(value, Value::Error(_))) == *blank
             }
-            Test::Errors(error) => matches!(value, Value::Error) == *error,
+            Test::Errors(error) => matches!(value, Value::Error(_)) == *error,
             Test::Repeats(duplicate, counts) => match repeat_key(value) {
                 Some(k) => (counts.get(&k).copied().unwrap_or(0) > 1) == *duplicate,
                 None => false,
@@ -865,88 +961,52 @@ impl<'r> Test<'r> {
     }
 }
 
-/// Excel's order: numbers, then text (case ignored), then booleans; a blank
-/// is 0 against a number and "" against a text.
-fn compare(a: &Value, b: &Value) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let rank = |v: &Value| match v {
-        Value::Blank | Value::Number(_) => 0,
-        Value::Text(_) => 1,
-        Value::Bool(_) => 2,
-        Value::Error => 3,
-    };
-    match (a, b) {
-        (Value::Blank, Value::Text(t)) => "".cmp(t.to_lowercase().as_str()),
-        (Value::Text(t), Value::Blank) => t.to_lowercase().as_str().cmp(""),
-        (Value::Text(x), Value::Text(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
-        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-        _ if rank(a) == 0 && rank(b) == 0 => {
-            let n = |v: &Value| if let Value::Number(n) = v { *n } else { 0.0 };
-            n(a).partial_cmp(&n(b)).unwrap_or(Ordering::Equal)
-        }
-        _ => rank(a).cmp(&rank(b)),
-    }
-}
+use formula::compare;
 
 /// How duplicates are told apart: numbers exactly, text without case.
 fn repeat_key(v: &Value) -> Option<String> {
     match v {
-        Value::Blank | Value::Error => None,
+        Value::Blank | Value::Error(_) => None,
         Value::Number(n) => Some(format!("n{n}")),
         Value::Text(t) => Some(format!("t{}", t.to_lowercase())),
         Value::Bool(b) => Some(format!("b{b}")),
     }
 }
 
-/// A rule's operand: a number, a quoted text, TRUE or FALSE, or a cell
-/// reference (relative parts move with `at` from `origin`). None for any
-/// other formula, which leaves the rule unapplied.
-fn operand(formula: &str, origin: CellRef, at: CellRef, sheet: &SheetData) -> Option<Value> {
-    let f = formula.trim();
-    let f = f.strip_prefix('=').unwrap_or(f).trim();
-    if let Some(n) = parse_number(f) {
-        return Some(Value::Number(n));
+/// The first and last day (whole serials) of a time period around
+/// `now`; weeks run from Sunday to Saturday.
+fn period_days(period: TimePeriod, now: f64, date1904: bool) -> (f64, f64) {
+    let today = now.floor();
+    // Serial 1 (1900) is a Sunday; serial 0 (1904) a Friday.
+    let weekday = if date1904 {
+        (today + 5.0).rem_euclid(7.0)
+    } else {
+        (today + 6.0).rem_euclid(7.0)
+    };
+    let sunday = today - weekday;
+    let month = |shift: i32| -> (f64, f64) {
+        let first = formula_date(today, shift, date1904);
+        let next = formula_date(today, shift + 1, date1904);
+        (first, next - 1.0)
+    };
+    match period {
+        TimePeriod::Today => (today, today),
+        TimePeriod::Yesterday => (today - 1.0, today - 1.0),
+        TimePeriod::Tomorrow => (today + 1.0, today + 1.0),
+        TimePeriod::Last7Days => (today - 6.0, today),
+        TimePeriod::ThisWeek => (sunday, sunday + 6.0),
+        TimePeriod::LastWeek => (sunday - 7.0, sunday - 1.0),
+        TimePeriod::NextWeek => (sunday + 7.0, sunday + 13.0),
+        TimePeriod::ThisMonth => month(0),
+        TimePeriod::LastMonth => month(-1),
+        TimePeriod::NextMonth => month(1),
     }
-    if let Some(inner) = f.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(Value::Text(inner.replace("\"\"", "\"")));
-    }
-    match f.to_ascii_uppercase().as_str() {
-        "TRUE" => return Some(Value::Bool(true)),
-        "FALSE" => return Some(Value::Bool(false)),
-        _ => {}
-    }
-    let target = reference(f, origin, at)?;
-    Some(Value::of(sheet.cell(target)))
 }
 
-/// `B3`, `$B$3` or a mix, moved by `at − origin` where it is relative.
-fn reference(f: &str, origin: CellRef, at: CellRef) -> Option<CellRef> {
-    let col_abs = f.starts_with('$');
-    let rest = f.trim_start_matches('$');
-    let split = rest.find(|c: char| !c.is_ascii_alphabetic())?;
-    let (letters, digits) = rest.split_at(split);
-    let row_abs = digits.starts_with('$');
-    let digits = digits.trim_start_matches('$');
-    if letters.is_empty() || letters.len() > 3 || digits.is_empty() {
-        return None;
-    }
-    let base = CellRef::parse(&format!("{letters}{digits}"))?;
-    let shift = |v: u32, from: u32, to: u32| -> Option<u32> {
-        let moved = i64::from(v) + i64::from(to) - i64::from(from);
-        u32::try_from(moved).ok()
-    };
-    Some(CellRef::new(
-        if row_abs {
-            base.row
-        } else {
-            shift(base.row, origin.row, at.row)?
-        },
-        if col_abs {
-            base.col
-        } else {
-            shift(base.col, origin.col, at.col)?
-        },
-    ))
+/// The first day of the month `shift` months from the one of `day`.
+fn formula_date(day: f64, shift: i32, date1904: bool) -> f64 {
+    let (y, m, _) = formula::civil(day, date1904);
+    formula::date(y as f64, f64::from(m) + f64::from(shift), 1.0, date1904).unwrap_or(day)
 }
 
 fn parse_number(s: &str) -> Option<f64> {
@@ -1027,11 +1087,9 @@ mod tests {
             },
             right_to_left: false,
         };
-        let sheet = SheetData::default();
         BarScale::new(
             &bar,
-            CellRef::new(0, 0),
-            &sheet,
+            &|_| None,
             &[lo, hi],
             &Styles::default(),
             &Theme::default(),
@@ -1127,13 +1185,33 @@ mod tests {
     }
 
     #[test]
-    fn references_move_where_relative() {
-        let o = CellRef::new(1, 1);
-        let at = CellRef::new(4, 2);
-        assert_eq!(reference("$M$2", o, at), Some(CellRef::new(1, 12)));
-        assert_eq!(reference("M2", o, at), Some(CellRef::new(4, 13)));
-        assert_eq!(reference("$M2", o, at), Some(CellRef::new(4, 12)));
-        assert_eq!(reference("SUM(A1)", o, at), None);
+    fn periods_count_weeks_from_sunday() {
+        // 2025-12-31 (46022) was a Wednesday.
+        let now = 46_022.6;
+        assert_eq!(
+            period_days(TimePeriod::ThisWeek, now, false),
+            (46_019.0, 46_025.0)
+        );
+        assert_eq!(
+            period_days(TimePeriod::LastWeek, now, false),
+            (46_012.0, 46_018.0)
+        );
+        assert_eq!(
+            period_days(TimePeriod::Last7Days, now, false),
+            (46_016.0, 46_022.0)
+        );
+        assert_eq!(
+            period_days(TimePeriod::ThisMonth, now, false),
+            (45_992.0, 46_022.0)
+        );
+        assert_eq!(
+            period_days(TimePeriod::NextMonth, now, false),
+            (46_023.0, 46_053.0)
+        );
+        assert_eq!(
+            period_days(TimePeriod::LastMonth, now, false),
+            (45_962.0, 45_991.0)
+        );
     }
 
     #[test]

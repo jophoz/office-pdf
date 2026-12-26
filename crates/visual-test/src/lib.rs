@@ -30,13 +30,38 @@ pub fn converter_for(format: &str) -> Option<Converter> {
 
 fn convert_xlsx(input: &Path, output: &Path) -> Result<(), String> {
     let bytes = fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
-    // `&F` in headers prints the workbook's file name, as Excel does.
+    // `&F` in headers prints the workbook's file name, as Excel does; the
+    // print time (`TODAY()`, time periods) is the reference's export time.
     let options = xlsx_pdf::Options {
         file_name: input.file_name().and_then(|n| n.to_str()),
+        now: input
+            .parent()
+            .and_then(|dir| fs::read(dir.join("reference.pdf")).ok())
+            .and_then(|pdf| creation_serial(&pdf)),
         ..Default::default()
     };
     let pdf = xlsx_pdf::convert(bytes, &options).map_err(|e| e.to_string())?;
     fs::write(output, pdf).map_err(|e| format!("{}: {e}", output.display()))
+}
+
+/// A PDF's `/CreationDate` (`D:YYYYMMDDHHmmSS`, local time) as an Excel
+/// serial in the 1900 system.
+fn creation_serial(pdf: &[u8]) -> Option<f64> {
+    let key = b"/CreationDate(D:";
+    let start = pdf.windows(key.len()).position(|w| w == key)? + key.len();
+    let digits = std::str::from_utf8(pdf.get(start..start + 14)?).ok()?;
+    let part = |a: usize, b: usize| digits.get(a..b)?.parse::<i64>().ok();
+    let (y, m, d) = (part(0, 4)?, part(4, 6)?, part(6, 8)?);
+    let secs = part(8, 10)? * 3600 + part(10, 12)? * 60 + part(12, 14)?;
+    // Days from 1899-12-30 (serial 0 for dates after February 1900).
+    let days = |y: i64, m: i64, d: i64| {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+    };
+    Some((days(y, m, d) - days(1899, 12, 30)) as f64 + secs as f64 / 86_400.0)
 }
 
 fn convert_pptx(input: &Path, output: &Path) -> Result<(), String> {
@@ -352,5 +377,11 @@ mod tests {
             generated_pages: 1,
         };
         assert_eq!(cmp.mean(|p| p.jaccard), 0.5);
+    }
+
+    #[test]
+    fn creation_dates_become_serials() {
+        let pdf = b"<</CreationDate(D:20251231183000-03'00')>>";
+        assert_eq!(super::creation_serial(pdf), Some(46_022.770_833_333_336));
     }
 }

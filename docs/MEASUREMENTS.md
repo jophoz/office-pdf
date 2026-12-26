@@ -753,6 +753,40 @@ preenchimentos com padrão.
 Conversor: 0,9664 neste caso; a 300 dpi diferem até 0,05 % dos pixels
 de cada página (antialiasing e a ponta das bordas).
 
+## Regras por fórmula e períodos de data
+
+Caso `xlsx/probe-cf-formulas` (Calibri 11): na planilha "Regras", uma
+tabela com regras por fórmula (a linha inteira pelo status, `$B2`; acima
+da média; item repetido com `CONT.SE`; `cellIs` com o operando `$C2/10`;
+um nome definido; `ÉNÚM(PROCURAR(…))`; linhas pares com `MOD(LIN();2)`;
+uma regra que lê outra planilha); na "Períodos", as mesmas datas sob cada
+um dos dez períodos; na "Conferência", ~90 fórmulas como texto e as mesmas
+calculadas pelo Excel.
+
+- **Gravação**: a fórmula vai em inglês, com `,`, relativa à primeira
+  célula do `sqref` (o COM a lê relativa à célula ativa, no idioma da
+  interface: o script seleciona a primeira célula e traduz pela
+  `FormulaLocal` de uma célula de rascunho). A regra que lê outra planilha
+  só existe na extensão x14 (`x14:cfRule` com `xm:f`, `xm:sqref` e o
+  formato dentro dela, `x14:dxf`). Um período grava `timePeriod` e uma
+  fórmula equivalente (`FLOOR(B2,1)=TODAY()`).
+- **Avaliação**: como fórmula matricial (`E(C2:C4>0)` vale VERDADEIRO na
+  regra; numa célula comum, sem matriz, dá `#VALOR!`). A regra vale com
+  VERDADEIRO ou um número diferente de 0; erro e texto não valem. As ~90
+  fórmulas da "Conferência" dão o mesmo resultado no `xlsx::formula`
+  (teste `formulas_evaluate_as_in_excel`): `0,1+0,2=0,3` é VERDADEIRO
+  (15 algarismos), `-2^2` é 4, `1,5&""` é "1,5" e VERDADEIRO&"" é
+  "VERDADEIRO" (o idioma do sistema), `VALOR("12,5")` é 12,5, o vazio vale
+  0 e "", `CONT.SE(…;"")` conta os vazios.
+- **Períodos**: a semana vai de domingo a sábado (26/12/2026, um sábado:
+  "esta semana" é 20 a 26/12); "últimos 7 dias" são hoje e os 6 anteriores;
+  os meses são os do calendário. Todas as células conferem.
+- **Hora da impressão**: `HOJE()` e os períodos usam a hora da impressão
+  (`Options::now`); o `visual-test` passa a `CreationDate` da referência.
+
+Conversor: 0,9751 neste caso; as páginas das regras e dos períodos
+diferem só no antialiasing.
+
 ## Barras de dados
 
 Caso `xlsx/probe-data-bars` (Calibri 11): uma regra de barras por coluna

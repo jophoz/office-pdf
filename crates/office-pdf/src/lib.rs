@@ -114,9 +114,10 @@ fn format_of_content_type(content_type: &str) -> Option<Format> {
 }
 
 /// Converte um DOCX, XLSX ou PPTX com as opções padrão de cada conversor
-/// (as do export online do Office). Para opções próprias, chame
-/// [`docxide_pdf::convert`], [`xlsx_pdf::convert`] ou [`pptx_pdf::convert`]
-/// diretamente.
+/// (as do export online do Office); a planilha sai impressa na hora local
+/// (`&D`/`&T`, `HOJE()` e os períodos de data da formatação condicional).
+/// Para opções próprias, chame [`docxide_pdf::convert`],
+/// [`xlsx_pdf::convert`] ou [`pptx_pdf::convert`] diretamente.
 pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
     match detect(&bytes)? {
         Format::Docx => {
@@ -137,9 +138,24 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
                 })?;
             Ok(result?.pdf)
         }
-        Format::Xlsx => Ok(xlsx_pdf::convert(bytes, &xlsx_pdf::Options::default())?),
+        Format::Xlsx => {
+            let options = xlsx_pdf::Options {
+                now: Some(local_serial()),
+                ..Default::default()
+            };
+            Ok(xlsx_pdf::convert(bytes, &options)?)
+        }
         Format::Pptx => Ok(pptx_pdf::convert(bytes, &pptx_pdf::Options::default())?),
     }
+}
+
+/// A hora local como data serial do Excel (sistema de 1900).
+fn local_serial() -> f64 {
+    use chrono::{Local, NaiveDate, Timelike};
+    let now = Local::now().naive_local();
+    let epoch = NaiveDate::from_ymd_opt(1899, 12, 30).unwrap_or_default();
+    let days = (now.date() - epoch).num_days() as f64;
+    days + f64::from(now.num_seconds_from_midnight()) / 86_400.0
 }
 
 #[cfg(test)]

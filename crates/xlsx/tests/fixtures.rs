@@ -331,3 +331,100 @@ fn icon_sets() {
     assert_eq!(ranges, vec![CellRange::parse("U2:U6").unwrap()]);
     assert_eq!(boxes.thresholds[4], (Threshold::Percent("80".into()), true));
 }
+
+/// A workbook's cells as formulas read them, from one sheet.
+struct Book<'w> {
+    wb: &'w Workbook,
+    sheet: usize,
+}
+
+impl Book<'_> {
+    fn index(&self, sheet: Option<&str>) -> Option<usize> {
+        match sheet {
+            None => Some(self.sheet),
+            Some(n) => self
+                .wb
+                .sheets
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(n)),
+        }
+    }
+}
+
+impl xlsx::formula::Cells for Book<'_> {
+    fn value(&self, sheet: Option<&str>, at: CellRef) -> xlsx::formula::Value {
+        use xlsx::formula::{ErrorKind, Value};
+        let Some(i) = self.index(sheet) else {
+            return Value::Error(ErrorKind::Ref);
+        };
+        self.wb.sheets[i]
+            .data
+            .cell(at)
+            .map_or(Value::Blank, |c| Value::of(&c.value, self.wb.date1904))
+    }
+
+    fn extent(&self, sheet: Option<&str>) -> Option<CellRef> {
+        let data = &self.wb.sheets[self.index(sheet)?].data;
+        let last = data.cells.keys().next_back()?;
+        let col = data.cells.keys().map(|c| c.col).max()?;
+        Some(CellRef::new(last.row, col))
+    }
+
+    fn name(&self, name: &str) -> Option<String> {
+        self.wb
+            .defined_name(name, self.sheet)
+            .map(|d| d.formula.clone())
+    }
+}
+
+#[test]
+fn formulas_evaluate_as_in_excel() {
+    use xlsx::formula::{Env, Formula, Value};
+    // probe-cf-formulas, "Conferência": each formula as text (A) and as
+    // Excel worked it out (B); B1 is NOW() at the time.
+    let wb = open("probe-cf-formulas");
+    let sheet = wb
+        .sheets
+        .iter()
+        .position(|s| s.name == "Conferência")
+        .unwrap();
+    let book = Book { wb: &wb, sheet };
+    let data = &wb.sheets[sheet].data;
+    let Some(CellValue::Number(now)) = data.cell(at("B1")).map(|c| c.value.clone()) else {
+        panic!("B1 holds no time");
+    };
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for row in 1.. {
+        let Some(CellValue::Text(text)) = data.cell(CellRef::new(row, 0)).map(|c| &c.value) else {
+            break;
+        };
+        let text: String = text.runs.iter().map(|r| r.text.as_str()).collect();
+        let here = CellRef::new(row, 1);
+        let excel = data
+            .cell(here)
+            .map_or(Value::Blank, |c| Value::of(&c.value, wb.date1904));
+        let budget = std::cell::Cell::new(10_000_000);
+        let env = Env {
+            cells: &book,
+            origin: here,
+            at: here,
+            now: Some(now),
+            date1904: wb.date1904,
+            locale: &xlsx::numfmt::PT_BR,
+            budget: &budget,
+        };
+        let ours = Formula::parse(&text).map(|f| f.eval(&env));
+        let same = match (&ours, &excel) {
+            (Some(Value::Number(a)), Value::Number(b)) => (a - b).abs() <= 1e-9 * b.abs().max(1.0),
+            (Some(a), b) => a == b,
+            (None, _) => false,
+        };
+        if !same {
+            wrong.push(format!("{text}: ours {ours:?}, Excel {excel:?}"));
+        }
+        checked += 1;
+    }
+    assert!(checked > 80, "{checked} formulas");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

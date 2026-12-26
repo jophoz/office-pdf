@@ -170,8 +170,25 @@ pub enum Condition {
     IconSet(Box<IconSet>),
     /// A formula; true when it is.
     Expression(String),
-    /// A rule not read (time periods and the rest).
+    /// Dates in a period around today.
+    TimePeriod(TimePeriod),
+    /// A rule not read.
     Other,
+}
+
+/// `ST_TimePeriod`: weeks start on Sunday.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimePeriod {
+    Today,
+    Yesterday,
+    Tomorrow,
+    Last7Days,
+    ThisWeek,
+    LastWeek,
+    NextWeek,
+    ThisMonth,
+    LastMonth,
+    NextMonth,
 }
 
 /// One `cfRule`.
@@ -182,11 +199,17 @@ pub struct Rule {
     pub priority: i32,
     pub stop_if_true: bool,
     pub dxf: Option<u32>,
+    /// The format an Excel 2010 rule carries itself (`x14:dxf`).
+    pub inline_dxf: Option<Box<Dxf>>,
 }
 
 impl Rule {
     fn parse(node: El, extensions: &HashMap<&str, El>) -> Option<Self> {
-        let formulas: Vec<String> = children(node, "formula").map(text).collect();
+        // Excel 2010 rules (`x14:cfRule`) keep their formulas in `xm:f`.
+        let formulas: Vec<String> = children(node, "formula")
+            .chain(children(node, "f"))
+            .map(text)
+            .collect();
         let text_attr = || attr(node, "text").unwrap_or("").to_string();
         let condition = match attr(node, "type")? {
             "cellIs" => Condition::CellIs {
@@ -247,6 +270,19 @@ impl Rule {
             }
             "iconSet" => Condition::IconSet(Box::new(IconSet::parse(child(node, "iconSet")?)?)),
             "expression" => Condition::Expression(formulas.into_iter().next()?),
+            "timePeriod" => Condition::TimePeriod(match attr(node, "timePeriod")? {
+                "today" => TimePeriod::Today,
+                "yesterday" => TimePeriod::Yesterday,
+                "tomorrow" => TimePeriod::Tomorrow,
+                "last7Days" => TimePeriod::Last7Days,
+                "thisWeek" => TimePeriod::ThisWeek,
+                "lastWeek" => TimePeriod::LastWeek,
+                "nextWeek" => TimePeriod::NextWeek,
+                "thisMonth" => TimePeriod::ThisMonth,
+                "lastMonth" => TimePeriod::LastMonth,
+                "nextMonth" => TimePeriod::NextMonth,
+                _ => return None,
+            }),
             _ => Condition::Other,
         };
         Some(Self {
@@ -254,6 +290,7 @@ impl Rule {
             priority: i32_attr(node, "priority").unwrap_or(i32::MAX),
             stop_if_true: bool_attr(node, "stopIfTrue").unwrap_or(false),
             dxf: u32_attr(node, "dxfId"),
+            inline_dxf: child(node, "dxf").map(|d| Box::new(Dxf::parse(d))),
         })
     }
 }
@@ -431,7 +468,8 @@ impl IconSet {
 
 /// The rules that only an Excel 2010 extension holds, with their ranges
 /// (`xm:sqref`): icon sets that Excel 2007 lacks (`3Stars`, `3Triangles`,
-/// `5Boxes`) or with icons of their own.
+/// `5Boxes`) or with icons of their own, and rules whose formulas read
+/// other sheets (their format inline, `x14:dxf`).
 pub(crate) fn extension_formats(root: El) -> Vec<ConditionalFormat> {
     let mut formats = Vec::new();
     let lists = child(root, "extLst")
@@ -447,7 +485,8 @@ pub(crate) fn extension_formats(root: El) -> Vec<ConditionalFormat> {
                     .filter_map(CellRange::parse)
                     .collect();
                 let rules: Vec<Rule> = children(cf, "cfRule")
-                    .filter(|r| attr(*r, "type") == Some("iconSet"))
+                    // A data bar here completes the one of the main list.
+                    .filter(|r| attr(*r, "type") != Some("dataBar"))
                     .filter_map(|r| Rule::parse(r, &HashMap::new()))
                     .collect();
                 if !ranges.is_empty() && !rules.is_empty() {

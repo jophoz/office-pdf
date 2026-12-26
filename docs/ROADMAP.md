@@ -327,11 +327,14 @@ de gradiente.
   256 MB por parte do `opc`); planilhas enormes vão pedir leitura em fluxo.
   Fora do X1: validação de dados, `sheetViews`, comentários, tabelas.
 - Formatação condicional (`xlsx::conditional`, `xlsx_pdf::conditional`):
-  faltam as regras por fórmula (`expression`, e operandos de `cellIs`
-  que não sejam número, texto ou referência: pedem um avaliador de
-  fórmulas), períodos de data, as regras do `extLst` que não são
-  conjuntos de ícones (x14: referências a outras planilhas) e o
-  desvio-padrão de `aboveAverage` (amostral, não medido). As margens sem `pageMargins` usam as
+  falta o desvio-padrão de `aboveAverage` (amostral, não medido). O
+  avaliador (`xlsx::formula`) não tem `TEXTO` (o código de formato vem no
+  idioma de quem escreveu), `INDIRETO`, `DESLOC`, referências a outra
+  pasta de trabalho nem as funções novas de matriz dinâmica; uma fórmula
+  que ele não lê deixa a regra sem efeito. Cada planilha lê até 50 milhões
+  de células nas fórmulas das regras: depois disso as regras param no meio
+  (`CONT.SE` sobre colunas inteiras em planilhas grandes); guardar as áreas
+  absolutas já lidas evitaria reler. As margens sem `pageMargins` usam as
   "Normais" do Excel sem medição (o Excel sempre grava o elemento). Nas barras
   de dados não se mediu a escala de impressão (as medidas em pixels
   valem a 100 %), a barra com todos os valores iguais nem o

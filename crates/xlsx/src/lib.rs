@@ -5,8 +5,9 @@
 //! [`Workbook::from_bytes`] (or [`Workbook::read`]) reads a package through
 //! `opc` (which caps part sizes): `xl/workbook.xml` (sheets, defined names,
 //! `date1904`), the shared string table, `styles.xml`, the theme and every
-//! worksheet. Values are the cached results Excel wrote (`<v>`); formulas
-//! are not evaluated. Colours stay as written: resolving them is X4.
+//! worksheet. Values are the cached results Excel wrote (`<v>`); cell
+//! formulas are not evaluated ([`formula`] works out only those of
+//! conditional formatting). Colours stay as written: resolving them is X4.
 //!
 //! Malformed input never panics. A missing or unreadable workbook part is an
 //! error; a missing styles, strings or theme part reads as empty, and a
@@ -15,6 +16,7 @@
 
 pub mod conditional;
 pub mod drawing;
+pub mod formula;
 pub mod headfoot;
 pub mod numfmt;
 pub mod refs;
