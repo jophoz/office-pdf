@@ -87,6 +87,7 @@ pub struct CodeGlyph {
     pub width_1000: f32,
 }
 
+#[derive(Clone)]
 pub struct FontEntry {
     pub pdf_name: String,
     pub font_ref: Ref,

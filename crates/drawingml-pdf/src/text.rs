@@ -737,15 +737,8 @@ impl Fonts {
             font_index: index,
             font_files: &files,
         };
-        let mut fonts = Fonts {
-            entries: Vec::new(),
-            by_key: HashMap::new(),
-            rescue: Vec::new(),
-            rescue_split: Vec::new(),
-            app,
-            hdmx: HashMap::new(),
-            unhinted: HashMap::new(),
-        };
+        let mut faces = Vec::new();
+        let mut hdmx = HashMap::new();
         for (i, key) in keys.into_iter().enumerate() {
             let entry = doc.with_parts(|pdf, alloc| {
                 register_font(
@@ -758,23 +751,19 @@ impl Fonts {
                     &ctx,
                 )
             });
-            let line = FaceLine::of(&entry);
             if app == App::Excel {
-                fonts
-                    .hdmx
-                    .insert(entry.pdf_name.clone(), face_hdmx(&entry, chars));
+                hdmx.insert(entry.pdf_name.clone(), face_hdmx(&entry, chars));
             }
-            fonts.by_key.insert(key, fonts.entries.len());
-            fonts.entries.push((entry, line));
+            faces.push((key, entry));
         }
-        let missing: HashSet<char> = fonts
-            .entries
+        let missing: HashSet<char> = faces
             .iter()
-            .flat_map(|(e, _)| e.missing_chars.iter().copied())
+            .flat_map(|(_, e)| e.missing_chars.iter().copied())
             .filter(|c| !c.is_whitespace() && !c.is_control())
             .collect();
+        let mut rescue = Vec::new();
         for (name, chars) in office_fonts::rescue_fonts(&missing, index) {
-            let pdf_name = format!("{prefix}{}", fonts.entries.len() + fonts.rescue.len() + 1);
+            let pdf_name = format!("{prefix}{}", faces.len() + rescue.len() + 1);
             let ctx = FontContext {
                 used_chars: &chars,
                 ..ctx
@@ -782,13 +771,37 @@ impl Fonts {
             let entry = doc.with_parts(|pdf, alloc| {
                 register_font(pdf, &name, false, false, pdf_name, &mut || alloc(), &ctx)
             });
-            fonts.rescue_split.push(FaceLine::of(&entry));
             if app == App::Excel {
-                fonts
-                    .hdmx
-                    .insert(entry.pdf_name.clone(), face_hdmx(&entry, &chars));
+                hdmx.insert(entry.pdf_name.clone(), face_hdmx(&entry, &chars));
             }
-            fonts.rescue.push((entry, chars));
+            rescue.push((entry, chars));
+        }
+        Self::from_registered(faces, rescue, hdmx, app)
+    }
+
+    /// Fonts already registered, as an Excel workbook registers its cells'
+    /// and its shapes' together: each face by key, the rescue faces with
+    /// the characters they draw and, for Excel, each face's `hdmx` records
+    /// by PDF name.
+    pub fn from_registered(
+        faces: Vec<(FontKey, FontEntry)>,
+        rescue: Vec<(FontEntry, HashSet<char>)>,
+        hdmx: HashMap<String, HintedAdvances>,
+        app: App,
+    ) -> Self {
+        let mut fonts = Fonts {
+            entries: Vec::with_capacity(faces.len()),
+            by_key: HashMap::new(),
+            rescue_split: rescue.iter().map(|(e, _)| FaceLine::of(e)).collect(),
+            rescue,
+            app,
+            hdmx,
+            unhinted: HashMap::new(),
+        };
+        for (key, entry) in faces {
+            let line = FaceLine::of(&entry);
+            fonts.by_key.insert(key, fonts.entries.len());
+            fonts.entries.push((entry, line));
         }
         fonts
     }

@@ -352,6 +352,39 @@ impl Fonts {
 /// the face is installed and has the glyph; everything else in Word's order
 /// (`office_fonts::rescue_fonts`), which Excel shares (`xlsx/probe-glyph-fallback`,
 /// docs/MEASUREMENTS.md "Fonte para o que falta").
+/// The faces of the shapes' text, out of the workbook's fonts (`keys`
+/// were registered with the cells'), with every rescue face.
+fn shape_fonts(fonts: &Fonts, keys: &HashSet<FontKey>) -> drawingml_pdf::text::Fonts {
+    let faces = keys
+        .iter()
+        .filter_map(|k| {
+            let (entry, _) = fonts.entries.get(*fonts.by_key.get(k)?)?;
+            let key = drawingml_pdf::text::FontKey {
+                name: k.name.clone(),
+                bold: k.bold,
+                italic: k.italic,
+            };
+            Some((key, entry.clone()))
+        })
+        .collect::<Vec<_>>();
+    let hdmx = faces
+        .iter()
+        .map(|(_, e)| e)
+        .chain(fonts.rescue.iter().map(|(e, _)| e))
+        .filter_map(|e| Some((e.pdf_name.clone(), fonts.hdmx.get(&e.pdf_name)?.clone())))
+        .collect();
+    drawingml_pdf::text::Fonts::from_registered(
+        faces,
+        fonts
+            .rescue
+            .iter()
+            .map(|(e, c)| (e.clone(), c.clone()))
+            .collect(),
+        hdmx,
+        drawingml_pdf::App::Excel,
+    )
+}
+
 fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String, HashSet<char>)> {
     let face_for = |c: char| match c as u32 {
         0x0E00..=0x0E7F => Some("Tahoma"),
@@ -749,6 +782,22 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             crate::chart::collect(&c.labels(), &wb.theme, &mut keys, &mut chars);
         }
     }
+    // The shapes' text is laid out as PowerPoint lays it out, in the same
+    // fonts: each face goes into the PDF once.
+    let (mut shape_keys, mut shape_chars) = (HashSet::new(), HashSet::new());
+    for &i in &printed {
+        crate::shapes::collect(wb, i, index, &mut shape_keys, &mut shape_chars);
+    }
+    let shape_keys: HashSet<FontKey> = shape_keys
+        .into_iter()
+        .map(|k: drawingml_pdf::text::FontKey| FontKey {
+            name: k.name,
+            bold: k.bold,
+            italic: k.italic,
+        })
+        .collect();
+    keys.extend(shape_keys.iter().cloned());
+    chars.extend(shape_chars);
     let mut keys: Vec<FontKey> = keys.into_iter().collect();
     keys.sort_by(|a, b| (&a.name, a.bold, a.italic).cmp(&(&b.name, b.bold, b.italic)));
     let embedded = EmbeddedFonts::new();
@@ -833,21 +882,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             (i, named)
         })
         .collect();
-    // The shapes' text is laid out as PowerPoint lays it out, in fonts of
-    // its own (`S1`, `S2` …).
-    let (mut shape_keys, mut shape_chars) = (HashSet::new(), HashSet::new());
-    for &i in &printed {
-        crate::shapes::collect(wb, i, index, &mut shape_keys, &mut shape_chars);
-    }
-    let shape_fonts = drawingml_pdf::text::Fonts::register(
-        &mut doc,
-        shape_keys,
-        &shape_chars,
-        index,
-        &[],
-        "S",
-        drawingml_pdf::App::Excel,
-    );
+    let shape_fonts = shape_fonts(&fonts, &shape_keys);
     let resources = PageResources {
         fonts: fonts
             .entries
@@ -855,7 +890,6 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .map(|(e, _)| e)
             .chain(fonts.rescue.iter().map(|(e, _)| e))
             .map(|e| (e.pdf_name.clone(), e.font_ref))
-            .chain(shape_fonts.resources())
             .collect::<Vec<(String, Ref)>>(),
         xobjects: embedder.xobjects().to_vec(),
         ..Default::default()

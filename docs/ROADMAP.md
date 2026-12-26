@@ -97,9 +97,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   caixas de texto, linhas e setas, grupo, giro e espelho): o texto a
   0,05 pt; imagens, gráficos e formas saem na ordem do desenho, e
   `vertOverflow="clip"` deixa de fora as linhas que passam da margem de
-  baixo. Falta: as fontes das formas entram uma segunda vez no PDF, à
-  parte das das células; o corte com o texto centrado ou embaixo e numa
-  caixa menor que uma linha (não medidos).
+  baixo; as fontes das formas entram no PDF uma vez só, com as das
+  células (e com o resgate do Excel). Falta: o corte com o texto centrado
+  ou embaixo e numa caixa menor que uma linha (não medidos).
 - [x] **Linhas de grade impressas** (`printOptions gridLines`): 1 px de
   impressora, fora de mesclagens, bordas e células preenchidas, com a
   moldura de 8 px. Caso `xlsx/probe-print-gridlines`.
