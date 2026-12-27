@@ -139,7 +139,7 @@ de gradiente.
   composto (`cmpd`), efeitos (`effectRef`/`effectLst`: sombra, brilho,
   reflexo), 3D, o entalhe da `stealth` com largura diferente do
   comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
-  centésimos), imagens SVG/EMF e a reamostragem das imagens (hoje sem).
+  centésimos) e a reamostragem das imagens (hoje sem).
 - [x] **P3 Herança de texto e placeholders**: `drawingml::text` lê o
   texto como escrito (`a:bodyPr`, listas de nove níveis, parágrafos,
   trechos e campos, tudo opcional); `pptx::placeholders` associa o
@@ -321,7 +321,7 @@ de gradiente.
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
 - Imagens no XLSX, a fazer: imagens
-  de cabeçalho (`&G`), EMF/WMF/SVG; com área de impressão, uma imagem que
+  de cabeçalho (`&G`); com área de impressão, uma imagem que
   passa dela usa as larguras sem arredondar à escala; imagens não se
   repetem nos títulos de impressão (não medido).
 - `xlsx_pdf::page` e `headfoot`, a medir: a linha de base em escala no
@@ -384,10 +384,10 @@ de gradiente.
 - Imagens no PowerPoint: a exportação reduziu a ~200 ppi num único tamanho
   medido; medir mais tamanhos antes de fixar o `target_ppi` do conversor PPTX.
   O Excel não reamostra (`ImageEmbedder::new(None)`).
-- Imagens ainda sem EMF/WMF/SVG (`docx/emf.rs`, `wmf.rs`, `svg.rs`,
-  `pdf/emf.rs`, `pdf/svg.rs`) nem efeitos (sombra, glow, borda suave,
-  reflexo): pós-MVP no REUSE_ANALYSIS. `Picture::from_bytes` devolve `None`
-  para esses formatos; `find_blip_embeds` já põe o PNG de fallback depois do SVG.
+- Imagens ainda sem efeitos (sombra, glow, borda suave, reflexo):
+  pós-MVP no REUSE_ANALYSIS. EMF, WMF e SVG saem em vetor
+  (`drawingml::metafile`, MEASUREMENTS "Metafiles"); a medir: EMF com
+  bitmaps, recorte e mapeamentos além do anisotrópico, e o texto do SVG.
 
 - `satMod`, `hueOff` e `satOff` em `drawingml/src/color.rs` não foram medidos
   (`tint`/`shade`/`lumMod`/`lumOff` conferem com o Excel: docs/MEASUREMENTS.md).

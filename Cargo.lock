@@ -331,6 +331,7 @@ dependencies = [
  "image",
  "log",
  "miniz_oxide 0.8.9",
+ "office-fonts",
  "pdf-out",
  "pdf-writer",
  "png",

@@ -25,6 +25,7 @@ pub mod color;
 pub mod geometry;
 pub mod geometry_xml;
 pub mod image_embed;
+pub mod metafile;
 pub mod model;
 pub mod path_shade;
 pub mod pattern;

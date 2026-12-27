@@ -19,6 +19,10 @@ pub enum ImageFormat {
     Jpeg,
     Png,
     Bmp,
+    /// A vector picture, drawn as a Form XObject (`crate::metafile`): an
+    /// EMF (WMF parts arrive translated to EMF) or an SVG.
+    Emf,
+    Svg,
 }
 
 #[derive(Clone, Debug)]
@@ -89,11 +93,17 @@ impl Tile {
 
 impl Picture {
     /// Read an image part: JPEG, PNG and BMP as stored, GIF and TIFF
-    /// re-encoded as PNG. None for anything else (EMF, WMF, SVG, …) or a
-    /// header that does not parse.
+    /// re-encoded as PNG, EMF and SVG kept as vectors (a WMF as the EMF or
+    /// bitmap it translates to). None for anything else or a header that
+    /// does not parse.
     pub fn from_bytes(data: Vec<u8>) -> Option<Self> {
+        let data = crate::metafile::prepare(data)?;
         let data = gif_or_tiff_to_png(&data).unwrap_or(data);
-        let (pixel_width, pixel_height, format, jpeg_components) = image_dimensions(&data)?;
+        let (pixel_width, pixel_height, format, jpeg_components) = image_dimensions(&data)
+            .or_else(|| {
+                let (format, w, h) = crate::metafile::vector_size(&data)?;
+                Some((w, h, format, 3))
+            })?;
         if pixel_width == 0 || pixel_height == 0 {
             return None;
         }

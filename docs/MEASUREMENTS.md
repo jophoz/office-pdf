@@ -49,6 +49,32 @@ Conclusões:
   exportação. Para o PowerPoint o alvo parece ser cerca de 200 ppi; confirmar
   com mais tamanhos antes de fixar a constante.
 
+## Metafiles
+
+Casos `xlsx/probe-metafiles` e `pptx/probe-metafiles`. O EMF e o WMF são
+desenhados pelo próprio GDI (`New-ProbeMetafiles` em `common.ps1`:
+retângulo, elipse, polígono, polilinha, um caminho de Béziers, texto em
+Arial negrito, 4 × 3 polegadas); o SVG é escrito à mão (400 × 300).
+
+- **O Excel e o PowerPoint exportam os três como vetor**, o texto do EMF
+  como texto na fonte dele (Arial-BoldMT). O WMF não tem caminhos: o
+  Bézier some, nos dois Office e aqui.
+- **Tamanho próprio do EMF**: o quadro (`rclFrame`, em centésimos de mm)
+  passa a pixels do dispositivo de referência (`szlDevice` /
+  `szlMillimeters`) e cada pixel vale 0,75 pt: o quadro de 101,6 mm num
+  dispositivo de 1920 px em 344 mm dá 426 × 320,25 pt, nos dois Office.
+  O desenho ocupa os limites (`rclBounds`) dentro desse quadro, não o
+  quadro inteiro.
+- **Tamanho próprio do WMF**: os dois leem as unidades do cabeçalho
+  placeable como pixels e ignoram o "por polegada" (4000 × 3000 a 1000
+  por polegada dá 3000 × 2250 pt). O PowerPoint reduz para caber no slide
+  (720 × 540); o Excel não.
+- **SVG**: o `viewBox` em pixels (400 × 300 → 300 × 225 pt). O Office
+  grava ao lado um PNG de reserva (`asvg:svgBlip` na extensão do
+  `a:blip`); lemos o SVG.
+- Numa caixa maior ou menor da mesma proporção, o desenho escala com ela;
+  noutra proporção, não medido.
+
 ## Cores do tema
 
 Caso `xlsx/probe-theme-colors`, tema Office 2023+ (accent1 `156082`, accent2
@@ -658,6 +684,11 @@ quais células ela recebeu:
   `firstPageNumber` a planilha conta a partir dele. Pares e ímpares seguem
   a página do trabalho, não o `&P` (`firstPageNumber` 5 na página 16 usou o
   rodapé par).
+- **Página vazia** (`xlsx/probe-metafiles`): sem área de impressão, a grade
+  de páginas cobre células e desenhos, mas a página sem nada (nenhuma
+  célula nas suas linhas, nenhum desenho que a alcance) não sai: imagens
+  duas para baixo e duas para o lado dão três páginas, não quatro. Com
+  área de impressão ou títulos, não medido; lá a grade sai inteira.
 
 ## Ajustar, preencher e centralizar
 

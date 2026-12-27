@@ -10,6 +10,7 @@ pptx/probe-glyph-fallback	2	0.6654	0.8153
 pptx/probe-kerning	1	0.8862	0.9460
 pptx/probe-line-breaks	2	0.7788	0.9017
 pptx/probe-line-spacing	2	0.8595	0.9306
+pptx/probe-metafiles	4	0.9764	0.9688
 pptx/probe-patterns	2	0.9838	0.9944
 pptx/probe-shapes	5	0.9991	0.9994
 pptx/probe-smartart	4	0.9944	0.9972
@@ -35,6 +36,7 @@ xlsx/probe-icon-sets	4	0.8892	0.8406
 xlsx/probe-images	1	0.9522	0.9839
 xlsx/probe-kerning	2	0.7088	0.9431
 xlsx/probe-line-breaks	3	0.6435	0.9433
+xlsx/probe-metafiles	3	0.9481	0.9708
 xlsx/probe-number-formats	2	0.9534	0.9887
 xlsx/probe-pagination	19	0.9352	0.9835
 xlsx/probe-patterns	3	0.9997	0.9999

@@ -358,7 +358,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
         drawingml_pdf::App::PowerPoint,
     );
 
-    let mut images = ImageEmbedder::new(None);
+    let mut images = ImageEmbedder::new(None).with_fonts(index);
     for &(number, slide) in &shown {
         deadline.check()?;
         let theme = p.theme(slide);

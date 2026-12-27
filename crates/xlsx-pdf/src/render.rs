@@ -875,7 +875,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     }
     // Pictures as stored: Excel already reduced them to 220 ppi on saving,
     // and its export keeps those pixels (docs/MEASUREMENTS.md, "Imagens").
-    let mut embedder = ImageEmbedder::new(None);
+    let mut embedder = ImageEmbedder::new(None).with_fonts(index);
     let pictures: HashMap<usize, Vec<(usize, Anchor, String)>> = printed
         .iter()
         .map(|&i| {
@@ -983,8 +983,18 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 .iter()
                 .map(|(_, l, ..): &(_, Layout, _, _)| l.pages.len())
                 .sum();
-            let layout = page::paginate(sheet, area, titles, &sizes, options.max_pages - used)
+            let mut layout = page::paginate(sheet, area, titles, &sizes, options.max_pages - used)
                 .ok_or(Error::TooManyPages(options.max_pages))?;
+            if !has_area && titles == Titles::default() {
+                let drawings: Vec<CellRange> = anchors
+                    .iter()
+                    .map(|&(a, reaches)| anchor_cells(sheet, &grid, a, reaches))
+                    .collect();
+                layout.pages.retain(|p| {
+                    p.body()
+                        .is_none_or(|b| !blank_page(sheet, b.range, &drawings))
+                });
+            }
             jobs.push((i, layout, grid.col_scale(), grid.row_scale()));
         }
     }
@@ -1232,10 +1242,20 @@ enum Frame {
 }
 
 /// The last row and column a sheet's pictures, charts and shapes reach,
-/// for the print range of a sheet without a print area. With `true`, an anchor ends in its last cell even at offset 0
-/// (a shape's: `xlsx/probe-shapes`, the rounded rectangle that ends on
-/// column K's edge prints K; a picture's does not, `probe-images`).
+/// for the print range of a sheet without a print area.
 fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[(Anchor, bool)]) -> Option<(u32, u32)> {
+    anchors
+        .iter()
+        .map(|&(a, reaches)| anchor_cells(sheet, grid, a, reaches).last)
+        .map(|c| (c.row, c.col))
+        .reduce(|(r, c), (row, col)| (r.max(row), c.max(col)))
+}
+
+/// The cells a picture, chart or shape covers, as printed. With `true`,
+/// an anchor ends in its last cell even at offset 0 (a shape's:
+/// `xlsx/probe-shapes`, the rounded rectangle that ends on column K's
+/// edge prints K; a picture's does not, `probe-images`).
+fn anchor_cells(sheet: &SheetData, grid: &Grid, anchor: Anchor, reaches: bool) -> CellRange {
     let (sx, sy) = (grid.col_scale(), grid.row_scale());
     // The cell `len` printed points past the start of `first`.
     let walk = |first: u32, len: f32, size: &dyn Fn(u32) -> f32, max: u32| {
@@ -1249,44 +1269,55 @@ fn picture_range(sheet: &SheetData, grid: &Grid, anchors: &[(Anchor, bool)]) -> 
     };
     let col_w = |c: u32| grid.col_width(sheet, c);
     let row_h = |r: u32| grid.row_height(sheet, r, None);
-    let mut last: Option<(u32, u32)> = None;
-    for (anchor, reaches) in anchors {
-        let (row, col) = match anchor {
-            // A picture's corner at offset 0 does not reach into its cell.
-            Anchor::TwoCell { from, to } => (
-                if to.row_off > 0.0 || *reaches {
+    let rows = |first: u32, len: f32| walk(first, len, &row_h, xlsx::refs::MAX_ROWS);
+    let cols = |first: u32, len: f32| walk(first, len, &col_w, xlsx::refs::MAX_COLS);
+    let (first, last) = match anchor {
+        // A picture's corner at offset 0 does not reach into its cell.
+        Anchor::TwoCell { from, to } => (
+            CellRef::new(from.row, from.col),
+            CellRef::new(
+                if to.row_off > 0.0 || reaches {
                     to.row
                 } else {
                     to.row.saturating_sub(1).max(from.row)
                 },
-                if to.col_off > 0.0 || *reaches {
+                if to.col_off > 0.0 || reaches {
                     to.col
                 } else {
                     to.col.saturating_sub(1).max(from.col)
                 },
             ),
-            Anchor::OneCell { from, size } => (
-                walk(
-                    from.row,
-                    from.row_off * sy + size.1 * sy,
-                    &row_h,
-                    xlsx::refs::MAX_ROWS,
-                ),
-                walk(
-                    from.col,
-                    from.col_off * sx + size.0 * sx,
-                    &col_w,
-                    xlsx::refs::MAX_COLS,
-                ),
+        ),
+        Anchor::OneCell { from, size } => (
+            CellRef::new(from.row, from.col),
+            CellRef::new(
+                rows(from.row, from.row_off * sy + size.1 * sy),
+                cols(from.col, from.col_off * sx + size.0 * sx),
             ),
-            Anchor::Absolute { at, size } => (
-                walk(0, (at.1 + size.1) * sy, &row_h, xlsx::refs::MAX_ROWS),
-                walk(0, (at.0 + size.0) * sx, &col_w, xlsx::refs::MAX_COLS),
-            ),
-        };
-        last = Some(last.map_or((row, col), |(r, c)| (r.max(row), c.max(col))));
-    }
-    last
+        ),
+        Anchor::Absolute { at, size } => (
+            CellRef::new(rows(0, at.1 * sy), cols(0, at.0 * sx)),
+            CellRef::new(rows(0, (at.1 + size.1) * sy), cols(0, (at.0 + size.0) * sx)),
+        ),
+    };
+    CellRange { first, last }
+}
+
+/// Whether Excel leaves out a page of a sheet printed without a print
+/// area: nothing on it, neither a cell stored in its rows nor a picture,
+/// chart or shape that reaches into it (`xlsx/probe-metafiles`: of the
+/// four pages two pictures down and two across make, the fourth, empty,
+/// does not print).
+fn blank_page(sheet: &SheetData, body: CellRange, drawings: &[CellRange]) -> bool {
+    let overlaps = |a: &CellRange| {
+        a.first.row <= body.last.row
+            && body.first.row <= a.last.row
+            && a.first.col <= body.last.col
+            && body.first.col <= a.last.col
+    };
+    let first = CellRef::new(body.first.row, 0);
+    let last = CellRef::new(body.last.row, xlsx::refs::MAX_COLS);
+    sheet.cells.range(first..=last).next().is_none() && !drawings.iter().any(overlaps)
 }
 
 /// The last column of the run of cells that text in `at`, aligned
@@ -3170,5 +3201,28 @@ mod tests {
         // its VDMX (434/2048 of 92 ppem).
         let floor = bottom_floor(&FontMetrics::arial(11.04), 1.0);
         assert!((floor - 26.0 * PX).abs() < 1e-4, "{floor}");
+    }
+
+    #[test]
+    fn only_a_page_with_nothing_on_it_is_left_out() {
+        let range = |r0, c0, r1, c1| CellRange {
+            first: CellRef::new(r0, c0),
+            last: CellRef::new(r1, c1),
+        };
+        let mut sheet = SheetData::default();
+        sheet.cells.insert(
+            CellRef::new(0, 0),
+            Cell {
+                value: CellValue::Number(1.0),
+                style: 0,
+                formula: false,
+            },
+        );
+        let picture = range(30, 2, 60, 6);
+        // The cell's rows print, in any column; the picture prints where
+        // it reaches.
+        assert!(!blank_page(&sheet, range(0, 10, 49, 19), &[]));
+        assert!(!blank_page(&sheet, range(50, 0, 99, 9), &[picture]));
+        assert!(blank_page(&sheet, range(50, 10, 99, 19), &[picture]));
     }
 }

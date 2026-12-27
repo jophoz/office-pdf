@@ -59,6 +59,11 @@ pub struct ImageEmbedder {
     /// Crop forms by source XObject and `src_rect` bits.
     crops: HashMap<(Ref, [u32; 4]), Ref>,
     named: Vec<(String, Ref)>,
+    /// The installed fonts an EMF's text is drawn with; without them the
+    /// text is left out.
+    font_index: Option<&'static office_fonts::FontIndex>,
+    /// Fonts registered for EMF text so far.
+    font_count: usize,
 }
 
 impl ImageEmbedder {
@@ -74,7 +79,61 @@ impl ImageEmbedder {
             names: HashMap::new(),
             crops: HashMap::new(),
             named: Vec::new(),
+            font_index: None,
+            font_count: 0,
         }
+    }
+
+    /// Draw the text of EMF pictures with the installed fonts of `index`.
+    /// Each picture registers the faces its text uses, subset to its
+    /// characters, in its own form's resources.
+    pub fn with_fonts(mut self, index: &'static office_fonts::FontIndex) -> Self {
+        self.font_index = Some(index);
+        self
+    }
+
+    /// The faces an EMF's text draws with, registered for it, by
+    /// `office_fonts::font_key_for`.
+    fn emf_fonts(
+        &mut self,
+        pdf: &mut Pdf,
+        alloc: &mut dyn FnMut() -> Ref,
+        data: &[u8],
+    ) -> HashMap<String, office_fonts::FontEntry> {
+        let mut out = HashMap::new();
+        let Some(index) = self.font_index else {
+            return out;
+        };
+        let mut faces: HashMap<(String, bool, bool), std::collections::HashSet<char>> =
+            HashMap::new();
+        for (face, bold, italic, text) in crate::metafile::emf_text(data) {
+            faces
+                .entry((face, bold, italic))
+                .or_default()
+                .extend(text.chars());
+        }
+        let mut faces: Vec<_> = faces.into_iter().collect();
+        faces.sort_by(|a, b| a.0.cmp(&b.0));
+        let embedded = office_fonts::EmbeddedFonts::new();
+        let table = office_fonts::table::FontTable::new();
+        let files = office_fonts::FontFiles::default();
+        for ((face, bold, italic), chars) in faces {
+            let ctx = office_fonts::FontContext {
+                embedded_fonts: &embedded,
+                font_table: &table,
+                used_chars: &chars,
+                word_text: false,
+                extra_glyphs: None,
+                font_index: index,
+                font_files: &files,
+            };
+            self.font_count += 1;
+            let name = format!("Mf{}", self.font_count);
+            let entry =
+                office_fonts::register_font(pdf, &face, bold, italic, name, &mut || alloc(), &ctx);
+            out.insert(office_fonts::font_key_for(&face, bold, italic), entry);
+        }
+        out
     }
 
     /// Every XObject handed out so far with its resource name (`Im1`, …), to
@@ -105,7 +164,23 @@ impl ImageEmbedder {
         let inner_ref = match self.shared.get(&key) {
             Some(&r) => r,
             None => {
-                let r = embed_image_xobject(pdf, alloc, pic, target);
+                let r = match pic.format {
+                    ImageFormat::Emf | ImageFormat::Svg => {
+                        let fonts = match pic.format {
+                            ImageFormat::Emf => self.emf_fonts(pdf, alloc, &pic.data),
+                            _ => HashMap::new(),
+                        };
+                        crate::metafile::form_xobject(
+                            pic.format, &pic.data, pdf, alloc, &fonts, pic.lum,
+                        )
+                        .unwrap_or_else(|| {
+                            let r = alloc();
+                            write_placeholder(pdf, r);
+                            r
+                        })
+                    }
+                    _ => embed_image_xobject(pdf, alloc, pic, target),
+                };
                 self.shared.insert(key, r);
                 r
             }
@@ -492,6 +567,7 @@ fn embed_image_xobject(
     match pic.format {
         ImageFormat::Jpeg => embed_jpeg(pdf, xobj_ref, pic, target),
         ImageFormat::Png | ImageFormat::Bmp => embed_raster(pdf, alloc, xobj_ref, pic, target),
+        ImageFormat::Emf | ImageFormat::Svg => write_placeholder(pdf, xobj_ref),
     }
     xobj_ref
 }

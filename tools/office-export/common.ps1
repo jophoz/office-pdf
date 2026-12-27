@@ -164,3 +164,134 @@ function Save-Jpeg($Bitmap, [string]$Path, [int]$Quality) {
     $params.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]$Quality)
     $Bitmap.Save($Path, $codec, $params)
 }
+
+# Vector pictures for the metafile probes, written into $Dir: probe.emf and
+# probe.wmf drawn through GDI itself (gdi32: rectangle, ellipse, polygon,
+# polyline, a Bezier path, bold Arial text), 4 x 3 inches; probe.svg by
+# hand, 400 x 300.
+function New-ProbeMetafiles([string]$Dir) {
+    if (-not ('ProbeGdi' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class ProbeGdi {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateEnhMetaFileW(IntPtr hdc, string file, ref RECT frame, string desc);
+    [DllImport("gdi32.dll")] static extern IntPtr CloseEnhMetaFile(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool DeleteEnhMetaFile(IntPtr h);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateMetaFileW(string file);
+    [DllImport("gdi32.dll")] static extern IntPtr CloseMetaFile(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool DeleteMetaFile(IntPtr h);
+    [DllImport("gdi32.dll")] static extern int SetMapMode(IntPtr hdc, int mode);
+    [DllImport("gdi32.dll")] static extern bool SetWindowExtEx(IntPtr hdc, int x, int y, IntPtr old);
+    [DllImport("gdi32.dll")] static extern bool SetWindowOrgEx(IntPtr hdc, int x, int y, IntPtr old);
+    [DllImport("gdi32.dll")] static extern bool SetViewportExtEx(IntPtr hdc, int x, int y, IntPtr old);
+    [DllImport("gdi32.dll")] static extern IntPtr CreatePen(int style, int width, uint color);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateSolidBrush(uint color);
+    [DllImport("gdi32.dll")] static extern IntPtr GetStockObject(int i);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool Rectangle(IntPtr hdc, int l, int t, int r, int b);
+    [DllImport("gdi32.dll")] static extern bool Ellipse(IntPtr hdc, int l, int t, int r, int b);
+    [DllImport("gdi32.dll")] static extern bool Polygon(IntPtr hdc, POINT[] pts, int n);
+    [DllImport("gdi32.dll")] static extern bool Polyline(IntPtr hdc, POINT[] pts, int n);
+    [DllImport("gdi32.dll")] static extern bool MoveToEx(IntPtr hdc, int x, int y, IntPtr old);
+    [DllImport("gdi32.dll")] static extern bool PolyBezierTo(IntPtr hdc, POINT[] pts, int n);
+    [DllImport("gdi32.dll")] static extern bool BeginPath(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool EndPath(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool StrokeAndFillPath(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool CloseFigure(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern int SetBkMode(IntPtr hdc, int mode);
+    [DllImport("gdi32.dll")] static extern uint SetTextColor(IntPtr hdc, uint color);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFontW(int h, int w, int esc, int orient, int weight, uint italic, uint underline, uint strike, uint charset, uint outPrec, uint clipPrec, uint quality, uint pitch, string face);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern bool TextOutW(IntPtr hdc, int x, int y, string s, int n);
+
+    static uint Rgb(int r, int g, int b) { return (uint)(r | (g << 8) | (b << 16)); }
+
+    // The drawing, in logical units of a 4000 x 3000 window.
+    static void Draw(IntPtr dc) {
+        SetBkMode(dc, 1);  // TRANSPARENT
+        IntPtr pen = CreatePen(0, 40, Rgb(31, 56, 100));
+        IntPtr old = SelectObject(dc, pen);
+        IntPtr blue = CreateSolidBrush(Rgb(68, 114, 196));
+        SelectObject(dc, blue);
+        Rectangle(dc, 200, 200, 1800, 1300);
+        IntPtr orange = CreateSolidBrush(Rgb(237, 125, 49));
+        SelectObject(dc, orange);
+        Ellipse(dc, 2200, 200, 3800, 1300);
+        IntPtr green = CreateSolidBrush(Rgb(112, 173, 71));
+        SelectObject(dc, green);
+        Polygon(dc, new[] { new POINT(200, 2800), new POINT(1000, 1500), new POINT(1800, 2800) }, 3);
+        IntPtr thick = CreatePen(0, 80, Rgb(192, 0, 0));
+        SelectObject(dc, thick);
+        Polyline(dc, new[] { new POINT(2200, 2800), new POINT(2600, 1600), new POINT(3000, 2400), new POINT(3400, 1600), new POINT(3800, 2800) }, 5);
+        SelectObject(dc, pen);
+        IntPtr gold = CreateSolidBrush(Rgb(255, 192, 0));
+        SelectObject(dc, gold);
+        BeginPath(dc);
+        MoveToEx(dc, 800, 900, IntPtr.Zero);
+        PolyBezierTo(dc, new[] { new POINT(1000, 400), new POINT(1600, 400), new POINT(1400, 900), new POINT(1300, 1150), new POINT(900, 1150), new POINT(800, 900) }, 6);
+        CloseFigure(dc);
+        EndPath(dc);
+        StrokeAndFillPath(dc);
+        IntPtr font = CreateFontW(-300, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
+        SelectObject(dc, font);
+        SetTextColor(dc, Rgb(0, 0, 0));
+        TextOutW(dc, 2350, 600, "EMF 12", 6);
+        SelectObject(dc, old);
+        DeleteObject(pen); DeleteObject(thick); DeleteObject(blue); DeleteObject(orange);
+        DeleteObject(green); DeleteObject(gold); DeleteObject(font);
+    }
+
+    // 4 x 3 inches: the frame in 0.01 mm, the window in 1/1000 inch.
+    public static void WriteEmf(string path) {
+        RECT frame = new RECT { Left = 0, Top = 0, Right = 10160, Bottom = 7620 };
+        IntPtr dc = CreateEnhMetaFileW(IntPtr.Zero, path, ref frame, "office-pdf probe");
+        SetMapMode(dc, 8);  // MM_ANISOTROPIC
+        SetWindowExtEx(dc, 4000, 3000, IntPtr.Zero);
+        SetViewportExtEx(dc, 384, 288, IntPtr.Zero);
+        Draw(dc);
+        DeleteEnhMetaFile(CloseEnhMetaFile(dc));
+    }
+
+    // A placeable WMF of 4 x 3 inches (1000 units per inch).
+    public static void WriteWmf(string path) {
+        string tmp = path + ".raw";
+        IntPtr dc = CreateMetaFileW(tmp);
+        SetMapMode(dc, 8);
+        SetWindowOrgEx(dc, 0, 0, IntPtr.Zero);
+        SetWindowExtEx(dc, 4000, 3000, IntPtr.Zero);
+        Draw(dc);
+        DeleteMetaFile(CloseMetaFile(dc));
+        byte[] raw = File.ReadAllBytes(tmp);
+        File.Delete(tmp);
+        ushort[] head = { 0xCDD7, 0x9AC6, 0, 0, 0, 4000, 3000, 1000, 0, 0 };
+        ushort sum = 0;
+        foreach (ushort w in head) sum ^= w;
+        using (var f = new BinaryWriter(File.Create(path))) {
+            foreach (ushort w in head) f.Write(w);
+            f.Write(sum);
+            f.Write(raw);
+        }
+    }
+}
+'@
+    }
+    [ProbeGdi]::WriteEmf((Join-Path $Dir 'probe.emf'))
+    [ProbeGdi]::WriteWmf((Join-Path $Dir 'probe.wmf'))
+    $svg = @'
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">
+  <rect x="20" y="20" width="160" height="110" fill="#4472C4" stroke="#1F3864" stroke-width="4"/>
+  <circle cx="300" cy="75" r="55" fill="#ED7D31"/>
+  <g transform="translate(20 150)">
+    <path d="M0 130 L80 0 L160 130 Z" fill="#70AD47" stroke="#385723" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+  <path d="M220 280 C260 140 300 140 340 280" fill="none" stroke="#C00000" stroke-width="8" stroke-linecap="round"/>
+  <polyline points="220,170 260,200 300,170 340,200 380,170" fill="none" stroke="#7030A0" stroke-width="4" stroke-dasharray="10 6"/>
+  <ellipse cx="100" cy="75" rx="40" ry="20" fill="#FFC000" opacity="1"/>
+</svg>
+'@
+    [IO.File]::WriteAllText((Join-Path $Dir 'probe.svg'), $svg, (New-Object Text.UTF8Encoding $false))
+}
