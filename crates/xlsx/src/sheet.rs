@@ -240,6 +240,9 @@ pub struct SheetData {
     pub col_breaks: Vec<Break>,
     /// The relationship id of the sheet's drawing (pictures, charts).
     pub drawing_rel: Option<String>,
+    /// The relationship id of the VML drawing with the pictures of the
+    /// headers and footers (`legacyDrawingHF`).
+    pub header_drawing_rel: Option<String>,
     /// Conditional formatting, in document order.
     pub conditional: Vec<crate::conditional::ConditionalFormat>,
     /// The relationship ids of the sheet's table parts (`tableParts`).
@@ -333,6 +336,9 @@ impl SheetData {
         sheet.row_breaks = parse_breaks(root, "rowBreaks", MAX_ROWS);
         sheet.col_breaks = parse_breaks(root, "colBreaks", MAX_COLS);
         sheet.drawing_rel = child(root, "drawing").and_then(rel_id).map(str::to_string);
+        sheet.header_drawing_rel = child(root, "legacyDrawingHF")
+            .and_then(rel_id)
+            .map(str::to_string);
         sheet.table_rels = child(root, "tableParts")
             .into_iter()
             .flat_map(|t| children(t, "tablePart"))

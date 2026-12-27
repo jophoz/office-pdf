@@ -17,6 +17,7 @@
 pub mod conditional;
 pub mod drawing;
 pub mod formula;
+pub mod header_pictures;
 pub mod headfoot;
 pub mod numfmt;
 pub mod refs;
@@ -74,6 +75,8 @@ pub struct Sheet {
     pub charts: Vec<drawing::SheetChart>,
     /// The printed shapes, connectors and groups of the drawing part.
     pub shapes: Vec<drawing::SheetShape>,
+    /// The pictures of the headers and footers (`&G`).
+    pub header_pictures: Vec<header_pictures::HeaderPicture>,
     /// Why the part could not be read, when it could not.
     pub error: Option<String>,
 }
@@ -204,6 +207,7 @@ impl Workbook {
                 pictures: Vec::new(),
                 charts: Vec::new(),
                 shapes: Vec::new(),
+                header_pictures: Vec::new(),
                 error: None,
             };
             if kind == SheetKind::Worksheet {
@@ -328,7 +332,9 @@ fn read_sheet<R: Read + Seek>(
         }
     };
     sheet.data = SheetData::parse(doc.root_element(), shared);
-    let needs_rels = sheet.data.drawing_rel.is_some() || !sheet.data.table_rels.is_empty();
+    let needs_rels = sheet.data.drawing_rel.is_some()
+        || sheet.data.header_drawing_rel.is_some()
+        || !sheet.data.table_rels.is_empty();
     let rels = if needs_rels {
         pkg.relationships(&part)?
     } else {
@@ -341,6 +347,14 @@ fn read_sheet<R: Read + Seek>(
     };
     if let Some(id) = &sheet.data.drawing_rel {
         sheet.drawing = target(id);
+    }
+    if let Some(part) = sheet.data.header_drawing_rel.as_deref().and_then(target) {
+        // A damaged VML drawing loses the header pictures, not the sheet.
+        match header_pictures::read(pkg, &part) {
+            Ok(pictures) => sheet.header_pictures = pictures,
+            Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
+            Err(_) => {}
+        }
     }
     for id in &sheet.data.table_rels {
         // A damaged table loses its formatting, not the sheet.

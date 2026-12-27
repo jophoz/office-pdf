@@ -70,8 +70,10 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   percentual inteiro, com colunas e linhas arredondadas ao pixel da
   impressora; quebras manuais, ordem e centralização) e `headfoot`
   (`xlsx::headfoot` lê os códigos `&`; primeira página, pares e ímpares,
-  `&P`/`&N` contados no trabalho inteiro). Casos `xlsx/probe-pagination`
-  e `xlsx/probe-header-footer`: mesmas páginas e mesmos textos que o
+  `&P`/`&N` contados no trabalho inteiro; as imagens `&G`, do desenho VML
+  `legacyDrawingHF`, por `xlsx::header_pictures`). Casos
+  `xlsx/probe-pagination`, `xlsx/probe-header-footer` e
+  `xlsx/probe-header-pictures`: mesmas páginas e mesmos textos que o
   Excel, posições a 0,2 pt sem escala.
 - [x] **Imagens das planilhas**: `xlsx::drawing` lê as âncoras e as
   imagens do desenho (ocultas e não impressas ficam de fora); o conversor
@@ -320,8 +322,10 @@ de gradiente.
   imprime: `probe-fit-fill`, `probe-cells`; entre linhas não medido).
   A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
   que no Excel e Segoe UI 6 px: o erro acumula na página.
-- Imagens no XLSX, a fazer: imagens
-  de cabeçalho (`&G`); com área de impressão, uma imagem que
+- Imagens no XLSX, a fazer: no cabeçalho, a largura da imagem na mesma
+  linha que texto (o Excel a alarga: MEASUREMENTS, "Imagens no
+  cabeçalho"), o recorte e o brilho da VML (lemos o recorte, sem medir),
+  fontes além da Calibri; com área de impressão, uma imagem que
   passa dela usa as larguras sem arredondar à escala; imagens não se
   repetem nos títulos de impressão (não medido).
 - `xlsx_pdf::page` e `headfoot`, a medir: a linha de base em escala no

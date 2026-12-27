@@ -237,6 +237,33 @@ fn data_bars() {
     assert_eq!(bar(7).negative_fill, None);
 }
 
+#[test]
+fn header_pictures_by_section() {
+    let wb = open("probe-header-pictures");
+    let sheet = |name: &str| wb.sheets.iter().find(|s| s.name == name).unwrap();
+    let sections = |name: &str| {
+        let mut v: Vec<(String, f32, f32)> = sheet(name)
+            .header_pictures
+            .iter()
+            .map(|p| (p.section.clone(), p.width, p.height))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    assert_eq!(
+        sections("Simples"),
+        [
+            ("CH".into(), 144.0, 72.0),
+            ("LF".into(), 72.0, 36.0),
+            ("RH".into(), 72.0, 36.0)
+        ]
+    );
+    assert_eq!(sections("Primeira"), [("LHFIRST".into(), 72.0, 36.0)]);
+    let emf = &sheet("Metafile").header_pictures[0];
+    assert_eq!(emf.section, "CF");
+    assert_eq!(emf.picture.format, drawingml::picture::ImageFormat::Emf);
+}
+
 fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, data) in parts {

@@ -1053,6 +1053,39 @@ o trabalho. Em pixels de 600 dpi, com a margem truncada:
 - **Formatação**: a fonte padrão é a Normal; `&K` vale até o fim da seção;
   o sublinhado sai com a posição e a espessura da fonte.
 
+### Imagens no cabeçalho
+
+Caso `xlsx/probe-header-pictures` (Calibri 11, margens de cabeçalho e
+rodapé de 8 mm = 188 px): foto, PNG chapado, PNG com alfa e o EMF de
+`New-ProbeMetafiles` em várias seções (`&G`), sozinhos, com texto, entre
+linhas e em escala. A imagem de cada seção vem do `legacyDrawingHF`, um
+desenho VML com uma forma por seção chamada pelo lugar (`LH`, `CH`, `RH`,
+`LF`, `CF`, `RF`) e, para a primeira página e as pares, com `FIRST` ou
+`EVEN` no fim; o tamanho vem do `style` da forma.
+
+- **Tamanho**: em pixels de impressora inteiros, esticado como a grade
+  (largura pela das colunas, altura pela das linhas) e, com
+  `scaleWithDoc`, pela escala da página: 144 × 72 pt sai 1253 × 605 px
+  (150,36 × 72,6 pt) e, a 50 %, 627 × 303.
+- **Seção só com a imagem**: no cabeçalho, o topo dela na margem do
+  cabeçalho; no rodapé, a base na margem do rodapé. Sem o recuo de 8 px
+  do texto nas laterais: à esquerda, na margem esquerda; à direita,
+  encostada na direita; no centro, centrada exata entre as margens.
+- **A grade não se move**: uma imagem mais alta que a margem de cima
+  cobre as células.
+- **Imagem com texto ou entre linhas** (cabeçalho, a 0,01 pt): a imagem
+  conta na linha com a sua altura acima da linha de base, mais a
+  descendente e a entrelinha externa da fonte em que o `&G` foi escrito;
+  a base dela fica 8 px acima da linha descendente (17 px abaixo da linha
+  de base, em Calibri 11). No rodapé, a imagem da última linha encosta
+  a base na margem, e a linha de cima conta a partir do topo da imagem.
+  Medido em uma imagem por linha e só com Calibri 11.
+- **Não entendido**: na linha "antes &G depois" a imagem de 72 pt sai
+  78,12 pt de largura (651 px); sozinha, a mesma largura sai 75,24
+  (627 px). Desenhamos 75,24 nos dois casos.
+- **Primeira página**: a imagem `LHFIRST` segue a regra do texto: só na
+  primeira página do trabalho (a planilha "Primeira" não a imprime).
+
 ## Linhas de grade impressas
 
 Caso `xlsx/probe-print-gridlines` (Calibri 11, A4, `PrintGridlines`):

@@ -29,7 +29,7 @@ use crate::color::{self, Role};
 use crate::conditional::{Bar, Marks};
 use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
-use crate::headfoot::{self, Fields, Normal, PageNumber};
+use crate::headfoot::{self, Fields, HeaderImage, Normal, PageNumber};
 use crate::page::{self, Block, Layout, Sizes, Titles};
 use crate::pattern::{self, Tile};
 use drawingml_pdf::paint::Painter;
@@ -892,6 +892,28 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             (i, named)
         })
         .collect();
+    // The pictures of the headers and footers, by section.
+    let header_images: HashMap<usize, HashMap<String, HeaderImage>> = printed
+        .iter()
+        .map(|&i| {
+            let named = wb.sheets[i]
+                .header_pictures
+                .iter()
+                .map(|p| {
+                    let name = doc.with_parts(|pdf, alloc| {
+                        embedder.embed(pdf, alloc, &p.picture, (p.width, p.height))
+                    });
+                    let image = HeaderImage {
+                        name,
+                        width: p.width,
+                        height: p.height,
+                    };
+                    (p.section.clone(), image)
+                })
+                .collect();
+            (i, named)
+        })
+        .collect();
     let shape_fonts = shape_fonts(&fonts, &shape_keys);
     let resources = PageResources {
         fonts: fonts
@@ -1020,6 +1042,11 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         let sheet_pictures = pictures.get(i).unwrap_or(&no_pictures);
         let no_charts = Vec::new();
         let sheet_charts = charts.get(i).unwrap_or(&no_charts);
+        let no_images = HashMap::new();
+        let header_pictures = headfoot::Pictures {
+            images: header_images.get(i).unwrap_or(&no_images),
+            stretch: (*col_scale, *row_scale),
+        };
         if last_sheet != Some(*i) {
             sheet_page = 0;
             last_sheet = Some(*i);
@@ -1191,6 +1218,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 &hf_normal,
                 &fonts,
                 wb,
+                &header_pictures,
             );
             content.restore_state();
             sheet_page += 1;
