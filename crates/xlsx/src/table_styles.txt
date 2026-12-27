@@ -1,0 +1,437 @@
+# Excel's built-in table styles, from tools/office-export/table-styles.ps1:
+# style element fill=, color= (theme:tint or #RRGGBB), bold=, italic=,
+# strike=, underline=, left/right/top/bottom/vertical/horizontal=style:colour, size=.
+TableStyleLight1 wholeTable color=1:0 top=thin:1:0 bottom=thin:1:0
+TableStyleLight1 headerRow bold=1 color=1:0 bottom=thin:1:0
+TableStyleLight1 totalRow bold=1 color=1:0 top=thin:1:0
+TableStyleLight1 firstColumn bold=1 color=1:0
+TableStyleLight1 lastColumn bold=1 color=1:0
+TableStyleLight1 firstRowStripe fill=0:-0.14999847407452621
+TableStyleLight1 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleLight2 wholeTable color=4:-0.249977111117893 top=thin:4:0 bottom=thin:4:0
+TableStyleLight2 headerRow bold=1 color=4:-0.249977111117893 bottom=thin:4:0
+TableStyleLight2 totalRow bold=1 color=4:-0.249977111117893 top=thin:4:0
+TableStyleLight2 firstColumn bold=1 color=4:-0.249977111117893
+TableStyleLight2 lastColumn bold=1 color=4:-0.249977111117893
+TableStyleLight2 firstRowStripe fill=4:0.79998168889431442
+TableStyleLight2 firstColumnStripe fill=4:0.79998168889431442
+TableStyleLight3 wholeTable color=5:-0.249977111117893 top=thin:5:0 bottom=thin:5:0
+TableStyleLight3 headerRow bold=1 color=5:-0.249977111117893 bottom=thin:5:0
+TableStyleLight3 totalRow bold=1 color=5:-0.249977111117893 top=thin:5:0
+TableStyleLight3 firstColumn bold=1 color=5:-0.249977111117893
+TableStyleLight3 lastColumn bold=1 color=5:-0.249977111117893
+TableStyleLight3 firstRowStripe fill=5:0.79998168889431442
+TableStyleLight3 firstColumnStripe fill=5:0.79998168889431442
+TableStyleLight4 wholeTable color=6:-0.249977111117893 top=thin:6:0 bottom=thin:6:0
+TableStyleLight4 headerRow bold=1 color=6:-0.249977111117893 bottom=thin:6:0
+TableStyleLight4 totalRow bold=1 color=6:-0.249977111117893 top=thin:6:0
+TableStyleLight4 firstColumn bold=1 color=6:-0.249977111117893
+TableStyleLight4 lastColumn bold=1 color=6:-0.249977111117893
+TableStyleLight4 firstRowStripe fill=6:0.79998168889431442
+TableStyleLight4 firstColumnStripe fill=6:0.79998168889431442
+TableStyleLight5 wholeTable color=7:-0.249977111117893 top=thin:7:0 bottom=thin:7:0
+TableStyleLight5 headerRow bold=1 color=7:-0.249977111117893 bottom=thin:7:0
+TableStyleLight5 totalRow bold=1 color=7:-0.249977111117893 top=thin:7:0
+TableStyleLight5 firstColumn bold=1 color=7:-0.249977111117893
+TableStyleLight5 lastColumn bold=1 color=7:-0.249977111117893
+TableStyleLight5 firstRowStripe fill=7:0.79998168889431442
+TableStyleLight5 firstColumnStripe fill=7:0.79998168889431442
+TableStyleLight6 wholeTable color=8:-0.249977111117893 top=thin:8:0 bottom=thin:8:0
+TableStyleLight6 headerRow bold=1 color=8:-0.249977111117893 bottom=thin:8:0
+TableStyleLight6 totalRow bold=1 color=8:-0.249977111117893 top=thin:8:0
+TableStyleLight6 firstColumn bold=1 color=8:-0.249977111117893
+TableStyleLight6 lastColumn bold=1 color=8:-0.249977111117893
+TableStyleLight6 firstRowStripe fill=8:0.79998168889431442
+TableStyleLight6 firstColumnStripe fill=8:0.79998168889431442
+TableStyleLight7 wholeTable color=9:-0.249977111117893 top=thin:9:0 bottom=thin:9:0
+TableStyleLight7 headerRow bold=1 color=9:-0.249977111117893 bottom=thin:9:0
+TableStyleLight7 totalRow bold=1 color=9:-0.249977111117893 top=thin:9:0
+TableStyleLight7 firstColumn bold=1 color=9:-0.249977111117893
+TableStyleLight7 lastColumn bold=1 color=9:-0.249977111117893
+TableStyleLight7 firstRowStripe fill=9:0.79998168889431442
+TableStyleLight7 firstColumnStripe fill=9:0.79998168889431442
+TableStyleLight8 wholeTable color=1:0 left=thin:1:0 right=thin:1:0 top=thin:1:0 bottom=thin:1:0
+TableStyleLight8 headerRow fill=1:0 bold=1 color=0:0
+TableStyleLight8 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleLight8 firstColumn bold=1 color=1:0
+TableStyleLight8 lastColumn bold=1 color=1:0
+TableStyleLight8 firstRowStripe top=thin:1:0
+TableStyleLight8 secondRowStripe top=thin:1:0
+TableStyleLight8 firstColumnStripe left=thin:1:0
+TableStyleLight8 secondColumnStripe left=thin:1:0
+TableStyleLight9 wholeTable color=1:0 left=thin:4:0 right=thin:4:0 top=thin:4:0 bottom=thin:4:0
+TableStyleLight9 headerRow fill=4:0 bold=1 color=0:0
+TableStyleLight9 totalRow bold=1 color=1:0 top=double:4:0
+TableStyleLight9 firstColumn bold=1 color=1:0
+TableStyleLight9 lastColumn bold=1 color=1:0
+TableStyleLight9 firstRowStripe top=thin:4:0
+TableStyleLight9 secondRowStripe top=thin:4:0
+TableStyleLight9 firstColumnStripe left=thin:4:0
+TableStyleLight9 secondColumnStripe left=thin:4:0
+TableStyleLight10 wholeTable color=1:0 left=thin:5:0 right=thin:5:0 top=thin:5:0 bottom=thin:5:0
+TableStyleLight10 headerRow fill=5:0 bold=1 color=0:0
+TableStyleLight10 totalRow bold=1 color=1:0 top=double:5:0
+TableStyleLight10 firstColumn bold=1 color=1:0
+TableStyleLight10 lastColumn bold=1 color=1:0
+TableStyleLight10 firstRowStripe top=thin:5:0
+TableStyleLight10 secondRowStripe top=thin:5:0
+TableStyleLight10 firstColumnStripe left=thin:5:0
+TableStyleLight10 secondColumnStripe left=thin:5:0
+TableStyleLight11 wholeTable color=1:0 left=thin:6:0 right=thin:6:0 top=thin:6:0 bottom=thin:6:0
+TableStyleLight11 headerRow fill=6:0 bold=1 color=0:0
+TableStyleLight11 totalRow bold=1 color=1:0 top=double:6:0
+TableStyleLight11 firstColumn bold=1 color=1:0
+TableStyleLight11 lastColumn bold=1 color=1:0
+TableStyleLight11 firstRowStripe top=thin:6:0
+TableStyleLight11 secondRowStripe top=thin:6:0
+TableStyleLight11 firstColumnStripe left=thin:6:0
+TableStyleLight11 secondColumnStripe left=thin:6:0
+TableStyleLight12 wholeTable color=1:0 left=thin:7:0 right=thin:7:0 top=thin:7:0 bottom=thin:7:0
+TableStyleLight12 headerRow fill=7:0 bold=1 color=0:0
+TableStyleLight12 totalRow bold=1 color=1:0 top=double:7:0
+TableStyleLight12 firstColumn bold=1 color=1:0
+TableStyleLight12 lastColumn bold=1 color=1:0
+TableStyleLight12 firstRowStripe top=thin:7:0
+TableStyleLight12 secondRowStripe top=thin:7:0
+TableStyleLight12 firstColumnStripe left=thin:7:0
+TableStyleLight12 secondColumnStripe left=thin:7:0
+TableStyleLight13 wholeTable color=1:0 left=thin:8:0 right=thin:8:0 top=thin:8:0 bottom=thin:8:0
+TableStyleLight13 headerRow fill=8:0 bold=1 color=0:0
+TableStyleLight13 totalRow bold=1 color=1:0 top=double:8:0
+TableStyleLight13 firstColumn bold=1 color=1:0
+TableStyleLight13 lastColumn bold=1 color=1:0
+TableStyleLight13 firstRowStripe top=thin:8:0
+TableStyleLight13 secondRowStripe top=thin:8:0
+TableStyleLight13 firstColumnStripe left=thin:8:0
+TableStyleLight13 secondColumnStripe left=thin:8:0
+TableStyleLight14 wholeTable color=1:0 left=thin:9:0 right=thin:9:0 top=thin:9:0 bottom=thin:9:0
+TableStyleLight14 headerRow fill=9:0 bold=1 color=0:0
+TableStyleLight14 totalRow bold=1 color=1:0 top=double:9:0
+TableStyleLight14 firstColumn bold=1 color=1:0
+TableStyleLight14 lastColumn bold=1 color=1:0
+TableStyleLight14 firstRowStripe top=thin:9:0
+TableStyleLight14 secondRowStripe top=thin:9:0
+TableStyleLight14 firstColumnStripe left=thin:9:0
+TableStyleLight14 secondColumnStripe left=thin:9:0
+TableStyleLight15 wholeTable color=1:0 left=thin:1:0 right=thin:1:0 top=thin:1:0 bottom=thin:1:0 vertical=thin:1:0 horizontal=thin:1:0
+TableStyleLight15 headerRow bold=1 color=1:0 bottom=medium:1:0
+TableStyleLight15 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleLight15 firstColumn bold=1 color=1:0
+TableStyleLight15 lastColumn bold=1 color=1:0
+TableStyleLight15 firstRowStripe fill=0:-0.14999847407452621
+TableStyleLight15 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleLight16 wholeTable color=1:0 left=thin:4:0 right=thin:4:0 top=thin:4:0 bottom=thin:4:0 vertical=thin:4:0 horizontal=thin:4:0
+TableStyleLight16 headerRow bold=1 color=1:0 bottom=medium:4:0
+TableStyleLight16 totalRow bold=1 color=1:0 top=double:4:0
+TableStyleLight16 firstColumn bold=1 color=1:0
+TableStyleLight16 lastColumn bold=1 color=1:0
+TableStyleLight16 firstRowStripe fill=4:0.79998168889431442
+TableStyleLight16 firstColumnStripe fill=4:0.79998168889431442
+TableStyleLight17 wholeTable color=1:0 left=thin:5:0 right=thin:5:0 top=thin:5:0 bottom=thin:5:0 vertical=thin:5:0 horizontal=thin:5:0
+TableStyleLight17 headerRow bold=1 color=1:0 bottom=medium:5:0
+TableStyleLight17 totalRow bold=1 color=1:0 top=double:5:0
+TableStyleLight17 firstColumn bold=1 color=1:0
+TableStyleLight17 lastColumn bold=1 color=1:0
+TableStyleLight17 firstRowStripe fill=5:0.79998168889431442
+TableStyleLight17 firstColumnStripe fill=5:0.79998168889431442
+TableStyleLight18 wholeTable color=1:0 left=thin:6:0 right=thin:6:0 top=thin:6:0 bottom=thin:6:0 vertical=thin:6:0 horizontal=thin:6:0
+TableStyleLight18 headerRow bold=1 color=1:0 bottom=medium:6:0
+TableStyleLight18 totalRow bold=1 color=1:0 top=double:6:0
+TableStyleLight18 firstColumn bold=1 color=1:0
+TableStyleLight18 lastColumn bold=1 color=1:0
+TableStyleLight18 firstRowStripe fill=6:0.79998168889431442
+TableStyleLight18 firstColumnStripe fill=6:0.79998168889431442
+TableStyleLight19 wholeTable color=1:0 left=thin:7:0 right=thin:7:0 top=thin:7:0 bottom=thin:7:0 vertical=thin:7:0 horizontal=thin:7:0
+TableStyleLight19 headerRow bold=1 color=1:0 bottom=medium:7:0
+TableStyleLight19 totalRow bold=1 color=1:0 top=double:7:0
+TableStyleLight19 firstColumn bold=1 color=1:0
+TableStyleLight19 lastColumn bold=1 color=1:0
+TableStyleLight19 firstRowStripe fill=7:0.79998168889431442
+TableStyleLight19 firstColumnStripe fill=7:0.79998168889431442
+TableStyleLight20 wholeTable color=1:0 left=thin:8:0 right=thin:8:0 top=thin:8:0 bottom=thin:8:0 vertical=thin:8:0 horizontal=thin:8:0
+TableStyleLight20 headerRow bold=1 color=1:0 bottom=medium:8:0
+TableStyleLight20 totalRow bold=1 color=1:0 top=double:8:0
+TableStyleLight20 firstColumn bold=1 color=1:0
+TableStyleLight20 lastColumn bold=1 color=1:0
+TableStyleLight20 firstRowStripe fill=8:0.79998168889431442
+TableStyleLight20 firstColumnStripe fill=8:0.79998168889431442
+TableStyleLight21 wholeTable color=1:0 left=thin:9:0 right=thin:9:0 top=thin:9:0 bottom=thin:9:0 vertical=thin:9:0 horizontal=thin:9:0
+TableStyleLight21 headerRow bold=1 color=1:0 bottom=medium:9:0
+TableStyleLight21 totalRow bold=1 color=1:0 top=double:9:0
+TableStyleLight21 firstColumn bold=1 color=1:0
+TableStyleLight21 lastColumn bold=1 color=1:0
+TableStyleLight21 firstRowStripe fill=9:0.79998168889431442
+TableStyleLight21 firstColumnStripe fill=9:0.79998168889431442
+TableStyleMedium1 wholeTable color=1:0 left=thin:1:0 right=thin:1:0 top=thin:1:0 bottom=thin:1:0 horizontal=thin:1:0
+TableStyleMedium1 headerRow fill=1:0 bold=1 color=0:0
+TableStyleMedium1 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleMedium1 firstColumn bold=1 color=1:0
+TableStyleMedium1 lastColumn bold=1 color=1:0
+TableStyleMedium1 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium1 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium2 wholeTable color=1:0 left=thin:4:0.39997558519241921 right=thin:4:0.39997558519241921 top=thin:4:0.39997558519241921 bottom=thin:4:0.39997558519241921 horizontal=thin:4:0.39997558519241921
+TableStyleMedium2 headerRow fill=4:0 bold=1 color=0:0
+TableStyleMedium2 totalRow bold=1 color=1:0 top=double:4:0
+TableStyleMedium2 firstColumn bold=1 color=1:0
+TableStyleMedium2 lastColumn bold=1 color=1:0
+TableStyleMedium2 firstRowStripe fill=4:0.79998168889431442
+TableStyleMedium2 firstColumnStripe fill=4:0.79998168889431442
+TableStyleMedium3 wholeTable color=1:0 left=thin:5:0.39997558519241921 right=thin:5:0.39997558519241921 top=thin:5:0.39997558519241921 bottom=thin:5:0.39997558519241921 horizontal=thin:5:0.39997558519241921
+TableStyleMedium3 headerRow fill=5:0 bold=1 color=0:0
+TableStyleMedium3 totalRow bold=1 color=1:0 top=double:5:0
+TableStyleMedium3 firstColumn bold=1 color=1:0
+TableStyleMedium3 lastColumn bold=1 color=1:0
+TableStyleMedium3 firstRowStripe fill=5:0.79998168889431442
+TableStyleMedium3 firstColumnStripe fill=5:0.79998168889431442
+TableStyleMedium4 wholeTable color=1:0 left=thin:6:0.39997558519241921 right=thin:6:0.39997558519241921 top=thin:6:0.39997558519241921 bottom=thin:6:0.39997558519241921 horizontal=thin:6:0.39997558519241921
+TableStyleMedium4 headerRow fill=6:0 bold=1 color=0:0
+TableStyleMedium4 totalRow bold=1 color=1:0 top=double:6:0
+TableStyleMedium4 firstColumn bold=1 color=1:0
+TableStyleMedium4 lastColumn bold=1 color=1:0
+TableStyleMedium4 firstRowStripe fill=6:0.79998168889431442
+TableStyleMedium4 firstColumnStripe fill=6:0.79998168889431442
+TableStyleMedium5 wholeTable color=1:0 left=thin:7:0.39997558519241921 right=thin:7:0.39997558519241921 top=thin:7:0.39997558519241921 bottom=thin:7:0.39997558519241921 horizontal=thin:7:0.39997558519241921
+TableStyleMedium5 headerRow fill=7:0 bold=1 color=0:0
+TableStyleMedium5 totalRow bold=1 color=1:0 top=double:7:0
+TableStyleMedium5 firstColumn bold=1 color=1:0
+TableStyleMedium5 lastColumn bold=1 color=1:0
+TableStyleMedium5 firstRowStripe fill=7:0.79998168889431442
+TableStyleMedium5 firstColumnStripe fill=7:0.79998168889431442
+TableStyleMedium6 wholeTable color=1:0 left=thin:8:0.39997558519241921 right=thin:8:0.39997558519241921 top=thin:8:0.39997558519241921 bottom=thin:8:0.39997558519241921 horizontal=thin:8:0.39997558519241921
+TableStyleMedium6 headerRow fill=8:0 bold=1 color=0:0
+TableStyleMedium6 totalRow bold=1 color=1:0 top=double:8:0
+TableStyleMedium6 firstColumn bold=1 color=1:0
+TableStyleMedium6 lastColumn bold=1 color=1:0
+TableStyleMedium6 firstRowStripe fill=8:0.79998168889431442
+TableStyleMedium6 firstColumnStripe fill=8:0.79998168889431442
+TableStyleMedium7 wholeTable color=1:0 left=thin:9:0.39997558519241921 right=thin:9:0.39997558519241921 top=thin:9:0.39997558519241921 bottom=thin:9:0.39997558519241921 horizontal=thin:9:0.39997558519241921
+TableStyleMedium7 headerRow fill=9:0 bold=1 color=0:0
+TableStyleMedium7 totalRow bold=1 color=1:0 top=double:9:0
+TableStyleMedium7 firstColumn bold=1 color=1:0
+TableStyleMedium7 lastColumn bold=1 color=1:0
+TableStyleMedium7 firstRowStripe fill=9:0.79998168889431442
+TableStyleMedium7 firstColumnStripe fill=9:0.79998168889431442
+TableStyleMedium8 wholeTable fill=0:-0.14999847407452621 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium8 headerRow fill=1:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium8 totalRow fill=1:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium8 firstColumn fill=1:0 bold=1 color=0:0
+TableStyleMedium8 lastColumn fill=1:0 bold=1 color=0:0
+TableStyleMedium8 firstRowStripe fill=0:-0.34998626667073579
+TableStyleMedium8 firstColumnStripe fill=0:-0.34998626667073579
+TableStyleMedium9 wholeTable fill=4:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium9 headerRow fill=4:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium9 totalRow fill=4:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium9 firstColumn fill=4:0 bold=1 color=0:0
+TableStyleMedium9 lastColumn fill=4:0 bold=1 color=0:0
+TableStyleMedium9 firstRowStripe fill=4:0.59999389629810485
+TableStyleMedium9 firstColumnStripe fill=4:0.59999389629810485
+TableStyleMedium10 wholeTable fill=5:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium10 headerRow fill=5:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium10 totalRow fill=5:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium10 firstColumn fill=5:0 bold=1 color=0:0
+TableStyleMedium10 lastColumn fill=5:0 bold=1 color=0:0
+TableStyleMedium10 firstRowStripe fill=5:0.59999389629810485
+TableStyleMedium10 firstColumnStripe fill=5:0.59999389629810485
+TableStyleMedium11 wholeTable fill=6:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium11 headerRow fill=6:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium11 totalRow fill=6:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium11 firstColumn fill=6:0 bold=1 color=0:0
+TableStyleMedium11 lastColumn fill=6:0 bold=1 color=0:0
+TableStyleMedium11 firstRowStripe fill=6:0.59999389629810485
+TableStyleMedium11 firstColumnStripe fill=6:0.59999389629810485
+TableStyleMedium12 wholeTable fill=7:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium12 headerRow fill=7:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium12 totalRow fill=7:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium12 firstColumn fill=7:0 bold=1 color=0:0
+TableStyleMedium12 lastColumn fill=7:0 bold=1 color=0:0
+TableStyleMedium12 firstRowStripe fill=7:0.59999389629810485
+TableStyleMedium12 firstColumnStripe fill=7:0.59999389629810485
+TableStyleMedium13 wholeTable fill=8:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium13 headerRow fill=8:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium13 totalRow fill=8:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium13 firstColumn fill=8:0 bold=1 color=0:0
+TableStyleMedium13 lastColumn fill=8:0 bold=1 color=0:0
+TableStyleMedium13 firstRowStripe fill=8:0.59999389629810485
+TableStyleMedium13 firstColumnStripe fill=8:0.59999389629810485
+TableStyleMedium14 wholeTable fill=9:0.79998168889431442 color=1:0 vertical=thin:0:0 horizontal=thin:0:0
+TableStyleMedium14 headerRow fill=9:0 bold=1 color=0:0 bottom=thick:0:0
+TableStyleMedium14 totalRow fill=9:0 bold=1 color=0:0 top=thick:0:0
+TableStyleMedium14 firstColumn fill=9:0 bold=1 color=0:0
+TableStyleMedium14 lastColumn fill=9:0 bold=1 color=0:0
+TableStyleMedium14 firstRowStripe fill=9:0.59999389629810485
+TableStyleMedium14 firstColumnStripe fill=9:0.59999389629810485
+TableStyleMedium15 wholeTable color=1:0 left=thin:1:0 right=thin:1:0 top=medium:1:0 bottom=medium:1:0 vertical=thin:1:0 horizontal=thin:1:0
+TableStyleMedium15 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium15 totalRow top=double:1:0
+TableStyleMedium15 firstColumn fill=1:0 bold=1 color=0:0
+TableStyleMedium15 lastColumn fill=1:0 bold=1 color=0:0
+TableStyleMedium15 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium15 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium16 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium16 headerRow fill=4:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium16 totalRow top=double:1:0
+TableStyleMedium16 firstColumn fill=4:0 bold=1 color=0:0
+TableStyleMedium16 lastColumn fill=4:0 bold=1 color=0:0
+TableStyleMedium16 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium16 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium17 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium17 headerRow fill=5:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium17 totalRow top=double:1:0
+TableStyleMedium17 firstColumn fill=5:0 bold=1 color=0:0
+TableStyleMedium17 lastColumn fill=5:0 bold=1 color=0:0
+TableStyleMedium17 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium17 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium18 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium18 headerRow fill=6:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium18 totalRow top=double:1:0
+TableStyleMedium18 firstColumn fill=6:0 bold=1 color=0:0
+TableStyleMedium18 lastColumn fill=6:0 bold=1 color=0:0
+TableStyleMedium18 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium18 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium19 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium19 headerRow fill=7:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium19 totalRow top=double:1:0
+TableStyleMedium19 firstColumn fill=7:0 bold=1 color=0:0
+TableStyleMedium19 lastColumn fill=7:0 bold=1 color=0:0
+TableStyleMedium19 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium19 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium20 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium20 headerRow fill=8:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium20 totalRow top=double:1:0
+TableStyleMedium20 firstColumn fill=8:0 bold=1 color=0:0
+TableStyleMedium20 lastColumn fill=8:0 bold=1 color=0:0
+TableStyleMedium20 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium20 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium21 wholeTable color=1:0 top=medium:1:0 bottom=medium:1:0
+TableStyleMedium21 headerRow fill=9:0 bold=1 color=0:0 bottom=medium:1:0
+TableStyleMedium21 totalRow top=double:1:0
+TableStyleMedium21 firstColumn fill=9:0 bold=1 color=0:0
+TableStyleMedium21 lastColumn fill=9:0 bold=1 color=0:0
+TableStyleMedium21 firstRowStripe fill=0:-0.14999847407452621
+TableStyleMedium21 firstColumnStripe fill=0:-0.14999847407452621
+TableStyleMedium22 wholeTable fill=0:-0.14999847407452621 color=1:0 left=thin:1:0 right=thin:1:0 top=thin:1:0 bottom=thin:1:0 vertical=thin:1:0 horizontal=thin:1:0
+TableStyleMedium22 headerRow bold=1 color=1:0
+TableStyleMedium22 totalRow bold=1 color=1:0 top=medium:1:0
+TableStyleMedium22 firstColumn bold=1 color=1:0
+TableStyleMedium22 lastColumn bold=1 color=1:0
+TableStyleMedium22 firstRowStripe fill=0:-0.34998626667073579
+TableStyleMedium22 firstColumnStripe fill=0:-0.34998626667073579
+TableStyleMedium23 wholeTable fill=4:0.79998168889431442 color=1:0 left=thin:4:0.39997558519241921 right=thin:4:0.39997558519241921 top=thin:4:0.39997558519241921 bottom=thin:4:0.39997558519241921 vertical=thin:4:0.39997558519241921 horizontal=thin:4:0.39997558519241921
+TableStyleMedium23 headerRow bold=1 color=1:0
+TableStyleMedium23 totalRow bold=1 color=1:0 top=medium:4:0
+TableStyleMedium23 firstColumn bold=1 color=1:0
+TableStyleMedium23 lastColumn bold=1 color=1:0
+TableStyleMedium23 firstRowStripe fill=4:0.59999389629810485
+TableStyleMedium23 firstColumnStripe fill=4:0.59999389629810485
+TableStyleMedium24 wholeTable fill=5:0.79998168889431442 color=1:0 left=thin:5:0.39997558519241921 right=thin:5:0.39997558519241921 top=thin:5:0.39997558519241921 bottom=thin:5:0.39997558519241921 vertical=thin:5:0.39997558519241921 horizontal=thin:5:0.39997558519241921
+TableStyleMedium24 headerRow bold=1 color=1:0
+TableStyleMedium24 totalRow bold=1 color=1:0 top=medium:5:0
+TableStyleMedium24 firstColumn bold=1 color=1:0
+TableStyleMedium24 lastColumn bold=1 color=1:0
+TableStyleMedium24 firstRowStripe fill=5:0.59999389629810485
+TableStyleMedium24 firstColumnStripe fill=5:0.59999389629810485
+TableStyleMedium25 wholeTable fill=6:0.79998168889431442 color=1:0 left=thin:6:0.39997558519241921 right=thin:6:0.39997558519241921 top=thin:6:0.39997558519241921 bottom=thin:6:0.39997558519241921 vertical=thin:6:0.39997558519241921 horizontal=thin:6:0.39997558519241921
+TableStyleMedium25 headerRow bold=1 color=1:0
+TableStyleMedium25 totalRow bold=1 color=1:0 top=medium:6:0
+TableStyleMedium25 firstColumn bold=1 color=1:0
+TableStyleMedium25 lastColumn bold=1 color=1:0
+TableStyleMedium25 firstRowStripe fill=6:0.59999389629810485
+TableStyleMedium25 firstColumnStripe fill=6:0.59999389629810485
+TableStyleMedium26 wholeTable fill=7:0.79998168889431442 color=1:0 left=thin:7:0.39997558519241921 right=thin:7:0.39997558519241921 top=thin:7:0.39997558519241921 bottom=thin:7:0.39997558519241921 vertical=thin:7:0.39997558519241921 horizontal=thin:7:0.39997558519241921
+TableStyleMedium26 headerRow bold=1 color=1:0
+TableStyleMedium26 totalRow bold=1 color=1:0 top=medium:7:0
+TableStyleMedium26 firstColumn bold=1 color=1:0
+TableStyleMedium26 lastColumn bold=1 color=1:0
+TableStyleMedium26 firstRowStripe fill=7:0.59999389629810485
+TableStyleMedium26 firstColumnStripe fill=7:0.59999389629810485
+TableStyleMedium27 wholeTable fill=8:0.79998168889431442 color=1:0 left=thin:8:0.39997558519241921 right=thin:8:0.39997558519241921 top=thin:8:0.39997558519241921 bottom=thin:8:0.39997558519241921 vertical=thin:8:0.39997558519241921 horizontal=thin:8:0.39997558519241921
+TableStyleMedium27 headerRow bold=1 color=1:0
+TableStyleMedium27 totalRow bold=1 color=1:0 top=medium:8:0
+TableStyleMedium27 firstColumn bold=1 color=1:0
+TableStyleMedium27 lastColumn bold=1 color=1:0
+TableStyleMedium27 firstRowStripe fill=8:0.59999389629810485
+TableStyleMedium27 firstColumnStripe fill=8:0.59999389629810485
+TableStyleMedium28 wholeTable fill=9:0.79998168889431442 color=1:0 left=thin:9:0.39997558519241921 right=thin:9:0.39997558519241921 top=thin:9:0.39997558519241921 bottom=thin:9:0.39997558519241921 vertical=thin:9:0.39997558519241921 horizontal=thin:9:0.39997558519241921
+TableStyleMedium28 headerRow bold=1 color=1:0
+TableStyleMedium28 totalRow bold=1 color=1:0 top=medium:9:0
+TableStyleMedium28 firstColumn bold=1 color=1:0
+TableStyleMedium28 lastColumn bold=1 color=1:0
+TableStyleMedium28 firstRowStripe fill=9:0.59999389629810485
+TableStyleMedium28 firstColumnStripe fill=9:0.59999389629810485
+TableStyleDark1 wholeTable fill=1:0.44999542222357858 color=0:0
+TableStyleDark1 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark1 totalRow fill=1:0.14999847407452621 bold=1 color=0:0 top=medium:0:0
+TableStyleDark1 firstColumn fill=1:0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark1 lastColumn fill=1:0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark1 firstRowStripe fill=1:0.249977111117893
+TableStyleDark1 firstColumnStripe fill=1:0.249977111117893
+TableStyleDark2 wholeTable fill=4:0 color=0:0
+TableStyleDark2 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark2 totalRow fill=4:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark2 firstColumn fill=4:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark2 lastColumn fill=4:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark2 firstRowStripe fill=4:-0.249977111117893
+TableStyleDark2 firstColumnStripe fill=4:-0.249977111117893
+TableStyleDark3 wholeTable fill=5:0 color=0:0
+TableStyleDark3 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark3 totalRow fill=5:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark3 firstColumn fill=5:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark3 lastColumn fill=5:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark3 firstRowStripe fill=5:-0.249977111117893
+TableStyleDark3 firstColumnStripe fill=5:-0.249977111117893
+TableStyleDark4 wholeTable fill=6:0 color=0:0
+TableStyleDark4 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark4 totalRow fill=6:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark4 firstColumn fill=6:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark4 lastColumn fill=6:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark4 firstRowStripe fill=6:-0.249977111117893
+TableStyleDark4 firstColumnStripe fill=6:-0.249977111117893
+TableStyleDark5 wholeTable fill=7:0 color=0:0
+TableStyleDark5 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark5 totalRow fill=7:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark5 firstColumn fill=7:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark5 lastColumn fill=7:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark5 firstRowStripe fill=7:-0.249977111117893
+TableStyleDark5 firstColumnStripe fill=7:-0.249977111117893
+TableStyleDark6 wholeTable fill=8:0 color=0:0
+TableStyleDark6 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark6 totalRow fill=8:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark6 firstColumn fill=8:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark6 lastColumn fill=8:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark6 firstRowStripe fill=8:-0.249977111117893
+TableStyleDark6 firstColumnStripe fill=8:-0.249977111117893
+TableStyleDark7 wholeTable fill=9:0 color=0:0
+TableStyleDark7 headerRow fill=1:0 bold=1 color=0:0 bottom=medium:0:0
+TableStyleDark7 totalRow fill=9:-0.499984740745262 bold=1 color=0:0 top=medium:0:0
+TableStyleDark7 firstColumn fill=9:-0.249977111117893 bold=1 color=0:0 right=medium:0:0
+TableStyleDark7 lastColumn fill=9:-0.249977111117893 bold=1 color=0:0 left=medium:0:0
+TableStyleDark7 firstRowStripe fill=9:-0.249977111117893
+TableStyleDark7 firstColumnStripe fill=9:-0.249977111117893
+TableStyleDark8 wholeTable fill=0:-0.14999847407452621
+TableStyleDark8 headerRow fill=1:0 color=0:0
+TableStyleDark8 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleDark8 firstColumn bold=1 color=1:0
+TableStyleDark8 lastColumn bold=1 color=1:0
+TableStyleDark8 firstRowStripe fill=0:-0.34998626667073579
+TableStyleDark8 firstColumnStripe fill=0:-0.34998626667073579
+TableStyleDark9 wholeTable fill=4:0.79998168889431442
+TableStyleDark9 headerRow fill=5:0 color=0:0
+TableStyleDark9 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleDark9 firstColumn bold=1 color=1:0
+TableStyleDark9 lastColumn bold=1 color=1:0
+TableStyleDark9 firstRowStripe fill=4:0.59999389629810485
+TableStyleDark9 firstColumnStripe fill=4:0.59999389629810485
+TableStyleDark10 wholeTable fill=6:0.79998168889431442
+TableStyleDark10 headerRow fill=7:0 color=0:0
+TableStyleDark10 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleDark10 firstColumn bold=1 color=1:0
+TableStyleDark10 lastColumn bold=1 color=1:0
+TableStyleDark10 firstRowStripe fill=6:0.59999389629810485
+TableStyleDark10 firstColumnStripe fill=6:0.59999389629810485
+TableStyleDark11 wholeTable fill=8:0.79998168889431442
+TableStyleDark11 headerRow fill=9:0 color=0:0
+TableStyleDark11 totalRow bold=1 color=1:0 top=double:1:0
+TableStyleDark11 firstColumn bold=1 color=1:0
+TableStyleDark11 lastColumn bold=1 color=1:0
+TableStyleDark11 firstRowStripe fill=8:0.59999389629810485
+TableStyleDark11 firstColumnStripe fill=8:0.59999389629810485

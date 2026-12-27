@@ -349,7 +349,12 @@ de gradiente.
   pesar.
 - `xlsx`: a planilha é lida inteira num DOM do roxmltree (até o limite de
   256 MB por parte do `opc`); planilhas enormes vão pedir leitura em fluxo.
-  Fora do X1: validação de dados, `sheetViews`, comentários, tabelas.
+  Fora do X1: validação de dados, `sheetViews`, comentários.
+- Tabelas do Excel (`xlsx::table`, `xlsx_pdf::table`), a medir: o
+  `numFmt` e as bordas diagonais nos `dxf` de um estilo da pasta, faixas
+  de coluna com a primeira coluna à mostra, o estilo padrão da pasta
+  (`defaultTableStyle`) numa tabela sem `tableStyleInfo` e tabelas
+  dinâmicas (`pivotTable`, estilos `PivotStyle*`).
 - Formatação condicional (`xlsx::conditional`, `xlsx_pdf::conditional`):
   falta o desvio-padrão de `aboveAverage` (amostral, não medido). O
   avaliador (`xlsx::formula`) não tem `TEXTO` (o código de formato vem no

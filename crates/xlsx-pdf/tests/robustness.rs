@@ -177,6 +177,31 @@ fn a_huge_print_area_is_refused() {
 }
 
 #[test]
+fn a_table_over_the_whole_sheet_stays_small() {
+    let path = fixtures()
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("probe-tables"))
+        .unwrap();
+    let mut parts = parts(&std::fs::read(path).unwrap());
+    for (name, data) in &mut parts {
+        if name == "xl/tables/table1.xml" {
+            let xml = String::from_utf8(data.clone()).unwrap();
+            *data = xml
+                .replacen(
+                    "ref=\"B2:E7\"",
+                    "ref=\"A1:XFD1048576\" headerRowCount=\"4294967295\"",
+                    1,
+                )
+                .into_bytes();
+        }
+    }
+    let started = std::time::Instant::now();
+    let r = convert(pack(&parts), &options());
+    assert!(r.is_ok(), "{:?}", r.err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn not_a_package_is_a_read_error() {
     let r = convert(b"not a zip".to_vec(), &options());
     assert!(matches!(r, Err(Error::Read(_))));

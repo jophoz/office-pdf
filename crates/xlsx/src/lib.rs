@@ -23,6 +23,7 @@ pub mod refs;
 pub mod sheet;
 pub mod strings;
 pub mod styles;
+pub mod table;
 mod xml;
 
 use std::io::{Read, Seek};
@@ -327,12 +328,33 @@ fn read_sheet<R: Read + Seek>(
         }
     };
     sheet.data = SheetData::parse(doc.root_element(), shared);
+    let needs_rels = sheet.data.drawing_rel.is_some() || !sheet.data.table_rels.is_empty();
+    let rels = if needs_rels {
+        pkg.relationships(&part)?
+    } else {
+        Vec::new()
+    };
+    let target = |id: &str| {
+        rels.iter()
+            .find(|r| r.id == id && !r.external)
+            .map(|r| r.target.clone())
+    };
     if let Some(id) = &sheet.data.drawing_rel {
-        sheet.drawing = pkg
-            .relationships(&part)?
-            .into_iter()
-            .find(|r| &r.id == id && !r.external)
-            .map(|r| r.target);
+        sheet.drawing = target(id);
+    }
+    for id in &sheet.data.table_rels {
+        // A damaged table loses its formatting, not the sheet.
+        let Some(part) = target(id) else { continue };
+        let xml = match pkg.text(&part) {
+            Ok(Some(xml)) => xml,
+            Err(e @ opc::Error::TooLarge { .. }) => return Err(e.into()),
+            _ => continue,
+        };
+        if let Ok(doc) = opc::parse_xml(&part, &xml)
+            && let Some(table) = table::Table::parse(doc.root_element())
+        {
+            sheet.data.tables.push(table);
+        }
     }
     if let Some(part) = &sheet.drawing {
         // A damaged drawing loses its pictures, not the sheet.

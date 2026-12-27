@@ -615,7 +615,10 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
   padrão. O Excel grava cada divisa num lado só (a borda direita de B13
   some quando se define a esquerda de C13), então não há conflito em
   arquivos dele.
-- **Preenchimento**: de divisa a divisa; os padrões (`gray125`,
+- **Preenchimento**: de divisa a divisa, mais um pixel de impressora
+  (0,12 pt) à direita e embaixo, que as células seguintes cobrem; as
+  vizinhas de uma linha com a mesma cor saem num retângulo só (sem
+  emendas). Os padrões (`gray125`,
   `lightGray`, `darkGrid`) são padrões de PDF. O tint das células confere
   com a tabela de "Cores do tema" dentro de 2/255 com HLS em escala 240.
 - **Sublinhado**: retângulo de 0,24 pt 0,72 pt abaixo da linha de base, da
@@ -867,6 +870,40 @@ conjuntos sobre 1 a 5.
 
 Conversor: 0,8892 neste caso; a diferença é o desenho dos ícones
 (vetores contra os bitmaps do Excel), não o lugar.
+
+## Tabelas no Excel
+
+Caso `xlsx/probe-tables` (Calibri 11): dez tabelas (ListObjects) com
+estilos embutidos e opções diferentes (totais, primeira e última coluna,
+faixas de linha e de coluna, sem cabeçalho), uma tabela com formatos
+próprios e formatação condicional ("Direto") e uma com um estilo da pasta
+("Custom": faixas de 2 e 1 linhas). Comparação visual e `mutool trace`.
+
+- **Os estilos embutidos** (`TableStyleLight1` a `Dark11`) não vão no
+  arquivo: a tabela só os nomeia. Saem do próprio Excel pelo COM
+  (`TableStyles`, `tools/office-export/table-styles.ps1`) para
+  `crates/xlsx/src/table_styles.txt`, com as cores como índice do tema e
+  tint (o `ThemeColor` do COM é o `theme` do XML + 1). São as
+  predefinições do ECMA-376 (`presetTableStyles.xml`). Os estilos da pasta
+  vêm de `tableStyles` em `styles.xml`, cada elemento com um `dxf` e
+  `size` (as faixas).
+- **Elementos**, empilhados nesta ordem (o seguinte por cima): tabela
+  inteira, faixas de coluna, faixas de linha, primeira coluna, última
+  coluna, linha de cabeçalho, linha de total e as células dos cantos
+  (cabeçalho e total da primeira e da última coluna). As faixas cobrem só
+  o corpo, a partir da primeira linha (ou coluna) dele, em ciclos do
+  tamanho da primeira e da segunda; a primeira e a última coluna vão do
+  cabeçalho ao total. As bordas `left`/`right`/`top`/`bottom` de um
+  elemento contornam cada área dele (cada faixa), `vertical` e
+  `horizontal` ficam entre as células de dentro.
+- **Com os formatos da célula**: o que a célula define ganha, propriedade
+  a propriedade. Uma propriedade da fonte vale quando difere da do estilo
+  Normal (cor, negrito, itálico, tachado, sublinhado): o cabeçalho com cor
+  preta própria continua em negrito. Um preenchimento próprio, ou uma
+  borda própria da célula ou da vizinha na mesma divisa, também ganha. A
+  formatação condicional vai por cima de tudo.
+- Os botões do filtro não saem na impressão.
+- Com isso as quatro páginas ficam em 0,966 / 0,993.
 
 ## Texto girado
 

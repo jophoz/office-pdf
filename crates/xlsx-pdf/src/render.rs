@@ -728,8 +728,10 @@ pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<Vec<u8>, Error> {
 /// Draw a workbook's visible worksheets.
 pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let deadline = Deadline::new(options.timeout);
-    // Conditional formats become the cells' own.
-    let applied = crate::conditional::apply(wb, options.now, options.locale);
+    // Table styles, then conditional formats over them, become the
+    // cells' own.
+    let tabled = crate::table::apply(wb);
+    let applied = crate::conditional::apply(&tabled, options.now, options.locale);
     let wb: &Workbook = &applied.wb;
     let no_marks = Marks::default();
     let normal_font = wb.styles.normal_font();
@@ -1635,6 +1637,18 @@ impl PageDrawer<'_> {
 
     fn draw_fills(&self, content: &mut Content) {
         let wb = self.ctx.wb;
+        // Excel fills a row's neighbouring cells of one colour as one
+        // rectangle, a printer pixel past the right and bottom lines, which
+        // the next cells cover (`xlsx/probe-tables`): no seams between them.
+        let over = PX / self.scale;
+        let mut run: Option<([u8; 3], f32, f32, f32, f32)> = None;
+        let flush = |content: &mut Content, run: &mut Option<([u8; 3], f32, f32, f32, f32)>| {
+            if let Some((rgb, x, y, w, h)) = run.take() {
+                set_fill(content, rgb);
+                content.rect(x, y, w + over, h + over);
+                content.fill_nonzero();
+            }
+        };
         for at in self.cells() {
             // A merge takes its top-left cell's fill, drawn once.
             let owner = match self.merge(at) {
@@ -1655,6 +1669,25 @@ impl PageDrawer<'_> {
                 continue;
             };
             let (x, y, w, h) = self.rect(owner);
+            if let Paint::Solid(rgb) = paint
+                && owner == at
+                && self.merge(at).is_none()
+                && self.slant(at).is_none()
+            {
+                match &mut run {
+                    Some((c, rx, ry, rw, rh))
+                        if *c == rgb && *ry == y && *rh == h && (*rx + *rw - x).abs() < 1e-3 =>
+                    {
+                        *rw = x + w - *rx;
+                    }
+                    _ => {
+                        flush(content, &mut run);
+                        run = Some((rgb, x, y, w, h));
+                    }
+                }
+                continue;
+            }
+            flush(content, &mut run);
             // A slanted cell fills its parallelogram.
             let shape = |content: &mut Content| match self.slant(owner) {
                 Some(dx) => {
@@ -1666,7 +1699,7 @@ impl PageDrawer<'_> {
                     content.close_path();
                 }
                 None => {
-                    content.rect(x, y, w, h);
+                    content.rect(x, y, w + over, h + over);
                 }
             };
             match paint {
@@ -1686,6 +1719,7 @@ impl PageDrawer<'_> {
                 }
             }
         }
+        flush(content, &mut run);
     }
 
     /// The cells' data bars: the bar, its border and the axis, inside the

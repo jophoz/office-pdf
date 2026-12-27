@@ -286,7 +286,7 @@ pub enum BorderStyle {
 }
 
 impl BorderStyle {
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s {
             "thin" => Self::Thin,
             "medium" => Self::Medium,
@@ -332,6 +332,9 @@ pub struct Border {
     pub top: Edge,
     pub bottom: Edge,
     pub diagonal: Edge,
+    /// The lines inside a range (differential formats of table styles).
+    pub vertical: Edge,
+    pub horizontal: Edge,
     /// The diagonal from bottom-left to top-right.
     pub diagonal_up: bool,
     /// The diagonal from top-left to bottom-right.
@@ -348,6 +351,8 @@ impl Border {
             top: Edge::parse(child(node, "top")),
             bottom: Edge::parse(child(node, "bottom")),
             diagonal: Edge::parse(child(node, "diagonal")),
+            vertical: Edge::parse(child(node, "vertical")),
+            horizontal: Edge::parse(child(node, "horizontal")),
             diagonal_up: bool_attr(node, "diagonalUp").unwrap_or(false),
             diagonal_down: bool_attr(node, "diagonalDown").unwrap_or(false),
         }
@@ -491,8 +496,10 @@ pub struct Styles {
     pub cell_styles: Vec<CellStyle>,
     /// `colors/indexedColors`, replacing the legacy palette.
     pub indexed_colors: Option<Vec<[u8; 4]>>,
-    /// Differential formats of conditional formatting.
+    /// Differential formats of conditional formatting and table styles.
     pub dxfs: Vec<crate::conditional::Dxf>,
+    /// The workbook's own table styles, by name.
+    pub table_styles: HashMap<String, crate::table::TableStyle>,
 }
 
 static DEFAULT_XF: Xf = Xf {
@@ -528,7 +535,16 @@ impl Styles {
                 .into_iter()
                 .flat_map(move |n| children(n, item))
         };
+        let dxfs: Vec<crate::conditional::Dxf> = list("dxfs", "dxf")
+            .map(crate::conditional::Dxf::parse)
+            .collect();
         Self {
+            table_styles: list("tableStyles", "tableStyle")
+                .filter_map(|n| {
+                    let style = crate::table::TableStyle::parse(n, &dxfs);
+                    Some((attr(n, "name")?.to_string(), style))
+                })
+                .collect(),
             num_fmts: list("numFmts", "numFmt")
                 .filter_map(|n| {
                     Some((u32_attr(n, "numFmtId")?, attr(n, "formatCode")?.to_string()))
@@ -546,9 +562,7 @@ impl Styles {
                     builtin_id: u32_attr(n, "builtinId"),
                 })
                 .collect(),
-            dxfs: list("dxfs", "dxf")
-                .map(crate::conditional::Dxf::parse)
-                .collect(),
+            dxfs,
             indexed_colors: child(root, "colors")
                 .and_then(|c| child(c, "indexedColors"))
                 .map(|ic| {

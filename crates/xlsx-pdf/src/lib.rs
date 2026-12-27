@@ -13,6 +13,7 @@ pub mod page;
 pub mod pattern;
 pub mod render;
 pub mod shapes;
+pub mod table;
 
 pub use error::Error;
 pub use render::{Options, convert, render};

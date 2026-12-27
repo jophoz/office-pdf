@@ -242,6 +242,10 @@ pub struct SheetData {
     pub drawing_rel: Option<String>,
     /// Conditional formatting, in document order.
     pub conditional: Vec<crate::conditional::ConditionalFormat>,
+    /// The relationship ids of the sheet's table parts (`tableParts`).
+    pub table_rels: Vec<String>,
+    /// The sheet's tables, read from those parts.
+    pub tables: Vec<crate::table::Table>,
 }
 
 impl SheetData {
@@ -329,6 +333,11 @@ impl SheetData {
         sheet.row_breaks = parse_breaks(root, "rowBreaks", MAX_ROWS);
         sheet.col_breaks = parse_breaks(root, "colBreaks", MAX_COLS);
         sheet.drawing_rel = child(root, "drawing").and_then(rel_id).map(str::to_string);
+        sheet.table_rels = child(root, "tableParts")
+            .into_iter()
+            .flat_map(|t| children(t, "tablePart"))
+            .filter_map(|t| rel_id(t).map(str::to_string))
+            .collect();
         let extensions = crate::conditional::extension_rules(root);
         sheet.conditional = children(root, "conditionalFormatting")
             .filter_map(|cf| crate::conditional::ConditionalFormat::parse(cf, &extensions))
