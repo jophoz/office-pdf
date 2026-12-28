@@ -43,12 +43,6 @@ const PRINT_SCALE: &[(&str, f32, f32, f32, f32)] = &[
     ("Consolas", 11.0, 546.0, 116.0, 241.0),
 ];
 
-/// Fonts whose printed row the model misses by more than a pixel, and by
-/// how much (printer pixels, model − Excel). With the VDMX heights, Arial,
-/// Times New Roman, Courier New and Verdana are exact; Aptos Narrow (no
-/// VDMX) is a pixel short at 8–14 pt and two at 20 pt.
-const ROW_MISSES: &[(&str, f32, f32)] = &[("Segoe UI", 9.0, -6.0), ("Aptos Narrow", 20.0, -2.0)];
-
 /// The screen default row (pt) and column (pt) Excel reported per font.
 fn screen_sizes() -> Vec<(String, f32, f32, f32)> {
     std::fs::read_to_string(fixtures().join("probe-print-scale/expected.tsv"))
@@ -116,28 +110,10 @@ fn normal_fonts_scale_the_printed_grid() {
                 ..Default::default()
             },
         );
-        let miss = ROW_MISSES
-            .iter()
-            .find(|(n, s, _)| *n == name && *s == size)
-            .map_or(0.0, |m| m.2);
         let row = px(grid.row_height(&sheet, 1, None)).round();
         let row30 = px(grid.row_height(&sheet, 2, None));
-        if miss == 0.0 {
-            assert!(
-                (row - row_px).abs() <= 1.0,
-                "{name} {size}: default row {row}, Excel {row_px}"
-            );
-        } else {
-            assert_eq!(row - row_px, miss, "{name} {size}: default row");
-        }
-        // Every row scales by the default row's factor: with the model's
-        // default row, the 30 pt row lands within a pixel of Excel's scaled
-        // the same way.
-        let want30 = row30_px * row / row_px;
-        assert!(
-            (row30 - want30).abs() <= 1.0,
-            "{name} {size}: 30 pt row {row30}, Excel {row30_px} (scaled {want30})"
-        );
+        assert_eq!(row, row_px, "{name} {size}: default row");
+        assert_eq!(row30.round(), row30_px, "{name} {size}: 30 pt row");
     }
 }
 

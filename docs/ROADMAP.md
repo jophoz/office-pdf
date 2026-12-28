@@ -292,17 +292,7 @@ de gradiente.
   conflituoso: só vale se o upstream extrair as fontes num crate próprio.
   Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
   de `crates/docx-pdf`, como no upstream).
-- `xlsx_pdf::render`, a medir ou fazer: a baseline alinhada embaixo, em
-  fontes maiores que a Normal (`probe-text-vertical`: Calibri +1,3 pt a
-  60, Arial −0,8 a 20; segue o `x14ac:dyDescent` da linha, mas a escala
-  muda com a Normal, ver MEASUREMENTS); a escala das linhas quando o
-  `defaultRowHeight` gravado não é a linha da fonte Normal (`probe-wrap`
-  grava 13,8 sob Aptos Narrow 11, cuja linha é 14,4; o Excel imprime
-  ×1,058 e nós ×1,096; calcular pela fonte não serve porque a Aptos Narrow
-  em nuvem daqui mede 1 px a mais na tela que a do Excel); as alturas
-  truncadas que caem logo abaixo de um inteiro e o Excel sobe (191,95 →
-  192, 243,90 → 244, 263,89 → 264: o fator parece ~0,1 px maior que linha
-  padrão / `defaultRowHeight`; MEASUREMENTS, "Grade impressa"); o pixel a
+- `xlsx_pdf::render`, a medir ou fazer: o pixel a
   mais ou a menos de parte das linhas quebradas, centralizadas ou à direita
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
   sintético e de dois itálicos seguidos em fontes diferentes (não
@@ -322,8 +312,9 @@ de gradiente.
   a borda de baixo de uma linha na página anterior, num corte entre
   linhas (na vertical, o Excel só desenha as bordas das células que
   imprime: `probe-fit-fill`, `probe-cells`; entre linhas não medido).
-  A Aptos Narrow (sem VDMX) sai 1 px de impressora mais baixa por linha
-  que no Excel e Segoe UI 6 px: o erro acumula na página.
+  A linha da Century Gothic sai 2 a 3 px de impressora mais alta que no
+  Excel, e o texto de uma fonte com excesso (Segoe UI) sob outra Normal não
+  foi medido.
 - Imagens no XLSX, a fazer: no cabeçalho, a largura da imagem na mesma
   linha que texto (o Excel a alarga: MEASUREMENTS, "Imagens no
   cabeçalho"), o recorte e o brilho da VML (lemos o recorte, sem medir),
@@ -344,9 +335,7 @@ de gradiente.
   sem instalar a família Aptos.
 - `xlsx_pdf::grid`: a dpi da tela de quem gravou o arquivo não fica no
   arquivo e muda a largura das colunas; `DEFAULT_SCREEN_DPI` é 120, a da
-  máquina das referências. Medir uma exportação a 96 dpi. A linha padrão
-  impressa erra até 6 px a 600 dpi em fontes com hinting (Courier New,
-  Segoe UI, Times New Roman): ler a VDMX ou o `hdmx`. O MDW da Calibri a
+  máquina das referências. Medir uma exportação a 96 dpi. O MDW da Calibri a
   96 dpi é 7 px no Excel; o modelo sem hinting daria 8.
 - `xlsx::numfmt`: sem medição ainda os embutidos de moeda (5–8, 41–44 sem
   código), os do Leste Asiático (27–36, 50–81), a troca de idioma

@@ -450,7 +450,7 @@ fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String
 /// printer pixels (Calibri 11: 121, 85 and 61 at 100, 70 and 50 %;
 /// `xlsx/probe-border-baseline`).
 pub(crate) fn line_box(m: &FontMetrics, size: f32, nominal: f32, scale: f32) -> (LineBox, f32) {
-    let full = m.with_size(nominal).text_height(PRINT_DPI) as f32 + LINE_PADDING;
+    let full = m.with_size(nominal).print_height() as f32 + LINE_PADDING;
     let m = m.with_size(size * scale);
     let px = PX / scale;
     let (ascent, descent) = m.ascent_descent(PRINT_DPI);
@@ -501,10 +501,42 @@ pub(crate) fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
 /// `descent` is what larger fonts in the row ask for
 /// ([`Grid::baseline_descent`]) and `lift` what its
 /// borders add ([`lifted_rows`]), in printer pixels at 100 %.
-pub(crate) fn row_baseline(normal: &FontMetrics, descent: f32, lift: f32, scale: f32) -> f32 {
-    let (_, floor) = normal.ascent_descent(PRINT_DPI);
-    let full = descent.max(floor as f32 + LINE_PADDING - 1.0);
-    scaled_bottom(full + lift, scale)
+pub(crate) fn row_baseline(descent: f32, lift: f32, scale: f32) -> f32 {
+    scaled_bottom(descent + lift, scale)
+}
+
+/// How far over a row's bottom edge its bottom-aligned text asks to be, in
+/// printer pixels at 100 % ([`Grid::baseline_descent`]): the most of its
+/// cells' fonts, on this page or not, and of the sheet's default row.
+fn row_descent(ctx: &Ctx, fonts: &Fonts, grid: &Grid, sheet: &SheetData, row: u32) -> f32 {
+    let wb = ctx.wb;
+    let mut most = grid.least_descent();
+    let mut add = |s: &TextStyle| {
+        if let Some(key) = fonts.known(&s.key) {
+            let m = fonts.get(key).1.with_size(s.nominal);
+            most = most.max(grid.baseline_descent(&m));
+        }
+    };
+    let cells = CellRef::new(row, 0)..=CellRef::new(row, u32::MAX);
+    for (_, cell) in sheet.cells.range(cells) {
+        let xf = wb.styles.xf(cell.style);
+        if matches!(cell.value, CellValue::Empty) || xf.alignment.vertical != VAlign::Bottom {
+            continue;
+        }
+        let style = text_style(wb.styles.font(xf.font_id), wb, &ctx.normal, ctx.scale);
+        match &cell.value {
+            CellValue::Text(rich) if rich.is_rich() => {
+                for run in &rich.runs {
+                    match &run.font {
+                        Some(f) => add(&run_style(f, &style, wb, ctx.scale)),
+                        None => add(&style),
+                    }
+                }
+            }
+            _ => add(&style),
+        }
+    }
+    most
 }
 
 /// What `row` rises ([`lifted_rows`]), in printer pixels at 100 %.
@@ -1168,15 +1200,10 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             content.transform(page_matrix);
             if sheet.print_options.headings {
                 let style = text_style(normal_font, wb, &normal, layout.scale);
-                headings::draw(
-                    &mut content,
-                    page,
-                    &layout.sizes,
-                    &fonts,
-                    &style,
-                    &normal_metrics,
-                    |row| lift(lifted, row),
-                );
+                headings::draw(&mut content, page, &layout.sizes, &fonts, &style, |row| {
+                    let descent = row_descent(&sheet_ctx, &fonts, &grid, sheet, row);
+                    row_baseline(descent, lift(lifted, row), layout.scale)
+                });
             }
             for (b, block) in page.blocks.iter().enumerate() {
                 // Pictures print with the body, not in repeated titles.
@@ -2033,10 +2060,9 @@ impl PageDrawer<'_> {
             if self.row_h(row) <= 0.0 {
                 continue;
             }
-            // Bottom-aligned single lines share the row's lowest baseline,
-            // no lower than the Normal font's.
-            let mut row_descent = 0.0f32;
-            let lift = lift(self.lifted, row);
+            // Bottom-aligned single lines share the row's baseline.
+            let descent = row_descent(self.ctx, self.fonts, self.grid, self.sheet, row);
+            let row_descent = row_baseline(descent, lift(self.lifted, row), self.scale);
             let mut items = Vec::new();
             for (at, cell) in self
                 .sheet
@@ -2086,19 +2112,8 @@ impl PageDrawer<'_> {
                 {
                     continue;
                 }
-                if align.vertical == VAlign::Bottom {
-                    let styles: Vec<&TextStyle> = match &shown {
-                        Shown::Text(runs) => runs.iter().map(|(_, s)| s).collect(),
-                        Shown::Value { style, .. } => vec![style],
-                    };
-                    for s in styles {
-                        let m = self.fonts.get(&s.key).1.with_size(s.nominal);
-                        row_descent = row_descent.max(self.grid.baseline_descent(&m));
-                    }
-                }
                 items.push((*at, shown, align, hide));
             }
-            let row_descent = row_baseline(self.grid.normal(), row_descent, lift, self.scale);
             for (at, shown, align, hide) in items {
                 self.draw_cell(content, at, shown, align, row_descent, hide);
             }
@@ -2459,8 +2474,12 @@ impl PageDrawer<'_> {
             // centred in whole printer pixels, the odd one below it.
             VAlign::Center => {
                 let last = para.lines.last().unwrap_or(first);
-                let block = leading + last.baseline + gdi_descent;
                 let px = PX / self.scale;
+                let descent = first_metrics
+                    .with_size(first_style.size * self.scale)
+                    .print_descent() as f32
+                    * px;
+                let block = leading + last.baseline + descent;
                 let below = ((h - block) / px / 2.0 + 0.5).floor() * px;
                 y + h - below - (block - leading)
             }
@@ -2472,9 +2491,7 @@ impl PageDrawer<'_> {
             // larger text or a border raises the row
             // (`xlsx/probe-border-baseline`).
             VAlign::Bottom => {
-                let (_, descent) = first_metrics
-                    .with_size(first_style.nominal)
-                    .ascent_descent(PRINT_DPI);
+                let descent = first_metrics.with_size(first_style.nominal).print_descent();
                 let own = scaled_bottom(descent as f32 + 4.0, self.scale);
                 let last = para.lines.last().unwrap_or(first).baseline;
                 y + h - (2.0 * row_descent - own) - last
@@ -3359,7 +3376,11 @@ mod tests {
         // Bottom-aligned lines end no higher than the Normal font's descent
         // and the row padding less a pixel: 19 + 7 px for Arial 11 without
         // its VDMX (434/2048 of 92 ppem).
-        let floor = row_baseline(&FontMetrics::arial(11.04), 0.0, 0.0, 1.0);
+        let floor = row_baseline(
+            Grid::new(FontMetrics::arial(11.04), &Default::default(), 120.0).least_descent(),
+            0.0,
+            1.0,
+        );
         assert!((floor - 26.0 * PX).abs() < 1e-4, "{floor}");
     }
 

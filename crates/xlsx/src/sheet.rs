@@ -24,6 +24,9 @@ pub struct SheetFormat {
     pub custom_height: bool,
     /// Rows without an entry are hidden.
     pub zero_height: bool,
+    /// `x14ac:dyDescent`: the default row's baseline over its bottom, as
+    /// Excel stores it (0.05 per screen pixel).
+    pub dy_descent: Option<f32>,
 }
 
 impl Default for SheetFormat {
@@ -34,6 +37,7 @@ impl Default for SheetFormat {
             default_row_height: None,
             custom_height: false,
             zero_height: false,
+            dy_descent: None,
         }
     }
 }
@@ -276,6 +280,11 @@ impl SheetData {
                 default_row_height: f32_attr(f, "defaultRowHeight").filter(|h| *h >= 0.0),
                 custom_height: bool_attr(f, "customHeight").unwrap_or(false),
                 zero_height: bool_attr(f, "zeroHeight").unwrap_or(false),
+                dy_descent: f
+                    .attributes()
+                    .find(|a| a.name() == "dyDescent")
+                    .and_then(|a| a.value().parse().ok())
+                    .filter(|d: &f32| d.is_finite() && *d >= 0.0),
             };
         }
         sheet.cols = child(root, "cols")

@@ -11,7 +11,7 @@ use crate::grid::{FontMetrics, PRINT_DPI};
 use crate::page::{Page, Sizes};
 use crate::render::{
     Fonts, LINE_PADDING, TextStyle, advance_grid, external_leading, italic_overhang, line_box,
-    place_on_pixels, row_baseline, set_fill, text_pad,
+    place_on_pixels, set_fill, text_pad,
 };
 
 const PX: f32 = 72.0 / PRINT_DPI;
@@ -35,7 +35,7 @@ pub fn size(normal: &FontMetrics, scale: f32, last_row: u32) -> (f32, f32) {
         .max_digit_width(PRINT_DPI) as f32
         * PX;
     let width = digits as f32 * digit + 2.0 * text_pad(normal, normal.size, scale) * scale;
-    let line = normal.with_size(normal.size * scale).text_height(PRINT_DPI) as f32;
+    let line = normal.with_size(normal.size * scale).print_height() as f32;
     (width, (line + LINE_PADDING) * PX)
 }
 
@@ -51,7 +51,7 @@ fn letters(col: u32) -> String {
 }
 
 /// Draw the headings of `page` in the Normal font `style`, the numbers
-/// raised by their rows' `lift` ([`crate::render::lifted_rows`]). The cells go
+/// on their rows' `baseline`, over the bottom edge in grid units. The cells go
 /// over them: a border on the first cells' edge covers the headings' line.
 pub(crate) fn draw(
     content: &mut Content,
@@ -59,8 +59,7 @@ pub(crate) fn draw(
     sizes: &Sizes,
     fonts: &Fonts,
     style: &TextStyle,
-    normal: &FontMetrics,
-    lift: impl Fn(u32) -> f32,
+    baseline: impl Fn(u32) -> f32,
 ) {
     let (width, height) = page.headings;
     let Some(first) = page.blocks.first() else {
@@ -142,14 +141,14 @@ pub(crate) fn draw(
         };
         let mut para = layout(&spans, inner, false, &across);
         place_on_pixels(&mut para, Align::Center, false, inner, px);
-        let Some(baseline) = para.lines.first().map(|l| l.baseline) else {
+        let Some(first_line) = para.lines.first().map(|l| l.baseline) else {
             return;
         };
         // The letters hang from the top; the numbers sit at the row's
         // bottom, as its cells' text does.
         let top = match row {
             None => top,
-            Some(r) => y + h - row_baseline(normal, 0.0, lift(r), s) - baseline,
+            Some(r) => y + h - baseline(r) - first_line,
         };
         content.save_state();
         content.rect(x + half, y + half, (w - line).max(0.0), (h - line).max(0.0));

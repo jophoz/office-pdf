@@ -47,9 +47,13 @@ pub const DEFAULT_SCREEN_DPI: f32 = 120.0;
 /// Printer pixels Excel adds to the Normal font's height for a row.
 const PRINT_ROW_PADDING: u32 = 8;
 
-/// Screen pixels the same (approximately: 0–4 in the measurements, 2 most
-/// often), for a sheet whose file has no `defaultRowHeight`.
-const SCREEN_ROW_PADDING: u32 = 2;
+/// Rows round down to whole printer pixels after adding this: the middle of
+/// what the measured heights allow (0.11 to 0.21 px).
+const ROW_ROUND_UP: f32 = 0.15;
+
+/// The dpi of the screens (100, 125, 150 and 200 % scaling) whose Excel may
+/// have stored a file's row heights.
+const SCREEN_DPIS: [f32; 4] = [96.0, 120.0, 144.0, 192.0];
 
 /// What the grid needs of a font, per em.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +78,8 @@ pub struct FontMetrics {
     pub slant: f32,
     /// The head table's yMax: the top of the font's bounding box.
     pub y_max: f32,
+    /// Another font's metrics, for one that is not installed.
+    pub substitute: bool,
 }
 
 impl FontMetrics {
@@ -116,6 +122,7 @@ impl FontMetrics {
                 .and_then(parse_vdmx)
                 .map(Arc::new),
             y_max: f32::from(face.global_bounding_box().y_max) / units,
+            substitute: false,
             slant: {
                 let angle = face.italic_angle();
                 if angle.is_finite() && angle < 0.0 && angle > -45.0 {
@@ -148,6 +155,7 @@ impl FontMetrics {
             vdmx: None,
             slant: 0.0,
             y_max: 2129.0 / 2048.0,
+            substitute: false,
         }
     }
 
@@ -156,7 +164,10 @@ impl FontMetrics {
     pub fn find(name: &str, size: f32, index: &FontIndex) -> Self {
         office_fonts::font_file(name, &EmbeddedFonts::new(), index)
             .and_then(|(data, face)| Self::from_font_data(&data, face, size))
-            .unwrap_or_else(|| Self::arial(size))
+            .unwrap_or_else(|| Self {
+                substitute: true,
+                ..Self::arial(size)
+            })
     }
 
     fn ppem(&self, dpi: f32) -> f32 {
@@ -194,6 +205,45 @@ impl FontMetrics {
         let (a, d) = self.ascent_descent(dpi);
         a + d + (self.ext_leading * self.ppem(dpi)).round() as u32
     }
+
+    /// The descent on a screen of `dpi`, what the ascent has over the
+    /// font's size there and one more pixel, which Excel stores as
+    /// `dyDescent`, 0.05 for each (Calibri 11: 5 + 1; Segoe UI 11: 5 + 2 +
+    /// 1).
+    fn dy_descent(&self, dpi: f32) -> f32 {
+        let (ascent, descent) = self.ascent_descent(dpi);
+        (descent + ascent.saturating_sub(self.ppem(dpi) as u32) + 1) as f32
+    }
+
+    /// The height in pixels of a row of this font on a screen of `dpi`:
+    /// GDI's text height without the external leading, the difference
+    /// between the font's size and its ascent, and one more. Exact for 18
+    /// families at 7 sizes (docs/MEASUREMENTS.md, "Grade impressa").
+    pub fn screen_row(&self, dpi: f32) -> u32 {
+        let (ascent, descent) = self.ascent_descent(dpi);
+        ascent + descent + ascent.abs_diff(self.ppem(dpi) as u32) + 1
+    }
+
+    /// What the ascent has over the font's size, in printer pixels: Excel
+    /// prints lines that much higher than GDI's text height, under the
+    /// baseline (Aptos Narrow 11: 93 − 92; Segoe UI 11: 99 − 92; none in
+    /// Calibri or Arial). Measured over 26 families
+    /// (docs/MEASUREMENTS.md, "Grade impressa").
+    fn print_excess(&self) -> u32 {
+        let (ascent, _) = self.ascent_descent(PRINT_DPI);
+        ascent.saturating_sub(self.ppem(PRINT_DPI) as u32)
+    }
+
+    /// The height in printer pixels of a line of text as Excel prints it,
+    /// before the row's padding.
+    pub fn print_height(&self) -> u32 {
+        self.text_height(PRINT_DPI) + self.print_excess()
+    }
+
+    /// The part of [`FontMetrics::print_height`] under the baseline.
+    pub fn print_descent(&self) -> u32 {
+        self.ascent_descent(PRINT_DPI).1 + self.print_excess()
+    }
 }
 
 /// The VDMX group for a 1:1 aspect ratio (or the catch-all one): its
@@ -204,7 +254,8 @@ fn parse_vdmx(t: &[u8]) -> Option<Vec<(u16, i16, i16)>> {
     let group = (0..ratios).find_map(|i| {
         let r = 6 + 4 * i;
         let (x, y0, y1) = (*t.get(r + 1)?, *t.get(r + 2)?, *t.get(r + 3)?);
-        let square = x == 0 || (y0 <= x && x <= y1);
+        // GDI passes over the records of character set 0 (Tahoma's).
+        let square = *t.get(r)? != 0 && (x == 0 || (y0 <= x && x <= y1));
         square.then(|| u16_at(6 + 4 * ratios + 2 * i)).flatten()
     })?;
     let off = usize::from(group);
@@ -229,9 +280,8 @@ pub struct Grid {
     default_row_pt: f32,
     /// Printed points per stored point of row height.
     row_scale: f32,
-    /// The Normal font's padding over its text height on screen, which
-    /// [`Grid::content_height`] adds to other fonts.
-    screen_row_padding: f32,
+    /// [`Grid::least_descent`].
+    least_descent: f32,
     /// The workbook's Normal font.
     normal: FontMetrics,
 }
@@ -241,23 +291,59 @@ impl Grid {
     pub fn new(normal: FontMetrics, format: &SheetFormat, screen_dpi: f32) -> Self {
         let mdw_screen = normal.max_digit_width(screen_dpi);
         let mdw_print = normal.max_digit_width(PRINT_DPI);
-        let screen_text = normal.text_height(screen_dpi);
-        let default_row_pt = format
-            .default_row_height
-            .filter(|h| *h > 0.0)
-            .unwrap_or((screen_text + SCREEN_ROW_PADDING) as f32 * 72.0 / screen_dpi);
-        let print_row_pt =
-            (normal.text_height(PRINT_DPI) + PRINT_ROW_PADDING) as f32 * 72.0 / PRINT_DPI;
+        let row_pt = |dpi: f32| normal.screen_row(dpi) as f32 * 72.0 / dpi;
+        let stored = format.default_row_height.filter(|h| *h > 0.0);
+        let default_row_pt = stored.unwrap_or_else(|| row_pt(screen_dpi));
+        // The stored default is the Normal font's row on the screen of the
+        // Excel that wrote it, or one the user or another font set
+        // (`xlsx/probe-wrap`: 13.8 under Aptos Narrow 11), which prints at
+        // the Normal font's scale all the same. A Normal font that is not
+        // here cannot tell them apart.
+        let normal_row_pt = if normal.substitute
+            || SCREEN_DPIS
+                .into_iter()
+                .chain([screen_dpi])
+                .any(|dpi| (row_pt(dpi) - default_row_pt).abs() < 0.05)
+        {
+            default_row_pt
+        } else {
+            row_pt(screen_dpi)
+        };
+        let print_row_pt = (normal.print_height() + PRINT_ROW_PADDING) as f32 * 72.0 / PRINT_DPI;
         let mut grid = Self {
             screen_dpi,
             mdw_screen,
             mdw_print,
             default_col_px: 0,
             default_row_pt,
-            row_scale: print_row_pt / default_row_pt,
-            screen_row_padding: default_row_pt * screen_dpi / 72.0 - screen_text as f32,
+            row_scale: print_row_pt / normal_row_pt,
+            least_descent: 0.0,
             normal,
         };
+        grid.least_descent = grid.baseline_descent(&grid.normal);
+        // A default row of another font (`xlsx/probe-default-row`: all
+        // cells in Arial 11 under Calibri) has its own baseline; told from
+        // the Normal font's by the screens its height is whole pixels on.
+        if let Some(stored) = format.dy_descent
+            && !grid.normal.substitute
+        {
+            let pixels = (stored / 0.05).round();
+            let whole = |dpi: &f32| {
+                let px = default_row_pt * dpi / 72.0;
+                (px - px.round()).abs() < 0.05
+            };
+            let screens: Vec<f32> = SCREEN_DPIS.into_iter().chain([screen_dpi]).collect();
+            let any_whole = screens.iter().any(whole);
+            let own = screens
+                .iter()
+                .filter(|d| !any_whole || whole(d))
+                .any(|&d| grid.normal.dy_descent(d) == pixels);
+            if !own && pixels >= 1.0 {
+                let normal = grid.normal_descent();
+                let share = pixels / grid.normal.dy_descent(screen_dpi);
+                grid.least_descent = (normal * share - 1.5).ceil();
+            }
+        }
         grid.default_col_px = match format.default_col_width {
             Some(w) => grid.screen_px(w),
             None => {
@@ -312,21 +398,24 @@ impl Grid {
             None if sheet.format.zero_height => return 0.0,
             None => content.map_or(self.default_row_pt, |c| c.max(self.default_row_pt)),
         };
-        // Whole printer pixels, the fraction dropped: 25.8 pt under
-        // Calibri 11 (×121/120) is 216.79 px and prints 216; 76.8 pt,
-        // 645.33 and 645 (`xlsx/probe-text-inset`, docs/MEASUREMENTS.md
-        // "Grade impressa"). The epsilon keeps the default row whole.
+        // Whole printer pixels, a fraction rounded up only when it is large:
+        // 25.8 pt under Calibri 11 is 216.79 px and prints 216, 24.6 pt
+        // under Arial 10 191.95 and 192, 30 pt under Aptos Narrow 8 263.89
+        // and 264. Heights that are not whole pixels on screen always drop
+        // it: 139.95 pt, 1175.97 px, prints 1175 (docs/MEASUREMENTS.md,
+        // "Grade impressa").
         let px = stored * self.row_scale * PRINT_DPI / 72.0;
-        (px + 1e-3).floor() * 72.0 / PRINT_DPI
+        let on_screen = stored * self.screen_dpi / 72.0;
+        let whole = (on_screen - on_screen.round()).abs() < 0.01;
+        let up = if whole { ROW_ROUND_UP } else { 1e-3 };
+        (px + up).floor() * 72.0 / PRINT_DPI
     }
 
     /// The stored height a row needs for `lines` lines in `font`, the way
-    /// Excel autofits: the font's text height plus the Normal font's row
-    /// padding, per line. Excel writes the result into the file (`ht`);
-    /// this is for files that leave it out.
+    /// Excel autofits: the font's own row on screen, per line. Excel writes
+    /// the result into the file (`ht`); this is for files that leave it out.
     pub fn content_height(&self, font: &FontMetrics, lines: u32) -> f32 {
-        let line = font.text_height(self.screen_dpi) as f32 + self.screen_row_padding;
-        (line * lines.max(1) as f32).round() * 72.0 / self.screen_dpi
+        (font.screen_row(self.screen_dpi) * lines.max(1)) as f32 * 72.0 / self.screen_dpi
     }
 
     /// How far over the row's bottom edge `font` (at its size) puts a
@@ -338,10 +427,30 @@ impl Grid {
     /// Calibri 14 to 60 under Calibri 11: 37, 54, 76, 103 and 153
     /// (docs/MEASUREMENTS.md, "Desenho das células").
     pub fn baseline_descent(&self, font: &FontMetrics) -> f32 {
-        let on_screen = |f: &FontMetrics| (f.ascent_descent(self.screen_dpi).1 + 1) as f32;
-        let normal = (self.normal.ascent_descent(PRINT_DPI).1 + PRINT_ROW_PADDING) as f32;
+        let normal = self.normal_descent();
         // To the nearest pixel, a half down (Calibri 40: 103.5 prints 103).
-        (normal * on_screen(font) / on_screen(&self.normal) - 1.5).ceil()
+        (normal * font.dy_descent(self.screen_dpi) / self.normal.dy_descent(self.screen_dpi) - 1.5)
+            .ceil()
+    }
+
+    /// The Normal font's GDI descent and the row padding in printer pixels,
+    /// with what its ascent has over its size when it has it on screen too
+    /// (Segoe UI 11, not Aptos Narrow 11).
+    fn normal_descent(&self) -> f32 {
+        let (_, descent) = self.normal.ascent_descent(PRINT_DPI);
+        let (ascent, _) = self.normal.ascent_descent(self.screen_dpi);
+        let descent = if ascent > self.normal.ppem(self.screen_dpi) as u32 {
+            self.normal.print_descent()
+        } else {
+            descent
+        };
+        (descent + PRINT_ROW_PADDING) as f32
+    }
+
+    /// The least of [`Grid::baseline_descent`] in the sheet: its default
+    /// row's.
+    pub fn least_descent(&self) -> f32 {
+        self.least_descent
     }
 
     /// The workbook's Normal font, at its size.
@@ -414,6 +523,43 @@ mod tests {
         );
         let arial = FontMetrics::arial(11.0);
         assert_eq!([14.0, 20.0].map(|s| at(&arial, s)), [32.0, 43.0]);
+    }
+
+    /// A font with the vertical metrics of Aptos Narrow.
+    fn aptos(size: f32) -> FontMetrics {
+        FontMetrics {
+            ascent: 2068.0 / 2048.0,
+            descent: 563.0 / 2048.0,
+            ext_leading: 0.0,
+            ..FontMetrics::arial(size)
+        }
+    }
+
+    #[test]
+    fn an_ascent_over_the_size_counts_twice() {
+        // Excel's rows (`xlsx/probe-print-scale`) less the padding.
+        let print = [8.0, 11.0, 14.0, 20.0].map(|s| aptos(s).print_height());
+        assert_eq!(print, [87, 119, 151, 217]);
+        let screen = [8.0, 11.0, 14.0, 20.0].map(|s| aptos(s).screen_row(120.0));
+        assert_eq!(screen, [18, 24, 30, 43]);
+    }
+
+    #[test]
+    fn a_default_row_of_another_font_keeps_the_normal_scale() {
+        let scale = |height: Option<f32>| {
+            let format = SheetFormat {
+                default_row_height: height,
+                ..SheetFormat::default()
+            };
+            Grid::new(aptos(11.0), &format, 120.0).row_scale()
+        };
+        // 14.4 pt at 120 dpi and 15 pt at 96 are Aptos Narrow 11's own.
+        let own = 127.0 * 72.0 / 600.0;
+        assert!((scale(None) - own / 14.4).abs() < 1e-4);
+        assert!((scale(Some(14.4)) - own / 14.4).abs() < 1e-4);
+        assert!((scale(Some(15.0)) - own / 15.0).abs() < 1e-4);
+        assert!((scale(Some(13.8)) - own / 14.4).abs() < 1e-4);
+        assert!((scale(Some(20.0)) - own / 14.4).abs() < 1e-4);
     }
 
     #[test]

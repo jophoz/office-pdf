@@ -506,18 +506,30 @@ Conclusões:
   de `probe-grid-arial` e 13 das 15 linhas de 30 pt de
   `probe-print-scale` (arredondar acerta 10). As que erram ficam logo
   abaixo de um inteiro e o Excel sobe (Arial 10, 24,6 pt: 191,95 → 192;
-  Arial 20: 243,90 → 244; Aptos Narrow 8: 263,89 → 264), como se o fator
-  fosse ~0,1 px maior; uma constante somada antes de truncar acertaria
-  todas entre 0,11 e 0,21 px, mas não achamos de onde ela vem.
-- **Linha padrão impressa** ≈ altura GDI da fonte (OS/2 win ascent e descent
-  arredondados no ppem, mais a entrelinha externa) + 8 px. Confere dentro de
-  1 px em 11 das 15 fontes; erra Aptos e Aptos Narrow por 1 px (2 px a
-  20 pt), Times New Roman por −3, Segoe UI por −6 e Courier New por +6
-  (métricas com hinting que o modelo não lê). Como todas as linhas escalam
-  por ela, as alturas ficam a até 1 % das do Excel nessas fontes.
-- **Autoajuste**: linha de uma fonte = altura GDI dela na tela + a folga da
-  fonte Normal (20 pt: 43 px = 25,8 pt, o que o Excel grava); texto
-  quebrado em n linhas, n vezes (3 linhas de 11 pt: 43,2 pt). Uma fonte
+  Arial 20: 243,90 → 244; Aptos Narrow 8: 263,89 → 264; 13,8 pt sob Calibri
+  11: 115,96 → 116): somar 0,15 px antes de truncar acerta todas (entre 0,11
+  e 0,21 serve; não achamos de onde vem). Só nas alturas de pixels inteiros
+  na tela: 139,95 pt (233,25 px) dá 1175,97 e sai 1175.
+- **Linha padrão impressa** = altura GDI da fonte (ascendente, descendente e
+  entrelinha externa no ppem) + 8 px, **mais o que o ascendente passa do
+  ppem**: Aptos Narrow 11, 118 + (93 − 92) + 8 = 127; Segoe UI 11, 123 +
+  (99 − 92) + 8 = 138; Sitka Text 20, 241 + (191 − 167) + 8 = 273. O excesso
+  fica embaixo da linha de base (`probe-row-segoe`). Exata nas 15 fontes de
+  `probe-print-scale` e em 18 de mais 20 famílias em 11 e 20 pt; a Century
+  Gothic sai 2 a 3 px menor que o modelo e a Ebrima 1. Da VDMX, o GDI não
+  usa os registros de conjunto de caracteres 0 (Tahoma).
+- **Linha padrão na tela** = ascendente + descendente + |ppem − ascendente| +
+  1, sem a entrelinha externa, a 120 dpi: exata em 126 medidas (18 famílias
+  de 8 a 20 pt).
+- **Linha padrão que não é a da Normal** (`probe-default-row`, `probe-wrap`):
+  com todas as células em Arial 11 o Excel grava 13,8 sob a Calibri, e a
+  altura pode ser do usuário. As linhas escalam pela linha da Normal na tela
+  (14,4), não pela gravada, e a linha de base do texto cai para a do
+  `dyDescent` da linha padrão (Arial 11: 26 px, não 32). Reconhecemos a linha
+  da Normal comparando a gravada com a dela a 96, 120, 144 e 192 dpi.
+- **Autoajuste**: a linha padrão na tela da fonte do texto (20 pt: 43 px =
+  25,8 pt, o que o Excel grava); texto quebrado em n linhas, n vezes (3
+  linhas de 11 pt: 43,2 pt). Uma fonte
   menor que a Normal não reduz a linha.
 - As margens não escalam: a coluna A começa na margem esquerda.
 - A imagem de `probe-images` impressa 4,5 % maior é a mesma escala das
@@ -606,8 +618,12 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
     menos 1): 25 + 7 = 32 com Calibri 11 e 28 + 7 = 35 com Times 14,
     qualquer que seja a fonte da célula. Com as outras fontes, segue o
     descendente delas **na tela** (a 120 dpi aqui), em proporção ao da
-    Normal: `d = (dN + 1)·(desc + 1)/(descN + 1) − 1`, com dN o da Normal.
-    É o `x14ac:dyDescent` de cada linha, 0,05 por pixel de `desc + 1`. A
+    Normal: `d = (dN + 1)·y/yN − 1`, com dN o da Normal e y = descendente +
+    o que o ascendente passa do ppem + 1. É o `x14ac:dyDescent` de cada
+    linha, 0,05 por pixel de y (Segoe UI 11: 0,4; 20: 0,65). O número da
+    linha impresso acompanha. O dN da Segoe UI leva o excesso (24 + 7 + 7 =
+    38), o da Aptos Narrow 11 não (25 + 7), porque na tela ela não tem
+    excesso; sob a Aptos, os textos de 20 a 40 pt ficam 1 a 3 px baixos. A
     entrelinha externa não conta. Pixels acima da divisa com a Normal
     Calibri: Calibri 32, 32, 37, 54, 76, 103, 153; Arial 32, 32, 32, 43, 59,
     87, 131 (8, 11, 14, 20, 28, 40 e 60 pt; iguais em linhas fixas e
