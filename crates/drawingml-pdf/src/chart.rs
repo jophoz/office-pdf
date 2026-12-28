@@ -39,25 +39,30 @@
 //! Numbers and dates are shown as Excel shows them in pt-BR, by
 //! `xlsx::numfmt`.
 //!
-//! Left out (ponytail): manual layouts, axis titles, data labels,
-//! secondary axes, logarithmic scales, 3-D, label rotation and skipping,
-//! wrapped legends, trendlines and error bars.
+//! What a chart shows beyond that (data labels, axis titles, manual
+//! layouts, secondary axes, trend lines, turned labels, data tables, radars
+//! and bubbles) is in pptx/probe-chart-details.
+//!
+//! Left out (ponytail): 3-D, date axes spaced by their dates, categories of
+//! several levels, up and down bars, surfaces and stock charts' own looks.
 
 use drawingml::chart::{
-    Axis, AxisKind, ChartSpace, Grouping, LegendPos, Look, Plot, PlotKind, Series, Side, TickMark,
-    Values,
+    Axis, AxisKind, ChartSpace, Crossing, DataLabel, DataTable, ErrorBars, Grouping, LabelPlace,
+    Layout, LegendPos, Look, Plot, PlotKind, Series, Side, Title, Trendline, Values,
 };
 use drawingml::color::ColorTransforms;
-use drawingml::geometry::ResolvedCommand as Cmd;
 use drawingml::props::{BaseColor, Color, Fill, LineCap, LineJoin};
-use drawingml::text::RunProps;
+use drawingml::text::{RunKind, RunProps};
 use pdf_out::canvas::Content;
 use xlsx::numfmt::{PT_BR, builtin_code, format_value};
 use xlsx::sheet::CellValue;
 
 use crate::colors::Scheme;
-use crate::paint::{Paint, Painter, Stroke};
-use crate::place::Placement;
+use crate::paint::{Paint, Stroke};
+
+mod draw;
+pub use draw::draw;
+use draw::value_fraction;
 
 /// One line of chart text: what it says and its properties, resolved
 /// over the chart's and Office's defaults. The converter lays it out.
@@ -134,9 +139,6 @@ const KEY_GAP: f64 = 2.95;
 /// (xlsx/probe-chart-text: 19.2 and 2.05–2.08 pt at 7, 9, 12 and 16 pt).
 const LINE_KEY: f64 = 19.2;
 const LINE_KEY_GAP: f64 = 2.06;
-/// After a square key's entry (of the label size), in a legend of line
-/// keys.
-const ENTRY_GAP: f64 = 10.55;
 /// A horizontal legend of square keys, from the first key to the last
 /// entry's end, `a × Σ text + b × n × size + c × size` for n entries
 /// (xlsx/probe-chart-text: labels of different widths, three and four
@@ -223,12 +225,16 @@ struct MarkerLook {
 
 /// One series as drawn.
 #[derive(Clone, Debug)]
-struct SeriesLook {
+struct SeriesLook<'c> {
     fill: Option<Paint>,
     stroke: Option<Stroke>,
     marker: Option<MarkerLook>,
     /// Points with their own look (`c:dPt`): index, fill, outline.
     points: Vec<(usize, Option<Paint>, Option<Stroke>)>,
+    /// By point index.
+    labels: Vec<Option<PointLabel>>,
+    trends: Vec<Trend<'c>>,
+    errors: Vec<(&'c ErrorBars, Option<Stroke>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -236,6 +242,8 @@ enum Key {
     Square(Option<Paint>, Option<Stroke>),
     Line(Option<Stroke>, Option<MarkerLook>),
     Marker(Option<MarkerLook>),
+    Circle(Option<Paint>, Option<Stroke>),
+    Trend(Option<Stroke>),
 }
 
 #[derive(Clone, Debug)]
@@ -250,24 +258,106 @@ struct LegendPrep {
     overlay: bool,
     size: f64,
     entries: Vec<Entry>,
+    layout: Option<Layout>,
 }
 
-/// A value axis' scale and its tick labels.
+/// A value axis' scale: its ends and where its ticks go.
 #[derive(Clone, Debug)]
 struct Scale {
     min: f64,
     max: f64,
-    step: f64,
-    labels: Vec<Label>,
+    /// `c:logBase`.
+    log: Option<f64>,
+    ticks: Vec<f64>,
+    minor: Vec<f64>,
 }
 
-impl Scale {
-    fn ticks(&self) -> usize {
-        (((self.max - self.min) / self.step).round().max(0.0) as usize + 1).min(MAX_TICKS)
+/// What a value axis' scale and labels are chosen from, once its length is
+/// known.
+#[derive(Clone, Debug)]
+struct Spec {
+    lo: f64,
+    hi: f64,
+    /// Of the range, left free past the values.
+    pad: f64,
+    percent: bool,
+    code: String,
+    date1904: bool,
+    /// None when the labels are hidden.
+    text: Option<RunProps>,
+}
+
+impl Spec {
+    fn text(&self, axis: Option<&Axis>, v: f64) -> String {
+        let unit = axis.and_then(|a| a.display_unit).unwrap_or(1.0);
+        format_number(v / unit, &self.code, self.date1904)
     }
 
-    fn value(&self, i: usize) -> f64 {
-        self.min + self.step * i as f64
+    /// The scale with the first step whose intervals `fits` takes, and its
+    /// labels.
+    fn scale(&self, axis: Option<&Axis>, fits: &dyn Fn(f64, f64) -> bool) -> (Scale, Vec<Label>) {
+        let scale = match axis.and_then(|a| a.log_base) {
+            Some(base) if !self.percent => log_scale(self.lo, self.hi, axis, base),
+            _ => {
+                let (min, max, step) =
+                    auto_scale(self.lo, self.hi, axis, (self.percent, self.pad), fits);
+                let ticks = |step: f64| -> Vec<f64> {
+                    let n = ((max - min) / step + 1e-6).floor().max(0.0) as usize + 1;
+                    (0..n.min(MAX_TICKS))
+                        .map(|i| min + step * i as f64)
+                        .collect()
+                };
+                // Five to a major step unless it names its own.
+                let minor = axis
+                    .and_then(|a| a.minor_unit)
+                    .filter(|u| (max - min) / u <= MAX_TICKS as f64)
+                    .unwrap_or(step / 5.0);
+                Scale {
+                    min,
+                    max,
+                    log: None,
+                    ticks: ticks(step),
+                    minor: ticks(minor),
+                }
+            }
+        };
+        let labels = match &self.text {
+            Some(props) => scale
+                .ticks
+                .iter()
+                .map(|&v| Label::new(&self.text(axis, v), props.clone()))
+                .collect(),
+            None => Vec::new(),
+        };
+        (scale, labels)
+    }
+}
+
+/// A logarithmic scale: whole powers of `base` around the positive values.
+fn log_scale(lo: f64, hi: f64, axis: Option<&Axis>, base: f64) -> Scale {
+    let power = |v: f64| (v.log(base) * 1e9).round() / 1e9;
+    let own = |v: Option<f64>| v.filter(|v| *v > 0.0);
+    let hi = if hi > 0.0 { hi } else { 1.0 };
+    let lo = if lo > 0.0 {
+        lo.min(1.0).max(hi * 1e-30)
+    } else {
+        1.0
+    };
+    let min = own(axis.and_then(|a| a.min)).map_or_else(|| power(lo).floor(), |v| v.log(base));
+    let max = own(axis.and_then(|a| a.max)).map_or_else(|| power(hi).ceil(), |v| v.log(base));
+    let max = max.max(min + 1.0);
+    let powers = (0..).map(|i| min.ceil() + f64::from(i));
+    let powers: Vec<f64> = powers.take_while(|p| *p <= max + 1e-9).take(300).collect();
+    let minor = powers
+        .iter()
+        .flat_map(|p| (2..base.min(10.0) as i32).map(move |k| base.powf(*p) * f64::from(k)));
+    let top = base.powf(max);
+    Scale {
+        min: base.powf(min),
+        max: top,
+        log: Some(base),
+        minor: minor.filter(|v| *v < top).collect(),
+        ticks: powers.iter().map(|p| base.powf(*p)).collect(),
     }
 }
 
@@ -286,11 +376,30 @@ enum AxisScale {
 struct AxisPrep<'c> {
     axis: Option<&'c Axis>,
     scale: AxisScale,
+    /// Of a value axis: how to choose its scale.
+    spec: Option<Spec>,
     /// Tick labels (categories' or values'); empty when hidden.
     labels: Vec<Label>,
     size: f64,
     gridlines: Option<Stroke>,
+    minor_gridlines: Option<Stroke>,
     line: Option<Stroke>,
+    title: Option<AxisTitle>,
+    /// The labels as laid out: their lines, how they turn (degrees
+    /// clockwise), one in how many shows, and the room they take across
+    /// the axis.
+    lines: Vec<Vec<Label>>,
+    angle: f64,
+    skip: usize,
+    band: f64,
+}
+
+#[derive(Clone, Debug)]
+struct AxisTitle {
+    label: Label,
+    rotation: Option<f64>,
+    layout: Option<Layout>,
+    overlay: bool,
 }
 
 impl AxisPrep<'_> {
@@ -305,17 +414,119 @@ impl AxisPrep<'_> {
             AxisScale::Category { mid, .. } => mid,
         }
     }
+
+    /// Where this axis crosses `other`, as a fraction along it.
+    fn crossing(&self, other: &AxisPrep) -> f64 {
+        let at = self.axis.map_or(Crossing::AutoZero, |a| a.crossing);
+        match (&other.scale, at) {
+            (_, Crossing::Min) => 0.0,
+            (_, Crossing::Max) => 1.0,
+            (AxisScale::Value(s), Crossing::At(v)) => value_fraction(s, v.clamp(s.min, s.max)),
+            (AxisScale::Value(s), _) => value_fraction(s, 0f64.clamp(s.min, s.max)),
+            (AxisScale::Category { count, .. }, Crossing::At(n)) => {
+                ((n - 1.0) / (*count).max(1) as f64).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Where its labels stand along `other`: 0 at the bottom or left edge,
+    /// 1 at the far one.
+    fn label_side(&self, other: &AxisPrep) -> f64 {
+        let f = match self.axis.map_or(LabelPlace::NextTo, |a| a.label_place) {
+            LabelPlace::NextTo => self.crossing(other),
+            LabelPlace::Low => 0.0,
+            LabelPlace::High => 1.0,
+        };
+        if other.reversed() { 1.0 - f } else { f }
+    }
 }
 
+/// A trend line as drawn.
 #[derive(Clone, Debug)]
-struct Axes<'c> {
-    plots: Vec<(&'c Plot, Vec<SeriesLook>)>,
+struct Trend<'c> {
+    line: &'c Trendline,
+    stroke: Option<Stroke>,
+    name: String,
+}
+
+/// A data label as drawn.
+#[derive(Clone, Debug)]
+struct PointLabel {
+    lines: Vec<Label>,
+    position: Option<String>,
+    rotation: f64,
+    fill: Option<Paint>,
+    stroke: Option<Stroke>,
+    /// `c:layout`: how far it was moved, in fractions of the chart.
+    offset: (f64, f64),
+}
+
+/// A plot with its series as drawn.
+#[derive(Clone, Debug)]
+struct PlotPrep<'c> {
+    plot: &'c Plot,
+    looks: Vec<SeriesLook<'c>>,
+    high_low: Option<Stroke>,
+    drop: Option<Stroke>,
+}
+
+/// The plots drawn against one pair of axes.
+#[derive(Clone, Debug)]
+struct Group<'c> {
+    plots: Vec<PlotPrep<'c>>,
     /// The horizontal axis (categories of a column chart, values of a bar
     /// or scatter chart) and the vertical one.
     x: AxisPrep<'c>,
     y: AxisPrep<'c>,
     /// Bars run along x: the categories are on the vertical axis.
     categories_vertical: bool,
+}
+
+/// `c:dTable` as drawn: its categories, and each series' key and values.
+#[derive(Clone, Debug)]
+struct Table<'c> {
+    table: &'c DataTable,
+    stroke: Option<Stroke>,
+    size: f64,
+    header: Vec<Label>,
+    rows: Vec<(Key, Label, Vec<Label>)>,
+}
+
+#[derive(Clone, Debug)]
+struct Axes<'c> {
+    /// The primary axes' plots, then the secondary's.
+    groups: Vec<Group<'c>>,
+    table: Option<Table<'c>>,
+    /// `c:dispBlanksAs`.
+    blanks: Option<&'c str>,
+}
+
+/// Each point's part of the whole, rounded to a percentage of `decimals`
+/// so that together they make 100: of 58.57, 22.86, 10 and 8.57 % Office
+/// shows 58, 23, 10 and 9 (probe-chart-details). What rounding adds comes
+/// off the parts it raised the most, the largest first.
+fn shares(values: &[Option<f64>], decimals: usize) -> Vec<f64> {
+    let value = |v: &Option<f64>| v.unwrap_or(0.0).max(0.0);
+    let total: f64 = values.iter().map(value).sum();
+    if total <= 0.0 {
+        return vec![0.0; values.len()];
+    }
+    let unit = 100.0 * 10f64.powi(decimals.min(9) as i32);
+    let exact: Vec<f64> = values.iter().map(|v| value(v) / total * unit).collect();
+    let mut out: Vec<f64> = exact.iter().map(|v| v.round()).collect();
+    let extra = out.iter().sum::<f64>() - unit;
+    let step = extra.signum();
+    let mut order: Vec<usize> = (0..out.len()).filter(|&i| exact[i] > 0.0).collect();
+    order.sort_by(|&a, &b| {
+        let raised = |i: usize| ((out[i] - exact[i]) * step * 1e6).round();
+        let raised = raised(b).total_cmp(&raised(a));
+        raised.then(exact[b].total_cmp(&exact[a]))
+    });
+    for &i in order.iter().take(extra.abs().round() as usize) {
+        out[i] -= step;
+    }
+    out.iter().map(|v| v / unit).collect()
 }
 
 /// A point's value with its fill and outline.
@@ -327,11 +538,13 @@ struct Pie<'c> {
     /// Each ring's points (one ring in a pie, a doughnut's series from the
     /// inside out), with their fills and outlines.
     rings: Vec<Vec<Slice>>,
+    labels: Vec<Vec<Option<PointLabel>>>,
 }
 
 #[derive(Clone, Debug)]
 enum Body<'c> {
     Axes(Box<Axes<'c>>),
+    Radar(Box<Group<'c>>),
     Pie(Pie<'c>),
     Empty,
 }
@@ -343,21 +556,58 @@ pub struct Prepared<'c> {
     border: Option<Stroke>,
     plot_fill: Option<Paint>,
     plot_border: Option<Stroke>,
-    title: Option<(Label, bool)>,
+    title: Option<TitlePrep>,
     legend: Option<LegendPrep>,
     body: Body<'c>,
+    plot_layout: Option<Layout>,
+    /// Characters the layout may still add: the ellipsis of a label cut
+    /// short, and the labels of every scale an axis may choose.
+    extra: Vec<Label>,
+}
+
+/// The chart's title: its paragraphs.
+#[derive(Clone, Debug)]
+struct TitlePrep {
+    lines: Vec<Label>,
+    overlay: bool,
+    layout: Option<Layout>,
 }
 
 impl Prepared<'_> {
     /// Every text the chart draws, for the converter to gather fonts.
     pub fn labels(&self) -> Vec<&Label> {
-        let mut labels: Vec<&Label> = Vec::new();
-        labels.extend(self.title.as_ref().map(|t| &t.0));
+        let mut labels: Vec<&Label> = self.extra.iter().collect();
+        labels.extend(self.title.iter().flat_map(|t| &t.lines));
         if let Some(l) = &self.legend {
             labels.extend(l.entries.iter().map(|e| &e.label));
         }
-        if let Body::Axes(a) = &self.body {
-            labels.extend(a.x.labels.iter().chain(&a.y.labels));
+        let groups: &[Group] = match &self.body {
+            Body::Axes(a) => {
+                if let Some(t) = &a.table {
+                    labels.extend(&t.header);
+                    for (_, name, values) in &t.rows {
+                        labels.push(name);
+                        labels.extend(values);
+                    }
+                }
+                &a.groups
+            }
+            Body::Radar(g) => std::slice::from_ref(g),
+            Body::Pie(p) => {
+                let points = p.labels.iter().flatten().flatten();
+                labels.extend(points.flat_map(|l| &l.lines));
+                &[]
+            }
+            Body::Empty => &[],
+        };
+        for g in groups {
+            for a in [&g.x, &g.y] {
+                labels.extend(&a.labels);
+                labels.extend(a.title.as_ref().map(|t| &t.label));
+            }
+            for look in g.plots.iter().flat_map(|p| &p.looks) {
+                labels.extend(look.labels.iter().flatten().flat_map(|l| &l.lines));
+            }
         }
         labels
     }
@@ -368,7 +618,7 @@ struct Ctx<'a, 'c> {
     colors: &'a dyn Scheme,
 }
 
-impl Ctx<'_, '_> {
+impl<'c> Ctx<'_, 'c> {
     fn label(&self, text: &str, own: &RunProps) -> Label {
         Label::new(text, text_props(own, self.chart))
     }
@@ -402,10 +652,133 @@ impl Ctx<'_, '_> {
         }
     }
 
-    fn series_look(&self, plot: &Plot, s: &Series, index: usize) -> SeriesLook {
+    fn series_name(&self, s: &Series) -> String {
+        let own = s.name.clone();
+        own.unwrap_or_else(|| format!("Série{}", s.index + 1))
+    }
+
+    /// The data labels of a series, by point: its own (`c:dLbl` over
+    /// `c:dLbls`), else its plot's.
+    fn point_labels(&self, plot: &Plot, s: &Series) -> Vec<Option<PointLabel>> {
+        let Some(set) = s.labels.as_ref().or(plot.labels.as_ref()) else {
+            return Vec::new();
+        };
+        let values = &s.values;
+        let pie = matches!(plot.kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. });
+        let none = DataLabel::default();
+        let one = |i: usize| -> Option<PointLabel> {
+            let v = values.numbers[i]?;
+            let own = set.points.iter().find(|(p, _)| *p == i).map(|(_, l)| l);
+            let l = own.unwrap_or(&none);
+            let all = &set.all;
+            if own.map_or(all.deleted, |l| l.deleted) {
+                return None;
+            }
+            let shows = |f: fn(&DataLabel) -> Option<bool>| f(l).or(f(all)).unwrap_or(false);
+            let props = l.text.over(&all.text);
+            let value = || {
+                let code = match l.format.as_ref().or(all.format.as_ref()) {
+                    Some((code, false)) if !(shows(|l| l.percent) && !shows(|l| l.value)) => code,
+                    _ => values.format.as_deref().unwrap_or("General"),
+                };
+                format_number(v, code, self.chart.date1904)
+            };
+            let percent = || {
+                let code = match l.format.as_ref().or(all.format.as_ref()) {
+                    Some((code, false)) if code.contains('%') => code.as_str(),
+                    _ => "0%",
+                };
+                let decimals = code.split_once('.').map_or(0, |(_, d)| {
+                    d.chars().take_while(|c| matches!(c, '0' | '#')).count()
+                });
+                let share = shares(&values.numbers, decimals)[i];
+                format_number(share, code, self.chart.date1904)
+            };
+            let category = || category_text(&[plot], i, None, self.chart.date1904);
+            let lines: Vec<Label> = match &l.rich {
+                Some(rich) => rich
+                    .paragraphs
+                    .iter()
+                    .map(|p| {
+                        let mut text = String::new();
+                        let mut own = None;
+                        for run in &p.runs {
+                            match &run.kind {
+                                RunKind::Text(s) => text.push_str(s),
+                                RunKind::Field { kind, text: shown } => {
+                                    match kind.as_deref().unwrap_or("") {
+                                        "VALUE" | "YVALUE" => text.push_str(&value()),
+                                        "PERCENTAGE" => text.push_str(&percent()),
+                                        "CATEGORYNAME" | "XVALUE" => text.push_str(&category()),
+                                        "SERIESNAME" => text.push_str(&self.series_name(s)),
+                                        _ => text.push_str(shown),
+                                    }
+                                }
+                                RunKind::Break => text.push(' '),
+                            }
+                            own.get_or_insert_with(|| run.props.clone());
+                        }
+                        let own = own.unwrap_or_default().over(&p.props.run);
+                        self.label(&text, &own.over(&props))
+                    })
+                    .collect(),
+                None => {
+                    let mut parts = Vec::new();
+                    if shows(|l| l.series) {
+                        parts.push(self.series_name(s));
+                    }
+                    if shows(|l| l.category) {
+                        parts.push(category());
+                    }
+                    if shows(|l| l.value) {
+                        parts.push(value());
+                    }
+                    if pie && shows(|l| l.percent) {
+                        parts.push(percent());
+                    }
+                    if shows(|l| l.bubble_size)
+                        && let Some(size) = s.sizes.numbers.get(i).copied().flatten()
+                    {
+                        parts.push(format_number(size, "General", false));
+                    }
+                    // A name and a percentage go one over the other.
+                    let stacked = pie && shows(|l| l.percent) && shows(|l| l.category);
+                    let automatic = if stacked { "\n" } else { "; " };
+                    let separator = l.separator.as_deref().or(all.separator.as_deref());
+                    parts
+                        .join(separator.unwrap_or(automatic))
+                        .split('\n')
+                        .filter(|t| !t.trim().is_empty())
+                        .map(|t| self.label(t, &props))
+                        .collect()
+                }
+            };
+            if lines.is_empty() {
+                return None;
+            }
+            let layout = l.layout.unwrap_or_default();
+            let look = |l: &DataLabel| self.look_fill(&l.look);
+            let line = |l: &DataLabel| self.look_stroke(&l.look);
+            Some(PointLabel {
+                lines,
+                position: l.position.clone().or_else(|| all.position.clone()),
+                rotation: l.rotation.or(all.rotation).unwrap_or(0.0),
+                fill: look(l).or_else(|| look(all)).flatten(),
+                stroke: line(l).or_else(|| line(all)).flatten(),
+                offset: (layout.x.unwrap_or(0.0), layout.y.unwrap_or(0.0)),
+            })
+        };
+        (0..values.len().min(MAX_TICKS)).map(one).collect()
+    }
+
+    fn series_look(&self, plot: &'c Plot, s: &'c Series, index: usize) -> SeriesLook<'c> {
         let auto = self.accent(index);
         let auto_rgb = Self::solid(&auto).unwrap_or([0, 0, 0]);
-        let lines = matches!(plot.kind, PlotKind::Line { .. } | PlotKind::Scatter);
+        let lines = match plot.kind {
+            PlotKind::Line { .. } | PlotKind::Scatter => true,
+            PlotKind::Radar { filled, .. } => !filled,
+            _ => false,
+        };
         let fill = self
             .look_fill(&s.look)
             .unwrap_or(if lines { None } else { auto.clone() });
@@ -424,6 +797,7 @@ impl Ctx<'_, '_> {
         let wants_marker = match plot.kind {
             PlotKind::Line { markers } => markers,
             PlotKind::Scatter => true,
+            PlotKind::Radar { markers, .. } => markers,
             _ => false,
         };
         let marker = wants_marker
@@ -463,18 +837,68 @@ impl Ctx<'_, '_> {
                 )
             })
             .collect();
+        let name = self.series_name(s);
         SeriesLook {
             fill,
             stroke,
             marker,
             points,
+            labels: self.point_labels(plot, s),
+            trends: s
+                .trendlines
+                .iter()
+                .map(|line| Trend {
+                    line,
+                    stroke: self.look_stroke(&line.look).unwrap_or_else(|| {
+                        Some(Stroke {
+                            rgb: auto_rgb,
+                            alpha: 1.0,
+                            width: 1.5,
+                            dash: Vec::new(),
+                            cap: LineCap::Round,
+                            join: LineJoin::Round,
+                            head: None,
+                            tail: None,
+                        })
+                    }),
+                    name: line.name.clone().unwrap_or_else(|| {
+                        let kind = match line.kind.as_str() {
+                            "exp" => "Exponencial",
+                            "log" => "Logarítmica",
+                            "power" => "Potência",
+                            "poly" => "Polinômio",
+                            "movingAvg" => {
+                                return format!("{} por Média Móvel ({name})", line.period);
+                            }
+                            _ => "Linear",
+                        };
+                        format!("{kind} ({name})")
+                    }),
+                })
+                .collect(),
+            errors: s
+                .error_bars
+                .iter()
+                .map(|e| {
+                    let line = self.look_stroke(&e.look);
+                    (e, line.unwrap_or_else(|| default_line(self)))
+                })
+                .collect(),
         }
     }
 }
 
 /// The automatic scale of values from `lo` to `hi`, under the axis' own
-/// minimum, maximum and step.
-fn auto_scale(lo: f64, hi: f64, axis: Option<&Axis>, percent: bool) -> (f64, f64, f64) {
+/// minimum, maximum and step: the first step whose size and number of
+/// intervals `fits` takes. `pad` is what stays free past the values, of
+/// the range.
+fn auto_scale(
+    lo: f64,
+    hi: f64,
+    axis: Option<&Axis>,
+    (percent, pad): (bool, f64),
+    fits: &dyn Fn(f64, f64) -> bool,
+) -> (f64, f64, f64) {
     // Values a file could give but no chart can draw.
     const LIMIT: f64 = 1e100;
     let clamp = |v: f64| {
@@ -503,7 +927,7 @@ fn auto_scale(lo: f64, hi: f64, axis: Option<&Axis>, percent: bool) -> (f64, f64
         hi = lo + lo.abs().max(1.0);
     }
     let range = hi - lo;
-    let pad = if percent || empty { 0.0 } else { 0.05 * range };
+    let pad = if percent || empty { 0.0 } else { pad * range };
     let hi_p = if hi > 0.0 && axis_max.is_none() {
         hi + pad
     } else {
@@ -517,10 +941,11 @@ fn auto_scale(lo: f64, hi: f64, axis: Option<&Axis>, percent: bool) -> (f64, f64
     let span = hi_p - lo_p;
     let nice = || {
         let mut e = 10f64.powf(span.log10().floor() - 2.0);
-        for _ in 0..8 {
+        for _ in 0..6 {
             for m in [1.0, 2.0, 5.0] {
                 let s = m * e;
-                if (hi_p / s).ceil() - (lo_p / s).floor() <= 10.0 {
+                let n = (hi_p / s).ceil() - (lo_p / s).floor();
+                if n <= 1.0 || (n <= 10.0 && fits(s, n)) {
                     return Some(s);
                 }
             }
@@ -605,50 +1030,81 @@ fn value_range(plot: &Plot) -> (f64, f64) {
     if lo > hi { (0.0, 0.0) } else { (lo, hi) }
 }
 
-fn value_scale(
-    ctx: &Ctx,
-    axis: Option<&Axis>,
-    lo: f64,
-    hi: f64,
-    percent: bool,
+/// A value axis ready to choose its scale: `lo` to `hi`, with the labels
+/// of every scale it may choose in `extra`.
+fn value_axis<'c>(
+    ctx: &Ctx<'_, 'c>,
+    axis: Option<&'c Axis>,
+    (lo, hi): (f64, f64),
+    (percent, pad): (bool, f64),
     format: &str,
-) -> Scale {
-    let (min, max, step) = auto_scale(lo, hi, axis, percent);
-    let mut scale = Scale {
-        min,
-        max,
-        step,
-        labels: Vec::new(),
-    };
+    extra: &mut Vec<Label>,
+) -> AxisPrep<'c> {
+    let (lo, hi) = if lo > hi { (0.0, 0.0) } else { (lo, hi) };
     let code = match axis.and_then(|a| a.format.as_ref()) {
         Some((code, false)) => code.clone(),
         _ if percent => "0%".to_string(),
         _ => format.to_string(),
     };
-    if axis.is_some_and(|a| a.labels && !a.deleted) {
-        let own = axis.map(|a| a.text.clone()).unwrap_or_default();
-        scale.labels = (0..scale.ticks())
-            .map(|i| {
-                ctx.label(
-                    &format_number(scale.value(i), &code, ctx.chart.date1904),
-                    &own,
-                )
-            })
-            .collect();
+    let shown = axis.filter(|a| a.labels && !a.deleted);
+    let spec = Spec {
+        lo,
+        hi,
+        pad,
+        percent,
+        code,
+        date1904: ctx.chart.date1904,
+        text: shown.map(|a| text_props(&a.text, ctx.chart)),
+    };
+    let (scale, labels) = spec.scale(axis, &|_, _| true);
+    for most in 1..10 {
+        extra.extend(spec.scale(axis, &|_, n| n <= f64::from(most)).1);
     }
-    scale
+    AxisPrep {
+        spec: Some(spec),
+        ..axis_prep(ctx, axis, AxisScale::Value(scale), labels)
+    }
 }
 
-fn axis_strokes(ctx: &Ctx, axis: Option<&Axis>) -> (Option<Stroke>, Option<Stroke>) {
-    let Some(a) = axis.filter(|a| !a.deleted) else {
-        return (None, None);
+fn axis_prep<'c>(
+    ctx: &Ctx<'_, 'c>,
+    axis: Option<&'c Axis>,
+    scale: AxisScale,
+    labels: Vec<Label>,
+) -> AxisPrep<'c> {
+    let shown = axis.filter(|a| !a.deleted);
+    let grid = |look: Option<&Look>| {
+        look.and_then(|g| ctx.look_stroke(g).unwrap_or_else(|| default_line(ctx)))
     };
-    let grid = a
-        .gridlines
-        .as_ref()
-        .and_then(|g| ctx.look_stroke(g).unwrap_or_else(|| default_line(ctx)));
-    let line = ctx.look_stroke(&a.look).flatten();
-    (grid, line)
+    let title = shown.and_then(|a| a.title.as_ref()).map(|t| {
+        let default = "Título do Eixo".to_string();
+        let (text, own) = title_text(t).map_or((default, RunProps::default()), |mut l| {
+            let own = std::mem::take(&mut l[0].1);
+            let lines: Vec<String> = l.into_iter().map(|l| l.0).collect();
+            (lines.join(" "), own)
+        });
+        AxisTitle {
+            label: ctx.label(&text, &own.over(&t.text)),
+            rotation: t.rotation,
+            layout: t.layout,
+            overlay: t.overlay,
+        }
+    });
+    AxisPrep {
+        axis,
+        scale,
+        spec: None,
+        labels,
+        size: axis.map_or(LABEL_SIZE, |a| text_size(ctx, &a.text)),
+        gridlines: grid(shown.and_then(|a| a.gridlines.as_ref())),
+        minor_gridlines: grid(shown.and_then(|a| a.minor_gridlines.as_ref())),
+        line: shown.and_then(|a| ctx.look_stroke(&a.look).flatten()),
+        title,
+        lines: Vec::new(),
+        angle: 0.0,
+        skip: 1,
+        band: 0.0,
+    }
 }
 
 /// A gridline that names no outline: thin and light grey.
@@ -668,17 +1124,76 @@ fn default_line(ctx: &Ctx) -> Option<Stroke> {
     })
 }
 
-fn prepare_axes<'c>(ctx: &Ctx<'_, 'c>, plots: Vec<&'c Plot>) -> Option<Axes<'c>> {
+fn prepare_axes<'c>(
+    ctx: &Ctx<'_, 'c>,
+    plots: Vec<&'c Plot>,
+    extra: &mut Vec<Label>,
+) -> Option<Axes<'c>> {
+    let first = *plots.first()?;
+    let (primary, others): (Vec<_>, Vec<_>) = plots
+        .into_iter()
+        .partition(|p| p.axes == first.axes || p.axes.is_empty());
+    let mut groups = vec![prepare_group(ctx, primary, extra)?];
+    groups.extend(prepare_group(ctx, others, extra));
+    let table = ctx.chart.data_table.as_ref().map(|table| {
+        let label = |text: &str| ctx.label(text, &table.text);
+        let shown: Vec<&Plot> = groups
+            .iter()
+            .flat_map(|g| g.plots.iter().map(|p| p.plot))
+            .collect();
+        let count = shown.iter().map(|p| category_count(p)).max().unwrap_or(0);
+        let count = count.min(MAX_TICKS);
+        let axis = groups[0].x.axis;
+        let mut rows = Vec::new();
+        for p in groups.iter().flat_map(|g| &g.plots) {
+            for (s, look) in p.plot.series.iter().zip(&p.looks) {
+                let code = s.values.format.as_deref().unwrap_or("General");
+                let value = |i: usize| {
+                    let v = s.values.numbers.get(i).copied().flatten();
+                    label(&v.map_or(String::new(), |v| {
+                        format_number(v, code, ctx.chart.date1904)
+                    }))
+                };
+                rows.push((
+                    legend_key(p.plot, look),
+                    label(&ctx.series_name(s)),
+                    (0..count).map(value).collect(),
+                ));
+            }
+        }
+        Table {
+            table,
+            stroke: ctx
+                .look_stroke(&table.look)
+                .unwrap_or_else(|| default_line(ctx)),
+            size: text_size(ctx, &table.text),
+            header: (0..count)
+                .map(|i| label(&category_text(&shown, i, axis, ctx.chart.date1904)))
+                .collect(),
+            rows,
+        }
+    });
+    Some(Axes {
+        groups,
+        table,
+        blanks: ctx.chart.blanks.as_deref(),
+    })
+}
+
+fn prepare_group<'c>(
+    ctx: &Ctx<'_, 'c>,
+    plots: Vec<&'c Plot>,
+    extra: &mut Vec<Label>,
+) -> Option<Group<'c>> {
     let chart = ctx.chart;
     let first = *plots.first()?;
-    let axes: Vec<&Axis> = first.axes.iter().filter_map(|id| chart.axis(*id)).collect();
-    // The plots drawn against the first one's axes (a secondary pair is
-    // left out).
+    // Plots on a third pair of axes: no chart has them.
     let plots: Vec<&Plot> = plots
         .into_iter()
         .filter(|p| p.axes == first.axes || p.axes.is_empty())
         .collect();
-    let scatter = matches!(first.kind, PlotKind::Scatter);
+    let axes: Vec<&Axis> = first.axes.iter().filter_map(|id| chart.axis(*id)).collect();
+    let scatter = matches!(first.kind, PlotKind::Scatter | PlotKind::Bubble { .. });
     let horizontal = |a: &&Axis| matches!(a.side, Side::Bottom | Side::Top);
     let (cat_axis, val_axis) = if scatter {
         (
@@ -701,6 +1216,11 @@ fn prepare_axes<'c>(ctx: &Ctx<'_, 'c>, plots: Vec<&'c Plot>) -> Option<Axes<'c>>
         )
     });
     let percent = plots.iter().any(|p| p.grouping == Grouping::PercentStacked);
+    // Bubbles take more room past the values.
+    let pad = match first.kind {
+        PlotKind::Bubble { .. } => 0.25,
+        _ => 0.05,
+    };
 
     // The value axis.
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -709,91 +1229,56 @@ fn prepare_axes<'c>(ctx: &Ctx<'_, 'c>, plots: Vec<&'c Plot>) -> Option<Axes<'c>>
         lo = lo.min(l);
         hi = hi.max(h);
     }
-    if lo > hi {
-        (lo, hi) = (0.0, 0.0);
-    }
-    let format = first
-        .series
-        .first()
-        .and_then(|s| s.values.format.clone())
-        .unwrap_or_else(|| "General".into());
-    let value = value_scale(ctx, val_axis, lo, hi, percent, &format);
-    let (grid, line) = axis_strokes(ctx, val_axis);
-    let val_size = val_axis.map_or(LABEL_SIZE, |a| text_size(ctx, &a.text));
-    let value_prep = AxisPrep {
-        axis: val_axis,
-        labels: value.labels.clone(),
-        scale: AxisScale::Value(value),
-        size: val_size,
-        gridlines: grid,
-        line,
-    };
+    let first_series = first.series.first();
+    let format = first_series.and_then(|s| s.values.format.as_deref());
+    let format = format.unwrap_or("General");
+    let value_prep = value_axis(ctx, val_axis, (lo, hi), (percent, pad), format, extra);
 
     // The other axis: categories, or a scatter chart's x values.
-    let (grid, line) = axis_strokes(ctx, cat_axis);
-    let cat_size = cat_axis.map_or(LABEL_SIZE, |a| text_size(ctx, &a.text));
-    let shows = cat_axis.is_some_and(|a| a.labels && !a.deleted);
     let cat_prep = if scatter {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for s in plots.iter().flat_map(|p| &p.series) {
-            for (i, _) in s.values.numbers.iter().enumerate() {
+            for i in 0..s.values.numbers.len() {
                 let x = scatter_x(s, i);
                 lo = lo.min(x);
                 hi = hi.max(x);
             }
         }
-        if lo > hi {
-            (lo, hi) = (0.0, 0.0);
-        }
-        let format = first
-            .series
-            .first()
-            .and_then(|s| s.categories.format.clone())
-            .unwrap_or_else(|| "General".into());
-        let scale = value_scale(ctx, cat_axis, lo, hi, false, &format);
-        AxisPrep {
-            axis: cat_axis,
-            labels: scale.labels.clone(),
-            scale: AxisScale::Value(scale),
-            size: cat_size,
-            gridlines: grid,
-            line,
-        }
+        let format = first_series.and_then(|s| s.categories.format.as_deref());
+        let format = format.unwrap_or("General");
+        value_axis(ctx, cat_axis, (lo, hi), (false, pad), format, extra)
     } else {
-        let count = plots
-            .iter()
-            .map(|p| category_count(p))
-            .max()
-            .unwrap_or(0)
-            .min(MAX_TICKS);
+        let count = plots.iter().map(|p| category_count(p)).max().unwrap_or(0);
+        let count = count.min(MAX_TICKS);
         let mid = val_axis.is_some_and(|a| a.mid_category);
-        let labels = if shows {
-            let own = cat_axis.map(|a| a.text.clone()).unwrap_or_default();
-            (0..count)
-                .map(|i| ctx.label(&category_text(&plots, i, cat_axis, chart.date1904), &own))
-                .collect()
-        } else {
-            Vec::new()
+        let labels = match cat_axis.filter(|a| a.labels && !a.deleted) {
+            Some(a) => (0..count)
+                .map(|i| ctx.label(&category_text(&plots, i, cat_axis, chart.date1904), &a.text))
+                .collect(),
+            None => Vec::new(),
         };
-        AxisPrep {
-            axis: cat_axis,
-            labels,
-            scale: AxisScale::Category { count, mid },
-            size: cat_size,
-            gridlines: grid,
-            line,
-        }
+        // A label cut short ends in an ellipsis.
+        extra.extend(labels.first().map(|l| Label::new("...", l.props.clone())));
+        axis_prep(ctx, cat_axis, AxisScale::Category { count, mid }, labels)
     };
 
     let plots = plots
         .into_iter()
-        .map(|p| {
-            let looks = p
+        .map(|p| PlotPrep {
+            plot: p,
+            looks: p
                 .series
                 .iter()
                 .map(|s| ctx.series_look(p, s, s.index as usize))
-                .collect();
-            (p, looks)
+                .collect(),
+            high_low: p
+                .high_low
+                .as_ref()
+                .and_then(|l| ctx.look_stroke(l).unwrap_or_else(|| default_line(ctx))),
+            drop: p
+                .drop
+                .as_ref()
+                .and_then(|l| ctx.look_stroke(l).unwrap_or_else(|| default_line(ctx))),
         })
         .collect();
     // A scatter chart's "categories" are its horizontal values.
@@ -802,12 +1287,49 @@ fn prepare_axes<'c>(ctx: &Ctx<'_, 'c>, plots: Vec<&'c Plot>) -> Option<Axes<'c>>
     } else {
         (cat_prep, value_prep)
     };
-    Some(Axes {
+    Some(Group {
         plots,
         x,
         y,
         categories_vertical: bars_horizontal,
     })
+}
+
+/// A title's paragraphs, each with its first run's properties over the
+/// paragraph's; None when it has no text of its own.
+fn title_text(t: &Title) -> Option<Vec<(String, RunProps)>> {
+    let r = t.rich.as_ref()?;
+    let lines: Vec<(String, RunProps)> = r
+        .paragraphs
+        .iter()
+        .map(|p| {
+            let mut text = String::new();
+            let mut props = None;
+            for run in &p.runs {
+                match &run.kind {
+                    RunKind::Text(s) | RunKind::Field { text: s, .. } => text.push_str(s),
+                    RunKind::Break => text.push(' '),
+                }
+                props.get_or_insert_with(|| run.props.clone());
+            }
+            let props = props.unwrap_or_default().over(&r.list.level(0).run);
+            (text, props.over(&p.props.run))
+        })
+        .filter(|(text, _)| !text.trim().is_empty())
+        .collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn legend_key(plot: &Plot, look: &SeriesLook) -> Key {
+    match plot.kind {
+        PlotKind::Line { .. } => Key::Line(look.stroke.clone(), look.marker.clone()),
+        PlotKind::Scatter | PlotKind::Radar { filled: false, .. } if look.stroke.is_some() => {
+            Key::Line(look.stroke.clone(), look.marker.clone())
+        }
+        PlotKind::Scatter => Key::Marker(look.marker.clone()),
+        PlotKind::Bubble { .. } => Key::Circle(look.fill.clone(), look.stroke.clone()),
+        _ => Key::Square(look.fill.clone(), look.stroke.clone()),
+    }
 }
 
 /// A scatter point's x: its own number, else its position (1, 2 …).
@@ -833,6 +1355,7 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
     let pie = plots
         .iter()
         .find(|p| matches!(p.kind, PlotKind::Pie { .. } | PlotKind::Doughnut { .. }));
+    let mut extra = Vec::new();
     let body = match pie {
         Some(&plot) => {
             // A pie shows its first series; a doughnut a ring for each.
@@ -862,9 +1385,19 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
                         .collect()
                 })
                 .collect();
-            Body::Pie(Pie { plot, rings })
+            let labels = plot.series.iter().take(shown);
+            Body::Pie(Pie {
+                plot,
+                rings,
+                labels: labels.map(|s| ctx.point_labels(plot, s)).collect(),
+            })
         }
-        None if !plots.is_empty() => prepare_axes(&ctx, plots)
+        None if matches!(plots.first().map(|p| &p.kind), Some(PlotKind::Radar { .. })) => {
+            prepare_group(&ctx, plots, &mut extra)
+                .map(|g| Body::Radar(Box::new(g)))
+                .unwrap_or(Body::Empty)
+        }
+        None if !plots.is_empty() => prepare_axes(&ctx, plots, &mut extra)
             .map(|a| Body::Axes(Box::new(a)))
             .unwrap_or(Body::Empty),
         None => Body::Empty,
@@ -888,39 +1421,26 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
     };
     let title = match &chart.title {
         Some(t) => {
-            let rich = t.rich.as_ref().and_then(|r| {
-                let mut text = String::new();
-                let mut props = None;
-                for (i, p) in r.paragraphs.iter().enumerate() {
-                    if i > 0 {
-                        text.push(' ');
-                    }
-                    for run in &p.runs {
-                        if let drawingml::text::RunKind::Text(s) = &run.kind {
-                            text.push_str(s);
-                            props.get_or_insert_with(|| run.props.clone());
-                        }
-                    }
-                }
-                let props = props.unwrap_or_default().over(&r.list.level(0).run).over(
-                    &r.paragraphs
-                        .first()
-                        .map(|p| p.props.run.clone())
-                        .unwrap_or_default(),
-                );
-                (!text.trim().is_empty()).then_some((text, props))
-            });
-            let (text, own) = rich.unwrap_or_else(|| {
+            let lines = title_text(t).unwrap_or_else(|| {
                 let auto = (series_count == 1).then(first_series).flatten();
-                (
-                    auto.unwrap_or_else(|| DEFAULT_TITLE.into()),
-                    RunProps::default(),
-                )
+                let text = auto.unwrap_or_else(|| DEFAULT_TITLE.into());
+                vec![(text, RunProps::default())]
             });
-            Some((title_label(&ctx, &text, &own.over(&t.text)), t.overlay))
+            Some(TitlePrep {
+                lines: lines
+                    .iter()
+                    .map(|(text, own)| title_label(&ctx, text, &own.over(&t.text)))
+                    .collect(),
+                overlay: t.overlay,
+                layout: t.layout,
+            })
         }
         None if !chart.auto_title_deleted && series_count == 1 => {
-            first_series().map(|name| (title_label(&ctx, &name, &RunProps::default()), false))
+            first_series().map(|name| TitlePrep {
+                lines: vec![title_label(&ctx, &name, &RunProps::default())],
+                overlay: false,
+                layout: None,
+            })
         }
         None => None,
     };
@@ -936,38 +1456,41 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
                         key: Key::Square(fill.clone(), stroke.clone()),
                     });
                 }
+                hide(&mut entries, &l.hidden);
             }
-            Body::Axes(a) => {
-                for (plot, looks) in &a.plots {
-                    for (s, look) in plot.series.iter().zip(looks) {
-                        let name = s
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| format!("Série{}", s.index + 1));
-                        let key = match plot.kind {
-                            PlotKind::Line { .. } => {
-                                Key::Line(look.stroke.clone(), look.marker.clone())
-                            }
-                            PlotKind::Scatter if look.stroke.is_some() => {
-                                Key::Line(look.stroke.clone(), look.marker.clone())
-                            }
-                            PlotKind::Scatter => Key::Marker(look.marker.clone()),
-                            _ => Key::Square(look.fill.clone(), look.stroke.clone()),
-                        };
+            Body::Axes(_) | Body::Radar(_) => {
+                let groups: &[Group] = match &body {
+                    Body::Axes(a) => &a.groups,
+                    Body::Radar(g) => std::slice::from_ref(g),
+                    _ => &[],
+                };
+                let plots = || groups.iter().flat_map(|g| &g.plots);
+                for p in plots() {
+                    for (s, look) in p.plot.series.iter().zip(&p.looks) {
                         entries.push(Entry {
-                            label: ctx.label(&name, &l.text),
-                            key,
+                            label: ctx.label(&ctx.series_name(s), &l.text),
+                            key: legend_key(p.plot, look),
                         });
                     }
                 }
+                for t in plots().flat_map(|p| &p.looks).flat_map(|l| &l.trends) {
+                    entries.push(Entry {
+                        label: ctx.label(&t.name, &l.text),
+                        key: Key::Trend(t.stroke.clone()),
+                    });
+                }
+                hide(&mut entries, &l.hidden);
                 let vertical = matches!(
                     l.position,
                     LegendPos::Left | LegendPos::Right | LegendPos::TopRight
                 );
-                let stacked = a.plots.iter().any(|(p, _)| {
-                    matches!(p.grouping, Grouping::Stacked | Grouping::PercentStacked)
+                let stacked = plots().any(|p| {
+                    matches!(
+                        p.plot.grouping,
+                        Grouping::Stacked | Grouping::PercentStacked
+                    )
                 });
-                if a.categories_vertical || (vertical && stacked) {
+                if groups.iter().any(|g| g.categories_vertical) || (vertical && stacked) {
                     entries.reverse();
                 }
             }
@@ -978,6 +1501,7 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
             overlay: l.overlay,
             size: text_size(&ctx, &l.text),
             entries,
+            layout: l.layout,
         }
     });
 
@@ -991,7 +1515,18 @@ pub fn prepare<'c>(chart: &'c ChartSpace, colors: &dyn Scheme) -> Prepared<'c> {
         title,
         legend,
         body,
+        plot_layout: chart.plot_layout,
+        extra,
     }
+}
+
+/// Take out the legend entries `c:legendEntry` deletes.
+fn hide(entries: &mut Vec<Entry>, hidden: &[usize]) {
+    let mut i = 0;
+    entries.retain(|_| {
+        i += 1;
+        !hidden.contains(&(i - 1))
+    });
 }
 
 fn title_label(ctx: &Ctx, text: &str, own: &RunProps) -> Label {
@@ -1006,978 +1541,24 @@ fn title_label(ctx: &Ctx, text: &str, own: &RunProps) -> Label {
     ctx.label(text, &props)
 }
 
-/// Paths are built top-down in the frame and flipped for the painter.
-struct Frame<'p> {
-    place: &'p Placement,
-    h: f64,
-}
-
-impl Frame<'_> {
-    fn pt(&self, x: f64, y: f64) -> (f64, f64) {
-        (x, self.h - y)
-    }
-
-    fn rect(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Cmd> {
-        let (a, b) = self.pt(x0.min(x1), y0.min(y1));
-        let (c, d) = self.pt(x0.max(x1), y0.max(y1));
-        vec![
-            Cmd::MoveTo(a, d),
-            Cmd::LineTo(c, d),
-            Cmd::LineTo(c, b),
-            Cmd::LineTo(a, b),
-            Cmd::Close,
-        ]
-    }
-
-    fn poly(&self, pts: &[(f64, f64)], close: bool) -> Vec<Cmd> {
-        let mut out: Vec<Cmd> = pts
-            .iter()
-            .enumerate()
-            .map(|(i, &(x, y))| {
-                let (x, y) = self.pt(x, y);
-                if i == 0 {
-                    Cmd::MoveTo(x, y)
-                } else {
-                    Cmd::LineTo(x, y)
-                }
-            })
-            .collect();
-        if close && !out.is_empty() {
-            out.push(Cmd::Close);
-        }
-        out
-    }
-
-    /// A circle of radius `r` about (`x`, `y`), clockwise from the right.
-    fn circle(&self, x: f64, y: f64, r: f64) -> Vec<Cmd> {
-        let k = 0.552_284_75 * r;
-        let (cx, cy) = self.pt(x, y);
-        vec![
-            Cmd::MoveTo(cx + r, cy),
-            Cmd::CubicTo {
-                x1: cx + r,
-                y1: cy - k,
-                x2: cx + k,
-                y2: cy - r,
-                x: cx,
-                y: cy - r,
-            },
-            Cmd::CubicTo {
-                x1: cx - k,
-                y1: cy - r,
-                x2: cx - r,
-                y2: cy - k,
-                x: cx - r,
-                y: cy,
-            },
-            Cmd::CubicTo {
-                x1: cx - r,
-                y1: cy + k,
-                x2: cx - k,
-                y2: cy + r,
-                x: cx,
-                y: cy + r,
-            },
-            Cmd::CubicTo {
-                x1: cx + k,
-                y1: cy + r,
-                x2: cx + r,
-                y2: cy + k,
-                x: cx + r,
-                y: cy,
-            },
-            Cmd::Close,
-        ]
-    }
-
-    /// An arc about (`cx`, `cy`) from angle `a0` to `a1` (degrees clockwise
-    /// from 12 o'clock), as cubic segments; starts with a line to its start
-    /// unless `move_first`.
-    fn arc(&self, cx: f64, cy: f64, r: f64, a0: f64, a1: f64, move_first: bool) -> Vec<Cmd> {
-        let at = |a: f64| {
-            let t = a.to_radians();
-            (cx + r * t.sin(), cy - r * t.cos())
-        };
-        let mut out = Vec::new();
-        let (sx, sy) = self.pt(at(a0).0, at(a0).1);
-        out.push(if move_first {
-            Cmd::MoveTo(sx, sy)
-        } else {
-            Cmd::LineTo(sx, sy)
-        });
-        let sweep = a1 - a0;
-        let n = (sweep.abs() / 90.0).ceil().max(1.0) as usize;
-        let d = sweep / n as f64;
-        for i in 0..n {
-            let (b0, b1) = (a0 + d * i as f64, a0 + d * (i + 1) as f64);
-            let k = 4.0 / 3.0 * ((b1 - b0).to_radians() / 4.0).tan() * r;
-            let (p0, p3) = (at(b0), at(b1));
-            // Tangents of a clockwise sweep in y-down coordinates.
-            let t0 = (b0.to_radians().cos(), b0.to_radians().sin());
-            let t1 = (b1.to_radians().cos(), b1.to_radians().sin());
-            let p1 = (p0.0 + k * t0.0, p0.1 + k * t0.1);
-            let p2 = (p3.0 - k * t1.0, p3.1 - k * t1.1);
-            let (x1, y1) = self.pt(p1.0, p1.1);
-            let (x2, y2) = self.pt(p2.0, p2.1);
-            let (x, y) = self.pt(p3.0, p3.1);
-            out.push(Cmd::CubicTo {
-                x1,
-                y1,
-                x2,
-                y2,
-                x,
-                y,
-            });
-        }
-        out
-    }
-}
-
-/// The plot box, top-down in the frame.
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-}
-
-fn label_width(l: &Label, fonts: &dyn TextHost) -> f64 {
-    f64::from(fonts.width(l))
-}
-
-/// A horizontal legend's rows (entry indices) and the gap between its
-/// entries, for entries `widths` wide (key and text), of texts `labels`
-/// wide, at `size`, in a chart `chart_w` wide.
-fn legend_rows(widths: &[f64], labels: &[f64], size: f64, chart_w: f64) -> (Vec<Vec<usize>>, f64) {
-    let n = widths.len();
-    let all: Vec<usize> = (0..n).collect();
-    if n < 2 {
-        return (vec![all], 0.0);
-    }
-    let room = |entries: f64| {
-        let (a, b, c) = LEGEND_SPAN_MAX;
-        a * chart_w + b * entries + c * size
-    };
-    let entries: f64 = widths.iter().sum();
-    let (a, b, c) = LEGEND_SPAN;
-    let span = a * labels.iter().sum::<f64>() + (b * n as f64 + c) * size;
-    let gap = (span.min(room(entries)) - entries) / (n - 1) as f64;
-    let least = WRAP_GAP * size;
-    if gap >= least {
-        return (vec![all], gap);
-    }
-    // The most columns whose rows all fit at the least gap, then as few
-    // as keep the same number of rows.
-    let fits = |columns: usize| {
-        all.chunks(columns).all(|row| {
-            let entries: f64 = row.iter().map(|&i| widths[i]).sum();
-            room(entries) - entries >= (row.len() - 1) as f64 * least
-        })
-    };
-    let most = (1..n).rev().find(|&c| fits(c)).unwrap_or(1);
-    let rows = n.div_ceil(most);
-    let columns = n.div_ceil(rows);
-    (all.chunks(columns).map(<[usize]>::to_vec).collect(), least)
-}
-
-fn key_width(key: &Key, k: f64) -> (f64, f64) {
-    match key {
-        Key::Line(..) => (LINE_KEY, LINE_KEY_GAP),
-        _ => (KEY_SIZE * k, KEY_GAP * k),
-    }
-}
-
-fn draw_marker(painter: &mut Painter, frame: &Frame, m: &MarkerLook, x: f64, y: f64) {
-    let r = m.size / 2.0;
-    let path = match m.symbol.as_str() {
-        "square" => frame.rect(x - r, y - r, x + r, y + r),
-        "diamond" => frame.poly(&[(x + r, y), (x, y - r), (x - r, y), (x, y + r)], true),
-        "triangle" => frame.poly(&[(x, y - r), (x + r, y + r), (x - r, y + r)], true),
-        "dash" => frame.rect(x - r, y - r * 0.2, x + r, y + r * 0.2),
-        "dot" => frame.rect(x - r * 0.2, y - r * 0.2, x + r * 0.2, y + r * 0.2),
-        "x" | "star" | "plus" => {
-            let mut lines = Vec::new();
-            if m.symbol != "plus" {
-                lines.extend(frame.poly(&[(x - r, y - r), (x + r, y + r)], false));
-                lines.extend(frame.poly(&[(x - r, y + r), (x + r, y - r)], false));
-            }
-            if m.symbol != "x" {
-                lines.extend(frame.poly(&[(x - r, y), (x + r, y)], false));
-                lines.extend(frame.poly(&[(x, y - r), (x, y + r)], false));
-            }
-            let stroke = m.stroke.clone().or_else(|| {
-                Ctx::solid(&m.fill).map(|rgb| Stroke {
-                    rgb,
-                    alpha: 1.0,
-                    width: 0.75,
-                    dash: Vec::new(),
-                    cap: LineCap::Flat,
-                    join: LineJoin::Round,
-                    head: None,
-                    tail: None,
-                })
-            });
-            painter.paths(frame.place, vec![lines], None, stroke.as_ref());
-            return;
-        }
-        _ => frame.circle(x, y, r),
-    };
-    painter.paths(frame.place, vec![path], m.fill.as_ref(), m.stroke.as_ref());
-}
-
-/// Draw a prepared chart in its frame.
-/// Draw a prepared chart in `place`, its text through `fonts`.
-pub fn draw(painter: &mut Painter, fonts: &dyn TextHost, t: &Prepared, place: &Placement) {
-    if !place.is_drawable() || place.w <= 0.0 || place.h <= 0.0 {
-        return;
-    }
-    let (w, h) = (place.w, place.h);
-    let frame = Frame { place, h };
-    if t.background.is_some() || t.border.is_some() {
-        painter.paths(
-            place,
-            vec![frame.rect(0.0, 0.0, w, h)],
-            t.background.as_ref(),
-            t.border.as_ref(),
-        );
-    }
-    let (left0, right0, bottom0) = (PAD, w - PAD, h - PAD);
-    let mut top = PAD;
-    let mut texts: Vec<(&Label, f64, f64)> = Vec::new();
-
-    if let Some((title, overlay)) = &t.title {
-        let ts = f64::from(title.size());
-        let tw = label_width(title, fonts);
-        texts.push((title, w / 2.0 - tw / 2.0, PAD + affine(TITLE_BASELINE, ts)));
-        if !overlay {
-            top = PAD + affine(TITLE_BAND, ts);
-        }
-    }
-
-    // The legend takes its band from the space left.
-    let (mut left, mut right, mut bottom) = (left0, right0, bottom0);
-    let mut legend_draw: Vec<(&Entry, f64, f64)> = Vec::new();
-    if let Some(l) = t.legend.as_ref().filter(|l| !l.entries.is_empty()) {
-        let k = l.size / LABEL_SIZE;
-        let widths: Vec<f64> = l
-            .entries
-            .iter()
-            .map(|e| {
-                let (kw, gap) = key_width(&e.key, k);
-                kw + gap + label_width(&e.label, fonts)
-            })
-            .collect();
-        match l.position {
-            LegendPos::Bottom | LegendPos::Top => {
-                let line_keys = matches!(l.entries.first().map(|e| &e.key), Some(Key::Line(..)));
-                let (rows, gap) = if line_keys {
-                    // One row, each entry's gap after it.
-                    let gap = |e: &Entry| match e.key {
-                        Key::Line(..) => affine(LINE_ENTRY_GAP, l.size),
-                        _ => ENTRY_GAP * k,
-                    };
-                    let gaps: Vec<f64> = l.entries.iter().map(gap).collect();
-                    (vec![(0..l.entries.len()).collect::<Vec<_>>()], gaps)
-                } else {
-                    let labels: Vec<f64> = l
-                        .entries
-                        .iter()
-                        .map(|e| label_width(&e.label, fonts))
-                        .collect();
-                    let (rows, gap) = legend_rows(&widths, &labels, l.size, w);
-                    (rows, vec![gap; l.entries.len()])
-                };
-                // Columns as wide as their widest entry when the legend wraps.
-                let columns = rows.first().map_or(0, Vec::len);
-                let mut column_width = vec![0.0f64; columns];
-                for row in &rows {
-                    for (c, &i) in row.iter().enumerate() {
-                        column_width[c] = column_width[c].max(widths[i]);
-                    }
-                }
-                let total: f64 = column_width.iter().sum::<f64>()
-                    + rows[0].iter().skip(1).map(|&i| gap[i]).sum::<f64>();
-                let shift = if line_keys {
-                    LINE_LEGEND_SHIFT
-                } else {
-                    LEGEND_SHIFT * k
-                };
-                let pitch = affine(LEGEND_PITCH, l.size);
-                let extra = rows.len().saturating_sub(1) as f64;
-                // A top legend mirrors a bottom one; a wrapped legend's
-                // last row sinks a little further.
-                let first = if l.position == LegendPos::Bottom {
-                    let sink = if extra > 0.0 { WRAP_SINK } else { 0.0 };
-                    bottom0 - affine(LEGEND_SINK, l.size) + sink - extra * pitch
-                } else {
-                    top + affine(LEGEND_SINK, l.size) + 2.0 * LINE_CENTER * k
-                };
-                for (r, row) in rows.iter().enumerate() {
-                    let mut x = w / 2.0 - total / 2.0 + shift;
-                    for (c, &i) in row.iter().enumerate() {
-                        legend_draw.push((&l.entries[i], x, first + r as f64 * pitch));
-                        x += column_width[c] + gap[i];
-                    }
-                }
-                if !l.overlay {
-                    let band = affine(LEGEND_BAND, l.size) + extra * (pitch - WRAP_SINK);
-                    if l.position == LegendPos::Bottom {
-                        bottom = bottom0 - band;
-                    } else {
-                        top += band;
-                    }
-                }
-            }
-            _ => {
-                let ew = widths.iter().copied().fold(0.0, f64::max);
-                let pitch = affine(LEGEND_PITCH, l.size);
-                let mid = (top + bottom0) / 2.0;
-                let first = mid - pitch * (l.entries.len() - 1) as f64 / 2.0;
-                let x = if l.position == LegendPos::Left {
-                    left0 - LEGEND_OVERHANG
-                } else {
-                    right0 + LEGEND_OVERHANG - ew
-                };
-                for (i, e) in l.entries.iter().enumerate() {
-                    legend_draw.push((e, x, first + pitch * i as f64 + LINE_CENTER * k));
-                }
-                if !l.overlay {
-                    if l.position == LegendPos::Left {
-                        left = x + ew + affine(LEGEND_GAP, l.size);
-                    } else {
-                        right = x - affine(LEGEND_GAP, l.size);
-                    }
-                }
-            }
-        }
-    }
-
-    match &t.body {
-        Body::Pie(pie) => {
-            let d = (right - left).min(bottom - top).max(0.0);
-            let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
-            draw_pie(painter, &frame, pie, cx, cy, d / 2.0);
-        }
-        Body::Axes(a) => {
-            let r = plot_rect(a, fonts, left, top, right, bottom);
-            if r.x1 > r.x0 && r.y1 > r.y0 {
-                if t.plot_fill.is_some() || t.plot_border.is_some() {
-                    painter.paths(
-                        place,
-                        vec![frame.rect(r.x0, r.y0, r.x1, r.y1)],
-                        t.plot_fill.as_ref(),
-                        t.plot_border.as_ref(),
-                    );
-                }
-                draw_axes(painter, &frame, a, r, fonts, &mut texts);
-            }
-        }
-        Body::Empty => {}
-    }
-
-    for (e, x, baseline) in &legend_draw {
-        let k = t.legend.as_ref().map_or(1.0, |l| l.size / LABEL_SIZE);
-        let (kw, gap) = key_width(&e.key, k);
-        let cy = baseline - LINE_CENTER * k;
-        match &e.key {
-            Key::Square(fill, stroke) => {
-                let s = KEY_SIZE * k;
-                painter.paths(
-                    place,
-                    vec![frame.rect(*x, cy - s / 2.0, x + s, cy + s / 2.0)],
-                    fill.as_ref(),
-                    stroke.as_ref(),
-                );
-            }
-            Key::Line(stroke, marker) => {
-                if let Some(s) = stroke {
-                    painter.paths(
-                        place,
-                        vec![frame.poly(&[(*x, cy), (x + kw, cy)], false)],
-                        None,
-                        Some(s),
-                    );
-                }
-                if let Some(m) = marker {
-                    draw_marker(painter, &frame, m, x + kw / 2.0, cy);
-                }
-            }
-            Key::Marker(marker) => {
-                if let Some(m) = marker {
-                    draw_marker(painter, &frame, m, x + kw / 2.0, cy);
-                }
-            }
-        }
-        texts.push((&e.label, x + kw + gap, *baseline));
-    }
-
-    let content: &mut Content = &mut painter.content;
-    content.save_state();
-    content.transform(place.matrix(painter.page_height));
-    for (label, x, baseline) in texts {
-        fonts.draw(content, label, x as f32, (h - baseline) as f32);
-    }
-    content.restore_state();
-}
-
-/// `a + b × size`.
-fn affine((a, b): (f64, f64), size: f64) -> f64 {
-    a + b * size
-}
-
-/// Where the plot goes inside `left`..`right`, `top`..`bottom`.
-fn plot_rect(a: &Axes, fonts: &dyn TextHost, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
-    let mut r = Rect {
-        x0: left,
-        y0: top,
-        x1: right,
-        y1: bottom,
-    };
-    // The vertical axis' labels, at the left.
-    if !a.y.labels.is_empty() {
-        let k = a.y.size / LABEL_SIZE;
-        let widest =
-            a.y.labels
-                .iter()
-                .map(|l| label_width(l, fonts))
-                .fold(0.0, f64::max);
-        r.x0 = r.x0.max(left - LABEL_OUTDENT + widest + LABEL_GAP * k);
-        if a.y.labels_on_edges() {
-            r.y0 += (HALF_LINE * a.y.size - TOP_REACH).max(0.0);
-        }
-    }
-    // The horizontal axis' labels, under the plot.
-    if !a.x.labels.is_empty() {
-        r.y1 -= affine(AXIS_BAND, a.x.size).max(0.0);
-        if a.x.labels_on_edges() {
-            let (first, last) = (a.x.labels.first(), a.x.labels.last());
-            let (first, last) = if a.x.reversed() {
-                (last, first)
-            } else {
-                (first, last)
-            };
-            if let Some(l) = first {
-                r.x0 = r.x0.max(left + label_width(l, fonts) / 2.0);
-            }
-            if let Some(l) = last {
-                r.x1 = r.x1.min(right - label_width(l, fonts) / 2.0);
-            }
-        }
-    }
-    r
-}
-
-/// Position along an axis spanning `from`..`to` (`from` is where the
-/// axis starts: left, or bottom).
-fn along(axis: &AxisPrep, from: f64, to: f64) -> impl Fn(f64) -> f64 + use<> {
-    let rev = axis.reversed();
-    move |f: f64| {
-        let f = if rev { 1.0 - f } else { f };
-        from + (to - from) * f
-    }
-}
-
-fn value_fraction(s: &Scale, v: f64) -> f64 {
-    if s.max > s.min {
-        (v - s.min) / (s.max - s.min)
-    } else {
-        0.0
-    }
-}
-
-fn draw_axes<'l>(
-    painter: &mut Painter,
-    frame: &Frame,
-    a: &'l Axes,
-    r: Rect,
-    fonts: &dyn TextHost,
-    texts: &mut Vec<(&'l Label, f64, f64)>,
-) {
-    let place = frame.place;
-    let xpos = along(&a.x, r.x0, r.x1);
-    let ypos = along(&a.y, r.y1, r.y0);
-    // Where each axis crosses the other: zero on a value axis, the start
-    // of a category one.
-    let cross = |axis: &AxisPrep| match &axis.scale {
-        AxisScale::Value(s) => value_fraction(s, 0f64.clamp(s.min, s.max)),
-        AxisScale::Category { .. } => 0.0,
-    };
-    let x_cross = cross(&a.x);
-    let y_cross = cross(&a.y);
-
-    // Gridlines: the vertical axis' run across, the horizontal one's up.
-    for (axis, vertical) in [(&a.x, false), (&a.y, true)] {
-        let Some(stroke) = &axis.gridlines else {
-            continue;
-        };
-        // The other axis' line runs where it crosses this one.
-        let (other, at) = if vertical {
-            (&a.x, y_cross)
-        } else {
-            (&a.y, x_cross)
-        };
-        let skip = other.line.as_ref().map(|_| at);
-        let fractions = tick_fractions(axis);
-        let mut paths = Vec::new();
-        for f in fractions {
-            if skip.is_some_and(|s| (s - f).abs() < 1e-9) {
-                continue;
-            }
-            paths.push(if vertical {
-                let y = ypos(f);
-                frame.poly(&[(r.x0, y), (r.x1, y)], false)
-            } else {
-                let x = xpos(f);
-                frame.poly(&[(x, r.y1), (x, r.y0)], false)
-            });
-        }
-        painter.paths(place, paths, None, Some(stroke));
-    }
-
-    // Filled series first.
-    for (plot, looks) in &a.plots {
-        match plot.kind {
-            PlotKind::Bar {
-                gap_width, overlap, ..
-            } => draw_bars(painter, frame, a, r, plot, looks, gap_width, overlap),
-            PlotKind::Area => draw_areas(painter, frame, a, r, plot, looks),
-            _ => {}
-        }
-    }
-
-    // Axis lines and tick marks.
-    for (axis, vertical) in [(&a.x, false), (&a.y, true)] {
-        let Some(stroke) = &axis.line else {
-            continue;
-        };
-        let (p0, p1) = if vertical {
-            let x = xpos(x_cross);
-            ((x, r.y1), (x, r.y0))
-        } else {
-            let y = ypos(y_cross);
-            ((r.x0, y), (r.x1, y))
-        };
-        let mut paths = vec![frame.poly(&[p0, p1], false)];
-        painter.paths(place, std::mem::take(&mut paths), None, Some(stroke));
-        let tick = axis.axis.map_or(TickMark::None, |a| a.major_tick);
-        let (inside, outside) = match tick {
-            TickMark::None => (0.0, 0.0),
-            TickMark::Inside => (TICK, 0.0),
-            TickMark::Outside => (0.0, TICK),
-            TickMark::Cross => (TICK, TICK),
-        };
-        if inside + outside > 0.0 {
-            for f in tick_marks(axis) {
-                paths.push(if vertical {
-                    let y = ypos(f);
-                    frame.poly(&[(p0.0 - outside, y), (p0.0 + inside, y)], false)
-                } else {
-                    let x = xpos(f);
-                    frame.poly(&[(x, p0.1 - inside), (x, p0.1 + outside)], false)
-                });
-            }
-            painter.paths(place, paths, None, Some(stroke));
-        }
-    }
-
-    // Lines and markers over the axes.
-    for (plot, looks) in &a.plots {
-        if matches!(plot.kind, PlotKind::Line { .. } | PlotKind::Scatter) {
-            draw_lines(painter, frame, a, r, plot, looks);
-        }
-    }
-
-    // Tick labels.
-    let label_at = |axis: &AxisPrep, i: usize, n: usize| -> f64 {
-        match &axis.scale {
-            AxisScale::Value(s) => value_fraction(s, s.value(i)),
-            AxisScale::Category { mid: true, .. } if n > 1 => i as f64 / (n - 1) as f64,
-            _ => (i as f64 + 0.5) / n.max(1) as f64,
-        }
-    };
-    let ky = a.y.size / LABEL_SIZE;
-    for (i, l) in a.y.labels.iter().enumerate() {
-        let y = ypos(label_at(&a.y, i, a.y.labels.len()));
-        let x = r.x0 - LABEL_GAP * ky - label_width(l, fonts);
-        texts.push((l, x, y + LINE_CENTER * ky));
-    }
-    let kx = a.x.size / LABEL_SIZE;
-    for (i, l) in a.x.labels.iter().enumerate() {
-        let x = xpos(label_at(&a.x, i, a.x.labels.len()));
-        texts.push((
-            l,
-            x - label_width(l, fonts) / 2.0,
-            r.y1 + AXIS_BASELINE * kx,
-        ));
-    }
-}
-
-/// Fractions along an axis where its gridlines go.
-fn tick_fractions(axis: &AxisPrep) -> Vec<f64> {
-    match &axis.scale {
-        AxisScale::Value(s) => (0..s.ticks())
-            .map(|i| value_fraction(s, s.value(i)))
-            .collect(),
-        AxisScale::Category { count, mid } => {
-            let n = *count;
-            if *mid {
-                (0..n)
-                    .map(|i| {
-                        if n > 1 {
-                            i as f64 / (n - 1) as f64
-                        } else {
-                            0.5
-                        }
-                    })
-                    .collect()
-            } else {
-                (0..=n).map(|i| i as f64 / n.max(1) as f64).collect()
-            }
-        }
-    }
-}
-
-/// Fractions where tick marks go: the gridlines' places.
-fn tick_marks(axis: &AxisPrep) -> Vec<f64> {
-    tick_fractions(axis)
-}
-
-/// A category's centre (or point, between gridlines) as a fraction.
-fn category_fraction(axis: &AxisPrep, i: usize) -> f64 {
-    match axis.scale {
-        AxisScale::Category { count, mid: true } if count > 1 => i as f64 / (count - 1) as f64,
-        AxisScale::Category { count, .. } => (i as f64 + 0.5) / count.max(1) as f64,
-        AxisScale::Value(_) => 0.0,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_bars(
-    painter: &mut Painter,
-    frame: &Frame,
-    a: &Axes,
-    r: Rect,
-    plot: &Plot,
-    looks: &[SeriesLook],
-    gap_width: f64,
-    overlap: f64,
-) {
-    let (cat, val) = if a.categories_vertical {
-        (&a.y, &a.x)
-    } else {
-        (&a.x, &a.y)
-    };
-    let AxisScale::Category { count, .. } = cat.scale else {
-        return;
-    };
-    let AxisScale::Value(scale) = &val.scale else {
-        return;
-    };
-    let (c0, c1) = if a.categories_vertical {
-        (r.y1, r.y0)
-    } else {
-        (r.x0, r.x1)
-    };
-    let (v0, v1) = if a.categories_vertical {
-        (r.x0, r.x1)
-    } else {
-        (r.y1, r.y0)
-    };
-    let vpos = along(val, v0, v1);
-    let band = (c1 - c0) / count.max(1) as f64;
-    let stacked = matches!(plot.grouping, Grouping::Stacked | Grouping::PercentStacked);
-    let n = if stacked {
-        1.0
-    } else {
-        plot.series.len().max(1) as f64
-    };
-    let ov = if stacked { 1.0 } else { overlap / 100.0 };
-    let gap = gap_width / 100.0;
-    let bar = band / (n - (n - 1.0) * ov + gap);
-    let base = value_fraction(scale, 0f64.clamp(scale.min, scale.max));
-    let mut pos = vec![0.0; count];
-    let mut neg = vec![0.0; count];
-    let totals: Vec<f64> = (0..count)
-        .map(|i| {
-            plot.series
-                .iter()
-                .map(|s| {
-                    s.values
-                        .numbers
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(0.0)
-                        .abs()
-                })
-                .sum()
-        })
-        .collect();
-    for (si, (s, look)) in plot.series.iter().zip(looks).enumerate() {
-        let mut paths = Vec::new();
-        let mut own = Vec::new();
-        for i in 0..count {
-            let Some(mut v) = s.values.numbers.get(i).copied().flatten() else {
-                continue;
-            };
-            if plot.grouping == Grouping::PercentStacked {
-                v = if totals[i] > 0.0 { v / totals[i] } else { 0.0 };
-            }
-            let (from, to) = if stacked {
-                let acc = if v >= 0.0 { &mut pos[i] } else { &mut neg[i] };
-                let from = *acc;
-                *acc += v;
-                (value_fraction(scale, from), value_fraction(scale, *acc))
-            } else {
-                (base, value_fraction(scale, v))
-            };
-            let slot = if stacked { 0.0 } else { si as f64 };
-            // Along the category axis, from its start.
-            let start = i as f64 * band + gap * bar / 2.0 + slot * (1.0 - ov) * bar;
-            let (s0, s1) = if cat.reversed() {
-                let total = c1 - c0;
-                (total - start - bar, total - start)
-            } else {
-                (start, start + bar)
-            };
-            let (b0, b1) = (c0 + s0, c0 + s1);
-            let (e0, e1) = (vpos(from.clamp(0.0, 1.0)), vpos(to.clamp(0.0, 1.0)));
-            let path = if a.categories_vertical {
-                frame.rect(e0, b0, e1, b1)
-            } else {
-                frame.rect(b0, e0, b1, e1)
-            };
-            match look.points.iter().find(|p| p.0 == i) {
-                Some(p) => own.push((path, p)),
-                None => paths.push(path),
-            }
-        }
-        painter.paths(frame.place, paths, look.fill.as_ref(), look.stroke.as_ref());
-        for (path, (_, fill, stroke)) in own {
-            painter.paths(frame.place, vec![path], fill.as_ref(), stroke.as_ref());
-        }
-    }
-}
-
-/// The points of each series along the categories, cumulative when
-/// stacked: (category fraction, value fraction) or None for a gap.
-fn series_points(plot: &Plot, a: &Axes, scale: &Scale) -> Vec<Vec<Option<(f64, f64)>>> {
-    let AxisScale::Category { count, .. } = a.x.scale else {
-        return Vec::new();
-    };
-    let stacked = matches!(plot.grouping, Grouping::Stacked | Grouping::PercentStacked);
-    let mut acc = vec![0.0; count];
-    let totals: Vec<f64> = (0..count)
-        .map(|i| {
-            plot.series
-                .iter()
-                .map(|s| s.values.numbers.get(i).copied().flatten().unwrap_or(0.0))
-                .sum()
-        })
-        .collect();
-    plot.series
-        .iter()
-        .map(|s| {
-            (0..count)
-                .map(|i| {
-                    let v = s.values.numbers.get(i).copied().flatten();
-                    let v = match (v, stacked) {
-                        (None, false) => return None,
-                        (v, true) => {
-                            acc[i] += v.unwrap_or(0.0);
-                            acc[i]
-                        }
-                        (Some(v), false) => v,
-                    };
-                    let v = if plot.grouping == Grouping::PercentStacked && totals[i] != 0.0 {
-                        v / totals[i]
-                    } else {
-                        v
-                    };
-                    Some((category_fraction(&a.x, i), value_fraction(scale, v)))
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn draw_areas(
-    painter: &mut Painter,
-    frame: &Frame,
-    a: &Axes,
-    r: Rect,
-    plot: &Plot,
-    looks: &[SeriesLook],
-) {
-    let AxisScale::Value(scale) = &a.y.scale else {
-        return;
-    };
-    let xpos = along(&a.x, r.x0, r.x1);
-    let ypos = along(&a.y, r.y1, r.y0);
-    let base = value_fraction(scale, 0f64.clamp(scale.min, scale.max));
-    let series = series_points(plot, a, scale);
-    let stacked = matches!(plot.grouping, Grouping::Stacked | Grouping::PercentStacked);
-    for (si, (pts, look)) in series.iter().zip(looks).enumerate() {
-        let top: Vec<(f64, f64)> = pts
-            .iter()
-            .map(|p| p.unwrap_or((0.0, base)))
-            .map(|(x, y)| (xpos(x), ypos(y.clamp(0.0, 1.0))))
-            .collect();
-        if top.is_empty() {
-            continue;
-        }
-        let below: Vec<(f64, f64)> = if stacked && si > 0 {
-            series[si - 1]
-                .iter()
-                .map(|p| p.unwrap_or((0.0, base)))
-                .map(|(x, y)| (xpos(x), ypos(y.clamp(0.0, 1.0))))
-                .rev()
-                .collect()
-        } else {
-            vec![(top[top.len() - 1].0, ypos(base)), (top[0].0, ypos(base))]
-        };
-        let mut poly = top;
-        poly.extend(below);
-        painter.paths(
-            frame.place,
-            vec![frame.poly(&poly, true)],
-            look.fill.as_ref(),
-            look.stroke.as_ref(),
-        );
-    }
-}
-
-fn draw_lines(
-    painter: &mut Painter,
-    frame: &Frame,
-    a: &Axes,
-    r: Rect,
-    plot: &Plot,
-    looks: &[SeriesLook],
-) {
-    let xpos = along(&a.x, r.x0, r.x1);
-    let ypos = along(&a.y, r.y1, r.y0);
-    let AxisScale::Value(yscale) = &a.y.scale else {
-        return;
-    };
-    let series: Vec<Vec<Option<(f64, f64)>>> = if matches!(plot.kind, PlotKind::Scatter) {
-        let AxisScale::Value(xscale) = &a.x.scale else {
-            return;
-        };
-        plot.series
-            .iter()
-            .map(|s| {
-                s.values
-                    .numbers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        v.map(|v| {
-                            (
-                                value_fraction(xscale, scatter_x(s, i)),
-                                value_fraction(yscale, v),
-                            )
-                        })
-                    })
-                    .collect()
-            })
-            .collect()
-    } else {
-        series_points(plot, a, yscale)
-    };
-    for (pts, look) in series.iter().zip(looks) {
-        let placed: Vec<Option<(f64, f64)>> = pts
-            .iter()
-            .map(|p| p.map(|(x, y)| (xpos(x), ypos(y))))
-            .collect();
-        if let Some(stroke) = &look.stroke {
-            let mut paths = Vec::new();
-            for run in placed.split(|p| p.is_none()) {
-                let run: Vec<(f64, f64)> = run.iter().flatten().copied().collect();
-                if run.len() > 1 {
-                    paths.push(frame.poly(&run, false));
-                }
-            }
-            painter.paths(frame.place, paths, None, Some(stroke));
-        }
-        if let Some(m) = &look.marker {
-            for (x, y) in placed.iter().flatten() {
-                draw_marker(painter, frame, m, *x, *y);
-            }
-        }
-    }
-}
-
-/// A pie, or a doughnut's rings: the series split the band between the
-/// hole and the edge evenly, the first innermost (probe-charts, xlsx).
-fn draw_pie(painter: &mut Painter, frame: &Frame, pie: &Pie, cx: f64, cy: f64, r: f64) {
-    if r <= 0.0 {
-        return;
-    }
-    let (first, hole) = match pie.plot.kind {
-        PlotKind::Pie { first_slice } => (first_slice, 0.0),
-        PlotKind::Doughnut { first_slice, hole } => (first_slice, hole / 100.0),
-        _ => (0.0, 0.0),
-    };
-    let n = pie.rings.len().max(1) as f64;
-    for (k, ring) in pie.rings.iter().enumerate() {
-        let inner = r * (hole + (1.0 - hole) * k as f64 / n);
-        let outer = r * (hole + (1.0 - hole) * (k + 1) as f64 / n);
-        draw_ring(painter, frame, ring, (cx, cy), (inner, outer), first);
-    }
-}
-
-fn draw_ring(
-    painter: &mut Painter,
-    frame: &Frame,
-    slices: &[Slice],
-    (cx, cy): (f64, f64),
-    (inner, r): (f64, f64),
-    first: f64,
-) {
-    let total: f64 = slices.iter().map(|s| s.0).sum();
-    if total <= 0.0 || r <= 0.0 {
-        return;
-    }
-    let mut a0 = first;
-    for (v, fill, stroke) in slices {
-        let sweep = 360.0 * v / total;
-        if sweep <= 0.0 {
-            continue;
-        }
-        let a1 = a0 + sweep;
-        let mut path = Vec::new();
-        if inner > 0.0 {
-            path.extend(frame.arc(cx, cy, r, a0, a1, true));
-            path.extend(frame.arc(cx, cy, inner, a1, a0, false));
-        } else if sweep >= 360.0 {
-            path.extend(frame.circle(cx, cy, r));
-        } else {
-            let (x, y) = frame.pt(cx, cy);
-            path.push(Cmd::MoveTo(x, y));
-            path.extend(frame.arc(cx, cy, r, a0, a1, false));
-        }
-        path.push(Cmd::Close);
-        painter.paths(frame.place, vec![path], fill.as_ref(), stroke.as_ref());
-        a0 = a1;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn scale(lo: f64, hi: f64) -> (f64, f64, f64) {
+        auto_scale(lo, hi, None, (false, 0.05), &|_, _| true)
+    }
+
     #[test]
     fn automatic_scales_as_powerpoint() {
         // probe-charts: maxima 5, 12.3 (stacked), 32, 3.2 and 2.6.
-        assert_eq!(auto_scale(2.0, 5.0, None, false), (0.0, 6.0, 1.0));
-        assert_eq!(auto_scale(0.0, 12.3, None, false), (0.0, 14.0, 2.0));
-        assert_eq!(auto_scale(12.0, 32.0, None, false), (0.0, 35.0, 5.0));
-        assert_eq!(auto_scale(0.8, 3.2, None, false), (0.0, 3.5, 0.5));
-        assert_eq!(auto_scale(0.7, 2.6, None, false), (0.0, 3.0, 0.5));
-        assert_eq!(auto_scale(0.0, 0.0, None, false).1, 1.0);
-        let (min, max, step) = auto_scale(-4.0, 2.0, None, false);
+        assert_eq!(scale(2.0, 5.0), (0.0, 6.0, 1.0));
+        assert_eq!(scale(0.0, 12.3), (0.0, 14.0, 2.0));
+        assert_eq!(scale(12.0, 32.0), (0.0, 35.0, 5.0));
+        assert_eq!(scale(0.8, 3.2), (0.0, 3.5, 0.5));
+        assert_eq!(scale(0.7, 2.6), (0.0, 3.0, 0.5));
+        assert_eq!(scale(0.0, 0.0).1, 1.0);
+        let (min, max, step) = scale(-4.0, 2.0);
         assert!(min < -4.0 && max > 2.0 && step > 0.0);
     }
 
@@ -1990,7 +1571,7 @@ mod tests {
             (-1e308, 1e308),
             (5e15, 5e15 + 1.0),
         ] {
-            let (min, max, step) = auto_scale(lo, hi, None, false);
+            let (min, max, step) = scale(lo, hi);
             assert!(
                 min.is_finite() && max.is_finite() && step > 0.0,
                 "{lo} {hi}"
@@ -2008,5 +1589,38 @@ mod tests {
         assert_eq!(format_number(0.1 + 0.2, "General", false), "0,3");
         assert_eq!(format_number(37261.0, "m/d/yyyy", false), "05/01/2002");
         assert_eq!(format_number(0.25, "0%", false), "25%");
+    }
+
+    #[test]
+    fn steps_leave_a_line_between_labels() {
+        // probe-chart-details' data in charts 110 to 200 pt high.
+        for (height, step) in [(42.5, 5.0), (62.5, 2.0), (82.5, 2.0), (102.5, 1.0)] {
+            let fits = |_: f64, n: f64| height / n >= 14.61;
+            assert_eq!(auto_scale(0.0, 5.0, None, (false, 0.05), &fits).2, step);
+        }
+    }
+
+    #[test]
+    fn logarithmic_scales_take_whole_powers() {
+        let s = log_scale(1.8, 430.0, None, 10.0);
+        assert_eq!((s.min, s.max), (1.0, 1000.0));
+        assert_eq!(s.ticks.len(), 4);
+        assert!((value_fraction(&s, 10.0) - 1.0 / 3.0).abs() < 1e-9);
+        for (lo, hi) in [(-1.0, -5.0), (0.0, 0.0), (1e-300, 1e100)] {
+            let s = log_scale(lo, hi, None, 10.0);
+            assert!(s.max > s.min && s.min > 0.0 && s.ticks.len() > 1);
+        }
+    }
+
+    #[test]
+    fn percentages_make_a_hundred() {
+        let shares = |v: &[f64]| -> Vec<i32> {
+            let v: Vec<_> = v.iter().map(|v| Some(*v)).collect();
+            let shares = super::shares(&v, 0);
+            shares.iter().map(|v| (v * 100.0).round() as i32).collect()
+        };
+        assert_eq!(shares(&[8.2, 3.2, 1.4, 1.2]), [58, 23, 10, 9]);
+        assert_eq!(shares(&[1.0, 1.0, 1.0]), [34, 33, 33]);
+        assert_eq!(shares(&[0.0, 0.0]), [0, 0]);
     }
 }

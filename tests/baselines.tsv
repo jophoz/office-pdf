@@ -2,6 +2,7 @@
 pptx/corpus-features	10	0.9870	0.9889
 pptx/probe-advance-grid	1	0.7736	0.8710
 pptx/probe-backgrounds	11	0.9973	0.9965
+pptx/probe-chart-details	38	0.9707	0.9858
 pptx/probe-charts	9	0.9883	0.9944
 pptx/probe-east-asian-font	2	0.7353	0.8562
 pptx/probe-effects	4	0.9919	0.9971

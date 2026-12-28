@@ -233,11 +233,15 @@ de gradiente.
     empilhadas, 100 %), linhas com marcadores, áreas, dispersão, pizza e
     rosca, com grade, linhas de eixo, marcas, rótulos (números e datas
     pelo `xlsx::numfmt` em pt-BR), legenda e título automático
-    (`docs/MEASUREMENTS.md`, "Gráficos"). Ficou de fora: leiaute manual
-    (`c:manualLayout`), títulos de eixo, rótulos de dados, eixos
-    secundários, escala logarítmica, 3-D, rótulos girados ou pulados,
-    legenda em várias linhas, linhas de tendência, barras de erro, linhas
-    suavizadas (saem retas) e o texto de gráfico sem `txPr` (10 pt, não
+    (`docs/MEASUREMENTS.md`, "Gráficos"). Também rótulos de dados, títulos de eixo, leiaute manual,
+    eixos secundários, escala logarítmica, rótulos quebrados, girados ou
+    pulados, linhas suavizadas, de tendência, de máximo e mínimo e de
+    projeção, barras de erro, radar, bolhas e tabela de dados
+    (`probe-chart-details`, "Detalhes dos gráficos"). Ficou de fora: 3-D
+    (sai plano), superfície, ações com barras de abertura e fechamento,
+    pizza de pizza, eixo de datas espaçado pela data, categorias de vários
+    níveis, o rótulo da unidade de exibição, linhas de chamada, a equação
+    da linha de tendência e o texto de gráfico sem `txPr` (10 pt, não
     medido).
 - [x] **P8 Robustez e testes**: a fronteira e os testes da seção
   Robustez acima; `office_pdf::convert` (e a CLI) converte PPTX

@@ -1751,6 +1751,77 @@ gráfico do `corpus-features` dá 0,9921. Os caminhos batem a 0,05 pt; o que
 sobra são as legendas (até 0,5 pt, larguras de texto) e a página de
 dispersão, quase vazia, onde qualquer meio ponto pesa.
 
+### Detalhes dos gráficos
+
+Caso `pptx/probe-chart-details`: 38 gráficos de 420 × 260 pt, um por
+slide, com o que um gráfico mostra além das séries, mais rascunhos com
+outros tamanhos, textos e números de categorias. L é o tamanho do texto, T
+o do título, e a linha de texto tem 1,2207 L; o centro da linha fica
+0,346 L acima da linha de base.
+
+- **Rótulos de dados**: a caixa é o texto mais 3 pt dos lados e 1,5 pt em
+  cima e embaixo, a 3 pt do que rotula: da ponta ou da base da barra
+  (`outEnd`, `inEnd`, `inBase`), ou do marcador (2,5 pt do ponto, também sem
+  marcador). Sem posição: fora da ponta nas agrupadas, no meio nas
+  empilhadas, à direita nas linhas e na dispersão, no meio do anel e da
+  área. O separador é "; "; categoria com porcentagem quebram a linha. O
+  leiaute de um rótulo é um deslocamento em frações do gráfico.
+- **Porcentagens**: arredondadas para somarem 100 (58,57, 22,86, 10 e
+  8,57 % saem 58, 23, 10 e 9).
+- **Pizza com rótulos**: fora da pizza, no melhor ajuste ou na rosca, o
+  raio cai para 0,875 R − 1,37, seja qual for o texto. `inEnd`: a caixa
+  para 3,3 pt antes da borda, na bissetriz da fatia; `outEnd`: a 0,05 R
+  depois dela; `ctr`: a meio raio. O melhor ajuste é `inEnd` se a caixa
+  cabe na fatia, senão `outEnd`.
+- **Títulos de eixo**: faixa de 9 + 1,221 T, como a do título, centrados na
+  plotagem; o vertical a −90°.
+- **Linhas suavizadas**: cúbicas pelos pontos com controles a um sexto da
+  corda entre os vizinhos, e a um terço do segmento nas pontas.
+- **Leiaute manual**: `inner` é a plotagem em frações do gráfico; `outer`,
+  a caixa com os rótulos, 6 pt para dentro à esquerda, em cima e embaixo.
+  O título e a legenda movidos continuam ocupando a faixa deles. O modo
+  `factor` desloca a partir do lugar automático.
+- **Eixo secundário**: rótulos à direita, a 11,06 pt da plotagem, com
+  escala própria; as barras dele saem por cima, com a própria largura.
+- **Legenda com linhas**: havendo uma chave de linha, as quadradas ficam
+  com 19,2 pt de largura; com uma linha de tendência, todas têm 25,2 pt, o
+  texto a 2,8 pt e 15,47 pt entre entradas.
+- **Escala logarítmica**: potências inteiras da base, a partir de 1 ou da
+  potência abaixo do menor valor; as barras começam no mínimo.
+- **Passo do eixo**: até 10 intervalos, cada um com pelo menos uma linha
+  de texto de altura no eixo vertical; no horizontal, com o rótulo e mais
+  ~2 L.
+- **Linhas de tendência**: mínimos quadrados sobre 1, 2, 3 … (na dispersão,
+  sobre o x), por cima dos eixos; a média móvel passa pelo centro das
+  barras da série. **Barras de erro**: por cima das barras e sob as linhas
+  de eixo, com remates de 4,5 pt.
+- **Categorias que não cabem**: quebram nos espaços e hifens se cada
+  palavra (a com hífen conta inteira) cabe na faixa da categoria e as
+  linhas ficam em até ~0,35 da altura do gráfico; senão giram a −45° se
+  0,7071 da faixa comporta uma linha, senão a −90°, e aí sai um rótulo a
+  cada tantos quantos se tocariam. Uma linha a mais soma 1,2207 L à faixa do
+  eixo; giradas, ela é 0,638 L + a altura do texto girado − 4,5. O rótulo
+  girado mais longo empurra a plotagem para a direita e termina em "..."
+  quando passa de ~0,4 da altura.
+- **Cruzamento**: os rótulos ficam junto do eixo onde ele cruza o outro,
+  sem reservar faixa no meio da plotagem; `low` e `high` os levam às
+  bordas, e a escala invertida, ao lado oposto (linha de base 1,0117 L
+  acima da plotagem).
+- **Grade secundária**: a cada quinto do passo, sob a principal. **Linhas
+  de máximo e mínimo** e **de projeção**: por cima das séries.
+- **Radar**: centrado na largura do gráfico; anéis poligonais nas marcas,
+  sem raios; os rótulos a 3,7 pt do vértice.
+- **Bolhas**: a maior tem diâmetro de 7,16 + 0,2308 do menor lado da
+  plotagem e a área das outras segue o tamanho; a escala ganha 25 % da
+  faixa de cada lado.
+- **Tabela de dados**: sai 6 pt da margem, cabeçalho de 18,41 pt e linhas
+  de 17,98 pt (L 11,97), com a chave antes do nome.
+
+Conversor: Jaccard 0,9707 e SSIM 0,9858. Não medidos: os nomes das linhas
+de tendência polinomial, de potência e de média móvel, e o melhor ajuste
+com linhas de chamada. A legenda à direita com muitas linhas de tendência
+sai mais espaçada no Office, que corta as que não cabem.
+
 ## Gráficos no Excel
 
 Caso `xlsx/probe-charts`: onze planilhas com os dados em A1:D5 e um

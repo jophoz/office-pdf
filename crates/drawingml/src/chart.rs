@@ -15,6 +15,8 @@ use crate::text::{RunProps, TextBody};
 const MAX_SERIES: usize = 256;
 /// The most points one series keeps.
 const MAX_POINTS: usize = 10_000;
+/// The largest value kept, so that sums and scales stay finite.
+const MAX_VALUE: f64 = 1e100;
 
 type Node<'a, 'i> = roxmltree::Node<'a, 'i>;
 
@@ -72,6 +74,211 @@ impl Look {
     }
 }
 
+/// `c:layout/c:manualLayout`: a place in fractions of the chart.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// `layoutTarget val="inner"`: the plot without its tick labels.
+    pub inner: bool,
+    /// Whether `x` and `y` count from the chart's corner (`edge`), else
+    /// from the automatic place (`factor`).
+    pub x_edge: bool,
+    pub y_edge: bool,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    /// The size, or with `wMode`/`hMode` `edge` the far side (already
+    /// taken off here).
+    pub w: Option<f64>,
+    pub h: Option<f64>,
+}
+
+impl Layout {
+    fn parse_in(parent: Node) -> Option<Self> {
+        let m = kid(kid(parent, "layout")?, "manualLayout")?;
+        let edge = |name| val(m, name) == Some("edge");
+        let num = |name| val_f64(m, name).map(|v| v.clamp(-10.0, 10.0));
+        let (x, y) = (num("x"), num("y"));
+        let size = |name, mode, from: Option<f64>| {
+            let v = num(name)?;
+            Some(if edge(mode) {
+                v - from.unwrap_or(0.0)
+            } else {
+                v
+            })
+            .filter(|v| *v > 0.0)
+        };
+        Some(Self {
+            inner: val(m, "layoutTarget") == Some("inner"),
+            x_edge: edge("xMode"),
+            y_edge: edge("yMode"),
+            x,
+            y,
+            w: size("w", "wMode", x),
+            h: size("h", "hMode", y),
+        })
+    }
+}
+
+/// The rotation a text body gives in degrees clockwise (`rot`, or `vert`);
+/// None where it leaves it to the chart (`rot="-60000000"`).
+fn rotation(text: Node) -> Option<f64> {
+    let body = kid(text, "bodyPr")?;
+    match body.attribute("vert") {
+        Some("vert270") => return Some(-90.0),
+        Some("vert" | "eaVert") => return Some(90.0),
+        _ => {}
+    }
+    let deg = body.attribute("rot")?.trim().parse::<f64>().ok()? / 60_000.0;
+    (deg.abs() <= 90.0).then_some(deg)
+}
+
+/// The rotation of a `c:txPr`.
+fn text_rotation(parent: Node) -> Option<f64> {
+    rotation(kid(parent, "txPr")?)
+}
+
+/// `c:dLbl`, or what `c:dLbls` says for every point.
+#[derive(Clone, Debug, Default)]
+pub struct DataLabel {
+    pub deleted: bool,
+    /// `c:dLblPos` (`outEnd`, `ctr`, `bestFit` …).
+    pub position: Option<String>,
+    pub value: Option<bool>,
+    pub category: Option<bool>,
+    pub series: Option<bool>,
+    pub percent: Option<bool>,
+    pub bubble_size: Option<bool>,
+    pub separator: Option<String>,
+    /// `c:numFmt`: the code and whether it follows the data's.
+    pub format: Option<(String, bool)>,
+    /// `c:tx/c:rich`: a text of its own.
+    pub rich: Option<TextBody>,
+    pub text: RunProps,
+    pub rotation: Option<f64>,
+    pub look: Look,
+    pub layout: Option<Layout>,
+}
+
+impl DataLabel {
+    fn parse(node: Node) -> Self {
+        Self {
+            deleted: val_bool(node, "delete").unwrap_or(false),
+            position: val(node, "dLblPos").map(String::from),
+            value: val_bool(node, "showVal"),
+            category: val_bool(node, "showCatName"),
+            series: val_bool(node, "showSerName"),
+            percent: val_bool(node, "showPercent"),
+            bubble_size: val_bool(node, "showBubbleSize"),
+            separator: kid(node, "separator").map(|s| s.text().unwrap_or("").to_string()),
+            format: number_format(node),
+            rich: kid(node, "tx")
+                .and_then(|t| kid(t, "rich"))
+                .map(TextBody::parse),
+            text: text_props(node),
+            rotation: text_rotation(node),
+            look: Look::parse_in(node),
+            layout: Layout::parse_in(node),
+        }
+    }
+}
+
+/// `c:dLbls`.
+#[derive(Clone, Debug, Default)]
+pub struct DataLabels {
+    pub all: DataLabel,
+    /// By point index.
+    pub points: Vec<(usize, DataLabel)>,
+}
+
+impl DataLabels {
+    fn parse(node: Node) -> Self {
+        Self {
+            all: DataLabel::parse(node),
+            points: kids(node, "dLbl")
+                .filter_map(|l| {
+                    let idx = val_f64(l, "idx").filter(|i| (0.0..MAX_POINTS as f64).contains(i))?;
+                    Some((idx as usize, DataLabel::parse(l)))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `c:numFmt`: the code and whether it follows the data's.
+fn number_format(node: Node) -> Option<(String, bool)> {
+    let f = kid(node, "numFmt")?;
+    let linked = !matches!(f.attribute("sourceLinked"), Some("0" | "false"));
+    Some((f.attribute("formatCode")?.to_string(), linked))
+}
+
+/// `c:trendline`.
+#[derive(Clone, Debug, Default)]
+pub struct Trendline {
+    /// `c:trendlineType` (`linear`, `exp`, `log`, `power`, `poly`,
+    /// `movingAvg`).
+    pub kind: String,
+    pub name: Option<String>,
+    pub order: usize,
+    pub period: usize,
+    /// How far it runs past the data, in categories (or x values).
+    pub forward: f64,
+    pub backward: f64,
+    pub intercept: Option<f64>,
+    pub look: Look,
+}
+
+impl Trendline {
+    fn parse(node: Node) -> Self {
+        let count = |name| val_f64(node, name).map_or(2, |v| v.clamp(2.0, 255.0) as usize);
+        let reach = |name| val_f64(node, name).unwrap_or(0.0).clamp(0.0, 1e6);
+        Self {
+            kind: val(node, "trendlineType").unwrap_or("linear").into(),
+            name: kid(node, "name").and_then(|n| n.text()).map(String::from),
+            order: count("order").min(6),
+            period: count("period"),
+            forward: reach("forward"),
+            backward: reach("backward"),
+            intercept: val_f64(node, "intercept"),
+            look: Look::parse_in(node),
+        }
+    }
+}
+
+/// `c:errBars`.
+#[derive(Clone, Debug, Default)]
+pub struct ErrorBars {
+    /// `errDir val="x"`: along x (scatter charts).
+    pub along_x: bool,
+    pub plus: bool,
+    pub minus: bool,
+    /// `c:errValType` (`fixedVal`, `percentage`, `stdDev`, `stdErr`,
+    /// `cust`).
+    pub kind: String,
+    pub no_cap: bool,
+    pub value: f64,
+    /// Of `cust`: each point's own.
+    pub plus_values: Values,
+    pub minus_values: Values,
+    pub look: Look,
+}
+
+impl ErrorBars {
+    fn parse(node: Node) -> Self {
+        let kind = val(node, "errBarType").unwrap_or("both");
+        let values = |name| kid(node, name).map(Values::parse).unwrap_or_default();
+        Self {
+            along_x: val(node, "errDir") == Some("x"),
+            plus: kind != "minus",
+            minus: kind != "plus",
+            kind: val(node, "errValType").unwrap_or("fixedVal").into(),
+            no_cap: val_bool(node, "noEndCap").unwrap_or(false),
+            value: val_f64(node, "val").unwrap_or(0.0),
+            plus_values: values("plus"),
+            minus_values: values("minus"),
+            look: Look::parse_in(node),
+        }
+    }
+}
+
 /// The run properties a `c:txPr` gives (its first paragraph's `a:defRPr`).
 fn text_props(parent: Node) -> RunProps {
     kid(parent, "txPr")
@@ -92,6 +299,9 @@ pub struct Title {
     pub text: RunProps,
     pub overlay: bool,
     pub look: Look,
+    /// Its own rotation, in degrees clockwise.
+    pub rotation: Option<f64>,
+    pub layout: Option<Layout>,
 }
 
 impl Title {
@@ -103,6 +313,11 @@ impl Title {
             text: text_props(node),
             overlay: val_bool(node, "overlay").unwrap_or(false),
             look: Look::parse_in(node),
+            rotation: match kid(node, "tx").and_then(|t| kid(t, "rich")) {
+                Some(rich) => rotation(rich),
+                None => text_rotation(node),
+            },
+            layout: Layout::parse_in(node),
         }
     }
 }
@@ -140,6 +355,17 @@ pub enum PlotKind {
     },
     /// `c:scatterChart`.
     Scatter,
+    /// `c:bubbleChart`: `scale` in percent; `by_width` sizes the diameter,
+    /// not the area.
+    Bubble {
+        scale: f64,
+        by_width: bool,
+    },
+    /// `c:radarChart`: `filled` for `radarStyle="filled"`.
+    Radar {
+        filled: bool,
+        markers: bool,
+    },
 }
 
 /// `c:marker` of a series.
@@ -207,7 +433,8 @@ impl Values {
                 numbers.resize(idx + 1, None);
             }
             text[idx] = Some(v.to_string());
-            numbers[idx] = v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            let number = v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+            numbers[idx] = number.map(|n| n.clamp(-MAX_VALUE, MAX_VALUE));
         }
         if !numeric {
             numbers.iter_mut().for_each(|n| *n = None);
@@ -241,7 +468,12 @@ pub struct Series {
     pub categories: Values,
     /// `c:val`, or `c:yVal` for a scatter chart.
     pub values: Values,
+    /// `c:bubbleSize`.
+    pub sizes: Values,
     pub smooth: bool,
+    pub labels: Option<DataLabels>,
+    pub trendlines: Vec<Trendline>,
+    pub error_bars: Vec<ErrorBars>,
 }
 
 impl Series {
@@ -275,7 +507,19 @@ impl Series {
                 .collect(),
             categories: values(["cat", "xVal"]),
             values: values(["val", "yVal"]),
+            sizes: kid(node, "bubbleSize")
+                .map(Values::parse)
+                .unwrap_or_default(),
             smooth: val_bool(node, "smooth").unwrap_or(false),
+            labels: kid(node, "dLbls").map(DataLabels::parse),
+            trendlines: kids(node, "trendline")
+                .take(MAX_SERIES)
+                .map(Trendline::parse)
+                .collect(),
+            error_bars: kids(node, "errBars")
+                .take(2)
+                .map(ErrorBars::parse)
+                .collect(),
         }
     }
 
@@ -294,6 +538,10 @@ pub struct Plot {
     pub series: Vec<Series>,
     /// `c:axId`: the axes it is drawn against.
     pub axes: Vec<u32>,
+    /// `c:dLbls`: of the series that have none of their own.
+    pub labels: Option<DataLabels>,
+    pub high_low: Option<Look>,
+    pub drop: Option<Look>,
 }
 
 impl Plot {
@@ -321,6 +569,16 @@ impl Plot {
                 hole: val_f64(node, "holeSize").unwrap_or(50.0).clamp(10.0, 90.0),
             },
             "scatterChart" => PlotKind::Scatter,
+            "bubbleChart" => PlotKind::Bubble {
+                scale: val_f64(node, "bubbleScale")
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 300.0),
+                by_width: val(node, "sizeRepresents") == Some("w"),
+            },
+            "radarChart" => PlotKind::Radar {
+                filled: val(node, "radarStyle") == Some("filled"),
+                markers: val(node, "radarStyle") == Some("marker"),
+            },
             _ => return None,
         };
         let grouping = match val(node, "grouping") {
@@ -344,6 +602,9 @@ impl Plot {
             axes: kids(node, "axId")
                 .filter_map(|a| a.attribute("val")?.trim().parse().ok())
                 .collect(),
+            labels: kid(node, "dLbls").map(DataLabels::parse),
+            high_low: kid(node, "hiLowLines").map(Look::parse_in),
+            drop: kid(node, "dropLines").map(Look::parse_in),
         })
     }
 }
@@ -376,13 +637,61 @@ impl Side {
     }
 }
 
-/// `c:majorTickMark`.
+/// `c:majorTickMark`, `c:minorTickMark`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TickMark {
     None,
     Inside,
     Outside,
     Cross,
+}
+
+/// Where an axis crosses the other one (`c:crosses`, `c:crossesAt`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Crossing {
+    #[default]
+    AutoZero,
+    Min,
+    Max,
+    At(f64),
+}
+
+/// `c:tickLblPos`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LabelPlace {
+    #[default]
+    NextTo,
+    Low,
+    High,
+}
+
+/// `c:dTable`.
+#[derive(Clone, Debug, Default)]
+pub struct DataTable {
+    pub horizontal: bool,
+    pub vertical: bool,
+    pub outline: bool,
+    pub keys: bool,
+    pub look: Look,
+    pub text: RunProps,
+}
+
+/// What `c:dispUnits` divides the labels by.
+fn display_unit(node: Node) -> Option<f64> {
+    let units = kid(node, "dispUnits")?;
+    let named = match val(units, "builtInUnit") {
+        Some("hundreds") => 1e2,
+        Some("thousands") => 1e3,
+        Some("tenThousands") => 1e4,
+        Some("hundredThousands") => 1e5,
+        Some("millions") => 1e6,
+        Some("tenMillions") => 1e7,
+        Some("hundredMillions") => 1e8,
+        Some("billions") => 1e9,
+        Some("trillions") => 1e12,
+        _ => val_f64(units, "custUnit")?,
+    };
+    (named > 0.0).then_some(named)
 }
 
 /// `c:catAx`, `c:dateAx`, `c:valAx` or `c:serAx`.
@@ -406,6 +715,20 @@ pub struct Axis {
     pub look: Look,
     pub text: RunProps,
     pub crosses_axis: Option<u32>,
+    pub crossing: Crossing,
+    pub label_place: LabelPlace,
+    /// The labels' own rotation, in degrees clockwise.
+    pub rotation: Option<f64>,
+    pub title: Option<Title>,
+    /// `c:scaling/c:logBase`.
+    pub log_base: Option<f64>,
+    pub minor_unit: Option<f64>,
+    pub minor_gridlines: Option<Look>,
+    pub minor_tick: TickMark,
+    /// `c:dispUnits`: what the labels are divided by.
+    pub display_unit: Option<f64>,
+    /// `c:tickLblSkip`.
+    pub label_skip: Option<usize>,
     /// `c:crossBetween val="midCat"`: categories sit on the gridlines.
     pub mid_category: bool,
 }
@@ -421,6 +744,13 @@ impl Axis {
         };
         let scaling = kid(node, "scaling");
         let scale = |name| scaling.and_then(|s| val_f64(s, name));
+        let tick = |name, default| match val(node, name) {
+            Some("none") => TickMark::None,
+            Some("in") => TickMark::Inside,
+            Some("out") => TickMark::Outside,
+            Some("cross") => TickMark::Cross,
+            _ => default,
+        };
         Some(Self {
             id: val(node, "axId")?.parse().ok()?,
             kind,
@@ -430,18 +760,30 @@ impl Axis {
             min: scale("min"),
             max: scale("max"),
             major_unit: val_f64(node, "majorUnit").filter(|u| *u > 0.0),
-            format: kid(node, "numFmt").and_then(|f| {
-                let code = f.attribute("formatCode")?.to_string();
-                let linked = !matches!(f.attribute("sourceLinked"), Some("0" | "false"));
-                Some((code, linked))
-            }),
+            format: number_format(node),
             gridlines: kid(node, "majorGridlines").map(Look::parse_in),
-            major_tick: match val(node, "majorTickMark") {
-                Some("none") => TickMark::None,
-                Some("in") => TickMark::Inside,
-                Some("cross") => TickMark::Cross,
-                _ => TickMark::Outside,
+            major_tick: tick("majorTickMark", TickMark::Outside),
+            crossing: match (val(node, "crosses"), val_f64(node, "crossesAt")) {
+                (_, Some(at)) => Crossing::At(at),
+                (Some("min"), _) => Crossing::Min,
+                (Some("max"), _) => Crossing::Max,
+                _ => Crossing::AutoZero,
             },
+            label_place: match val(node, "tickLblPos") {
+                Some("low") => LabelPlace::Low,
+                Some("high") => LabelPlace::High,
+                _ => LabelPlace::NextTo,
+            },
+            rotation: text_rotation(node),
+            title: kid(node, "title").map(Title::parse),
+            log_base: scale("logBase").filter(|b| (2.0..=1000.0).contains(b)),
+            minor_unit: val_f64(node, "minorUnit").filter(|u| *u > 0.0),
+            minor_gridlines: kid(node, "minorGridlines").map(Look::parse_in),
+            minor_tick: tick("minorTickMark", TickMark::None),
+            display_unit: display_unit(node),
+            label_skip: val_f64(node, "tickLblSkip")
+                .filter(|s| *s >= 1.0)
+                .map(|s| s.min(MAX_POINTS as f64) as usize),
             labels: val(node, "tickLblPos") != Some("none"),
             look: Look::parse_in(node),
             text: text_props(node),
@@ -467,6 +809,9 @@ pub struct Legend {
     pub overlay: bool,
     pub text: RunProps,
     pub look: Look,
+    /// `c:legendEntry` with `c:delete`: the entries left out.
+    pub hidden: Vec<usize>,
+    pub layout: Option<Layout>,
 }
 
 impl Legend {
@@ -482,6 +827,11 @@ impl Legend {
             overlay: val_bool(node, "overlay").unwrap_or(false),
             text: text_props(node),
             look: Look::parse_in(node),
+            hidden: kids(node, "legendEntry")
+                .filter(|e| val_bool(*e, "delete") == Some(true))
+                .filter_map(|e| val(e, "idx")?.parse().ok())
+                .collect(),
+            layout: Layout::parse_in(node),
         }
     }
 }
@@ -496,6 +846,11 @@ pub struct ChartSpace {
     pub plots: Vec<Plot>,
     pub axes: Vec<Axis>,
     pub legend: Option<Legend>,
+    /// `c:plotArea/c:layout`.
+    pub plot_layout: Option<Layout>,
+    pub data_table: Option<DataTable>,
+    /// `c:dispBlanksAs`: `gap`, `span` or `zero`.
+    pub blanks: Option<String>,
     /// `c:plotArea/c:spPr`.
     pub plot_look: Look,
     /// `c:chartSpace/c:spPr`.
@@ -528,6 +883,19 @@ impl ChartSpace {
                 .filter_map(Axis::parse)
                 .collect(),
             legend: chart.and_then(|c| kid(c, "legend")).map(Legend::parse),
+            plot_layout: plot_area.and_then(Layout::parse_in),
+            data_table: plot_area.and_then(|p| kid(p, "dTable")).map(|t| {
+                let shows = |name| val_bool(t, name).unwrap_or(false);
+                DataTable {
+                    horizontal: shows("showHorzBorder"),
+                    vertical: shows("showVertBorder"),
+                    outline: shows("showOutline"),
+                    keys: shows("showKeys"),
+                    look: Look::parse_in(t),
+                    text: text_props(t),
+                }
+            }),
+            blanks: chart.and_then(|c| val(c, "dispBlanksAs")).map(String::from),
             plot_look: plot_area.map(Look::parse_in).unwrap_or_default(),
             look: Look::parse_in(root),
             text: text_props(root),
