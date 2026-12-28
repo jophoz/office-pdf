@@ -315,9 +315,9 @@ de gradiente.
   o tamanho exato do `shrinkToFit` (o modelo erra 1 a 2 px de ppem em
   5 de 13 casos; MEASUREMENTS, "Ajustar, preencher e centralizar"), com
   rich text de tamanhos diferentes e girado (não medidos); `fill` com
-  quebra e em mesclagens (não medidos); a linha de base que sobe 8 px numa
-  linha com borda média embaixo, e quanto com a grossa (MEASUREMENTS,
-  "Títulos de linha e coluna"); a linha de grade sob texto que transborda (não medido);
+  quebra e em mesclagens (não medidos); a linha de base com bordas largas no
+  formato da linha ou da coluna inteira e com texto girado (não medido); a
+  linha de grade sob texto que transborda (não medido);
   o conflito entre bordas definidas nos dois lados (o Excel não grava);
   a borda de baixo de uma linha na página anterior, num corte entre
   linhas (na vertical, o Excel só desenha as bordas das células que
@@ -331,8 +331,8 @@ de gradiente.
   passa dela usa as larguras sem arredondar à escala; imagens não se
   repetem nos títulos de impressão (não medido).
 - `xlsx_pdf::page` e `headfoot`, a medir: a linha de base em escala no
-  alto e no meio da célula e com fontes maiores que a Normal (embaixo, com
-  a Normal, está medida: MEASUREMENTS, "Desenho das células"); a primeira página diferente só foi vista na
+  alto (a 50 %, o Excel fica 2 px mais baixo) e no meio da célula (embaixo
+  está medida: MEASUREMENTS, "Desenho das células"); a primeira página diferente só foi vista na
   página 1 do trabalho (falta separar "página 1 do trabalho" de "`&P` = 1");
   `&P` numa planilha depois de outra com `firstPageNumber`; a seção central
   com margens assimétricas; o tamanho padrão do cabeçalho com uma fonte

@@ -329,6 +329,21 @@ impl Grid {
         (line * lines.max(1) as f32).round() * 72.0 / self.screen_dpi
     }
 
+    /// How far over the row's bottom edge `font` (at its size) puts a
+    /// bottom-aligned baseline, in printer pixels at 100 %. The Normal
+    /// font's is its GDI descent and the row padding less a pixel (Calibri
+    /// 11 and Times New Roman 14: 25 + 7 and 28 + 7). Other fonts' is in
+    /// proportion to their descent on screen: Excel keeps it there, as
+    /// `dyDescent`, 0.05 for each screen pixel of the descent and one more.
+    /// Calibri 14 to 60 under Calibri 11: 37, 54, 76, 103 and 153
+    /// (docs/MEASUREMENTS.md, "Desenho das células").
+    pub fn baseline_descent(&self, font: &FontMetrics) -> f32 {
+        let on_screen = |f: &FontMetrics| (f.ascent_descent(self.screen_dpi).1 + 1) as f32;
+        let normal = (self.normal.ascent_descent(PRINT_DPI).1 + PRINT_ROW_PADDING) as f32;
+        // To the nearest pixel, a half down (Calibri 40: 103.5 prints 103).
+        (normal * on_screen(font) / on_screen(&self.normal) - 1.5).ceil()
+    }
+
     /// The workbook's Normal font, at its size.
     pub fn normal(&self) -> &FontMetrics {
         &self.normal
@@ -379,6 +394,26 @@ mod tests {
             (arial.max_digit_width(120.0), arial.max_digit_width(600.0)),
             (9, 46)
         );
+    }
+
+    #[test]
+    fn baselines_follow_the_screen_descent() {
+        // Win descents 0.2686 (Calibri) and Arial's 0.2119, at 120 dpi.
+        let calibri = FontMetrics {
+            ascent: 0.952,
+            descent: 0.2686,
+            ext_leading: 0.0,
+            ..FontMetrics::arial(11.0)
+        };
+        let grid = Grid::new(calibri.clone(), &SheetFormat::default(), 120.0);
+        let at = |f: &FontMetrics, size| grid.baseline_descent(&f.with_size(size));
+        let sizes = [11.0, 14.0, 20.0, 28.0, 40.0, 60.0];
+        assert_eq!(
+            sizes.map(|s| at(&calibri, s)),
+            [32.0, 37.0, 54.0, 76.0, 103.0, 153.0]
+        );
+        let arial = FontMetrics::arial(11.0);
+        assert_eq!([14.0, 20.0].map(|s| at(&arial, s)), [32.0, 43.0]);
     }
 
     #[test]

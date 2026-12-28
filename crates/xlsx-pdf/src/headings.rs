@@ -10,8 +10,8 @@ use text_layout::{Align, BreakRules, ParagraphStyle, Span, draw_paragraph, layou
 use crate::grid::{FontMetrics, PRINT_DPI};
 use crate::page::{Page, Sizes};
 use crate::render::{
-    Fonts, TextStyle, advance_grid, bottom_floor, external_leading, italic_overhang, line_box,
-    place_on_pixels, set_fill, text_pad,
+    Fonts, LINE_PADDING, TextStyle, advance_grid, external_leading, italic_overhang, line_box,
+    place_on_pixels, row_baseline, set_fill, text_pad,
 };
 
 const PX: f32 = 72.0 / PRINT_DPI;
@@ -35,8 +35,8 @@ pub fn size(normal: &FontMetrics, scale: f32, last_row: u32) -> (f32, f32) {
         .max_digit_width(PRINT_DPI) as f32
         * PX;
     let width = digits as f32 * digit + 2.0 * text_pad(normal, normal.size, scale) * scale;
-    let (line, _) = line_box(normal, normal.size, scale);
-    (width, (line.ascent + line.descent) * scale)
+    let line = normal.with_size(normal.size * scale).text_height(PRINT_DPI) as f32;
+    (width, (line + LINE_PADDING) * PX)
 }
 
 /// A column's letters: A to Z, AA …
@@ -50,7 +50,8 @@ fn letters(col: u32) -> String {
     out.iter().rev().collect()
 }
 
-/// Draw the headings of `page` in the Normal font `style`. The cells go
+/// Draw the headings of `page` in the Normal font `style`, the numbers
+/// raised by their rows' `lift` ([`crate::render::lifted_rows`]). The cells go
 /// over them: a border on the first cells' edge covers the headings' line.
 pub(crate) fn draw(
     content: &mut Content,
@@ -59,6 +60,7 @@ pub(crate) fn draw(
     fonts: &Fonts,
     style: &TextStyle,
     normal: &FontMetrics,
+    lift: impl Fn(u32) -> f32,
 ) {
     let (width, height) = page.headings;
     let Some(first) = page.blocks.first() else {
@@ -115,7 +117,7 @@ pub(crate) fn draw(
     let (_, metrics) = fonts.get(&style.key);
     let pad = text_pad(metrics, style.size, s);
     let top = -height + TOP_PX * px + external_leading(metrics, style.size, s);
-    let mut text = |text: &str, (x, y, w, h): (f32, f32, f32, f32), column: bool| {
+    let mut text = |text: &str, (x, y, w, h): (f32, f32, f32, f32), row: Option<u32>| {
         let spans: Vec<Span> = fonts
             .pieces(text, &style.key)
             .into_iter()
@@ -127,7 +129,7 @@ pub(crate) fn draw(
                     advance_grid: Some(advance_grid(s)),
                     device_widths: fonts.device_widths(font, style.size * s),
                     overhang: italic_overhang(metrics, style.size, s),
-                    line_box: line_box(metrics, style.size, s).0,
+                    line_box: line_box(metrics, style.size, style.nominal, s).0,
                     ..Span::new(t, font, style.size)
                 }
             })
@@ -145,10 +147,9 @@ pub(crate) fn draw(
         };
         // The letters hang from the top; the numbers sit at the row's
         // bottom, as its cells' text does.
-        let top = if column {
-            top
-        } else {
-            y + h - bottom_floor(normal, s) - baseline
+        let top = match row {
+            None => top,
+            Some(r) => y + h - row_baseline(normal, 0.0, lift(r), s) - baseline,
         };
         content.save_state();
         content.rect(x + half, y + half, (w - line).max(0.0), (h - line).max(0.0));
@@ -159,10 +160,10 @@ pub(crate) fn draw(
         content.restore_state();
     };
     for &(r, y, h) in &rows {
-        text(&(r + 1).to_string(), (-width, y, width, h), false);
+        text(&(r + 1).to_string(), (-width, y, width, h), Some(r));
     }
     for &(c, x, w) in &cols {
-        text(&letters(c), (x, -height, w, height), true);
+        text(&letters(c), (x, -height, w, height), None);
     }
     content.restore_state();
 }

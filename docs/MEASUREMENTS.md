@@ -604,18 +604,17 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
     linha de base com o "Ag" de 20 pt). Para fontes do tamanho da Normal
     ou menores, ela fica a descendente da Normal + 7 (o padding da linha
     menos 1): 25 + 7 = 32 com Calibri 11 e 28 + 7 = 35 com Times 14,
-    qualquer que seja a fonte da célula. Acima disso não achamos a regra.
-    Pixels acima da divisa com a Normal Calibri: Calibri 32, 32, 37, 54,
-    76, 103, 153; Arial 32, 32, 32, 43, 59, 87, 131 (8, 11, 14, 20, 28, 40
-    e 60 pt; iguais em linhas fixas e automáticas). Com a Normal Times:
-    Calibri 35, 35, 35, 50, 71, 97, 143; Arial 35, 35, 35, 40, 55, 81, 122.
-    O `x14ac:dyDescent` gravado em cada linha depende só da fonte da célula,
-    com piso no valor da Normal (Calibri 0,3, 0,3, 0,35, 0,5, 0,7, 0,95,
-    1,4; Arial 0,3 até 14 pt, 0,4, 0,55, 0,8, 1,2). A posição segue o
-    atributo, cerca de 110·dy − 1 px com a Normal Calibri e 103·dy − 1,5
-    com a Times, mas nenhuma medida da Normal explica a razão entre as
-    duas inclinações. Usamos o piso da Normal e, acima dele, descendente +
-    entrelinha externa + 7 da fonte da célula (erro de até 1,4 pt).
+    qualquer que seja a fonte da célula. Com as outras fontes, segue o
+    descendente delas **na tela** (a 120 dpi aqui), em proporção ao da
+    Normal: `d = (dN + 1)·(desc + 1)/(descN + 1) − 1`, com dN o da Normal.
+    É o `x14ac:dyDescent` de cada linha, 0,05 por pixel de `desc + 1`. A
+    entrelinha externa não conta. Pixels acima da divisa com a Normal
+    Calibri: Calibri 32, 32, 37, 54, 76, 103, 153; Arial 32, 32, 32, 43, 59,
+    87, 131 (8, 11, 14, 20, 28, 40 e 60 pt; iguais em linhas fixas e
+    automáticas). Com a Normal Times: Calibri 35, 35, 35, 50, 71, 97, 143;
+    Arial 35, 35, 35, 40, 55, 81, 122. A regra acerta todas a até 1 px,
+    menos a Arial 60 (6 px: o Excel grava um descendente de 23 px, a VDMX
+    diz 22).
     **Em escala**, essa distância de 100 % (d) vale a partir de 4 px abaixo
     da divisa, escalada, menos os 4 px: `(d + 4)·escala − 4`. Calibri 11
     como Normal: 32, 21, 19 a 20 e 14 px a 100, 70, 64 e 50 %
@@ -623,8 +622,23 @@ preenchimentos, estilos de borda, bordas vizinhas e mesclagem. Ler com
     `probe-center`); o descendente da fonte na escala + 7 daria 24, 23 e
     19. O `probe-number-formats` (45 %) passou de 0,72 pt de erro para
     0,01;
-  - **linhas quebradas**: o passo é a linha padrão impressa da fonte
-    (15,24 pt em Aptos Narrow 11).
+  - **com quebra de texto** (`xlsx/probe-border-baseline`: 1 a 3 linhas em
+    8, 11, 14 e 20 pt a 100, 70 e 50 %): o passo é a linha padrão impressa
+    da fonte (15,24 pt em Aptos Narrow 11), a de 100 % vezes a escala em
+    pixels inteiros (Calibri 11: 121, 85, 61). Embaixo, a última linha fica
+    a `2d − (descendente da própria fonte + 4)` da divisa, com d a linha de
+    base da linha da planilha (3 px acima dela com tudo em Calibri 11, 25
+    com um texto de 20 pt ao lado). O texto com quebra também conta em d;
+  - **bordas** (`xlsx/probe-border-baseline`): uma borda média, grossa,
+    dupla, de traços médios ou inclinada embaixo de qualquer célula sobe d
+    em **8 px** (vezes a escala) na linha inteira, e o texto com quebra em
+    16. A largura não importa. Vale também numa célula vazia, em coluna
+    oculta, fora da área de impressão e como borda de cima da linha
+    seguinte; as finas, pontilhadas e as laterais não mexem em nada. As
+    bordas do estilo de uma tabela não contam (`xlsx/probe-tables`). Texto
+    no alto e no meio não muda, nem a célula mesclada que começa numa linha
+    sem a borda. Não medido: bordas do formato da linha ou da coluna inteira
+    e texto girado.
 
   Ascendente e descendente vêm da VDMX quando a fonte tem uma, como no GDI.
 - **Transbordo**: texto sem quebra avança pelas vizinhas vazias (à direita,
@@ -719,10 +733,8 @@ pixels de 600 dpi:
   página, também com títulos de impressão, e por cima das formas.
 - As posições de texto conferem a 0,02 pt (0,13 com a Arial 14, 1 px na
   vertical: o Excel usa 25 px de descendente e a VDMX diz 26; 0,07 na
-  página centralizada). Exceção: a borda **média** embaixo de uma célula
-  sobe em 8 px a linha de base da linha inteira, inclusive o número e as
-  células sem borda (também em `probe-print-gridlines`, "Bordas"); ainda
-  não fazemos isso, e a borda grossa não foi medida.
+  página centralizada). O número sobe com a linha de base da
+  linha quando ela tem uma borda larga embaixo ("Desenho das células").
 - Não medido: Normal em negrito ou colorida, colunas mais estreitas que as
   letras e várias áreas de impressão com números de dígitos diferentes.
 
