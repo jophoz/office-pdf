@@ -62,6 +62,7 @@ pub(crate) fn prepare<'t>(
             text::prepare(&resolved, env).in_cell(
                 std::array::from_fn(|i| insets[i].unwrap_or(DEFAULT_MARGINS[i])),
                 c.cell.props.anchor.unwrap_or(Anchor::Top),
+                c.cell.props.vertical.as_deref(),
             )
         })
         .collect();
@@ -271,7 +272,7 @@ pub(crate) fn draw(
     for (c, text) in r.cells.iter().zip(&t.texts) {
         let cell = g.cell(c);
         if cell.is_drawable() {
-            text::draw(&mut painter.content, fonts, text, &cell, &rect, page);
+            text::draw(painter, fonts, text, &cell, &rect);
         }
     }
 }

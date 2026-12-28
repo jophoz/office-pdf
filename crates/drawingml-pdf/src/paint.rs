@@ -564,6 +564,73 @@ impl Painter<'_> {
         Some(self.name_pattern(pattern))
     }
 
+    /// Set `paint` as the fill of what comes next over the box `place`,
+    /// which `matrix` puts on the page; false when it paints nothing.
+    pub(crate) fn set_ink(
+        &mut self,
+        paint: Option<&Paint>,
+        place: &Placement,
+        matrix: [f32; 6],
+    ) -> bool {
+        let pattern = match paint {
+            None => return false,
+            Some(Paint::Solid { rgb, alpha }) => {
+                if let Some(pct) = opacity(*alpha) {
+                    self.content.set_fill_alpha(pct);
+                }
+                set_fill(&mut self.content, *rgb);
+                return true;
+            }
+            // A silhouette is a solid.
+            Some(_) if self.silhouette.is_some() => {
+                set_fill(&mut self.content, [0, 0, 0]);
+                return true;
+            }
+            Some(Paint::Gradient { stops, shape }) => self.gradient(stops, shape, place, matrix),
+            Some(Paint::Pattern(cells)) => self.preset_pattern(cells, place.h, matrix),
+            Some(Paint::Picture(_)) => None,
+        };
+        let Some(name) = pattern else {
+            return false;
+        };
+        self.content
+            .set_fill_color_space(ColorSpaceOperand::Pattern);
+        self.content.set_fill_pattern([], Name(name.as_bytes()));
+        true
+    }
+
+    /// Set `stroke` as the outline of what comes next.
+    pub(crate) fn set_line(&mut self, stroke: &Stroke) {
+        let c = &mut self.content;
+        let w = stroke.width.max(0.0);
+        if let Some(pct) = opacity(stroke.alpha) {
+            c.set_stroke_alpha(pct);
+        }
+        set_stroke(c, stroke.rgb);
+        c.set_line_width(w);
+        c.set_line_cap(match stroke.cap {
+            LineCap::Flat => LineCapStyle::ButtCap,
+            LineCap::Round => LineCapStyle::RoundCap,
+            LineCap::Square => LineCapStyle::ProjectingSquareCap,
+        });
+        match stroke.join {
+            LineJoin::Round => {
+                c.set_line_join(LineJoinStyle::RoundJoin);
+            }
+            LineJoin::Bevel => {
+                c.set_line_join(LineJoinStyle::BevelJoin);
+            }
+            LineJoin::Miter(limit) => {
+                c.set_line_join(LineJoinStyle::MiterJoin);
+                c.set_miter_limit(limit.filter(|l| *l >= 1.0).unwrap_or(8.0));
+            }
+        }
+        let dash = dash_array(&stroke.dash, w, stroke.cap);
+        if !dash.is_empty() {
+            c.set_dash_pattern(dash, 0.0);
+        }
+    }
+
     fn stroke(&mut self, eval: &EvaluatedShape, stroke: &Stroke) {
         let any_strokable = eval.paths.iter().any(|p| p.stroke);
         let mut paths: Vec<Vec<ResolvedCommand>> = eval
@@ -591,36 +658,9 @@ impl Painter<'_> {
             heads.push(tail);
         }
 
+        self.content.save_state();
+        self.set_line(stroke);
         let c = &mut self.content;
-        c.save_state();
-        if let Some(pct) = opacity(stroke.alpha) {
-            c.set_stroke_alpha(pct);
-            c.set_fill_alpha(pct);
-        }
-        set_stroke(c, stroke.rgb);
-        set_fill(c, stroke.rgb);
-        c.set_line_width(w);
-        c.set_line_cap(match stroke.cap {
-            LineCap::Flat => LineCapStyle::ButtCap,
-            LineCap::Round => LineCapStyle::RoundCap,
-            LineCap::Square => LineCapStyle::ProjectingSquareCap,
-        });
-        match stroke.join {
-            LineJoin::Round => {
-                c.set_line_join(LineJoinStyle::RoundJoin);
-            }
-            LineJoin::Bevel => {
-                c.set_line_join(LineJoinStyle::BevelJoin);
-            }
-            LineJoin::Miter(limit) => {
-                c.set_line_join(LineJoinStyle::MiterJoin);
-                c.set_miter_limit(limit.filter(|l| *l >= 1.0).unwrap_or(8.0));
-            }
-        }
-        let dash = dash_array(&stroke.dash, w, stroke.cap);
-        if !dash.is_empty() {
-            c.set_dash_pattern(dash, 0.0);
-        }
         for path in &paths {
             emit(c, path);
         }

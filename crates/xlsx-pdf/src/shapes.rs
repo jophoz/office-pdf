@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use drawingml::props::{Color, Fill};
+use drawingml::props::Fill;
 use drawingml::text::{TextChain, font_ref_list};
 use drawingml::{ShapeGeometry, Theme};
 use drawingml_pdf::colors::Scheme;
@@ -41,10 +41,9 @@ pub(crate) fn shape_text(
     };
     let resolved = chain.resolve(body, theme);
     let scheme = WorkbookScheme(theme);
-    let color = |c: &Color| scheme.resolve(c, None).map(|(rgb, _)| rgb);
     let env = text::Env {
         theme,
-        color: &color,
+        scheme: &scheme,
         slide_number: 0,
         fonts,
     };
@@ -201,8 +200,7 @@ pub(crate) fn draw(
     let text = shape_text(shape, &wb.theme, index);
     let draw_text = |painter: &mut Painter| {
         if let Some(t) = &text {
-            let height = painter.page_height;
-            text::draw(&mut painter.content, fonts, t, place, &geometry, height);
+            text::draw(painter, fonts, t, place, &geometry);
         }
     };
     let effects = scheme.shape_effects(props.effects.as_ref(), props.style.as_ref(), styles);

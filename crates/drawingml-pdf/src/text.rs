@@ -21,6 +21,9 @@
 //!   underline and strikeout come from the font's `post` and `OS/2`;
 //! - the text turns with its shape; a vertical flip turns it 180°, a
 //!   horizontal flip leaves it;
+//! - vertical text (`vert`), text turned in its shape (`rot`, `upright`),
+//!   columns, tab stops, `anchorCtr`, highlights, hyperlinks and the
+//!   underline styles follow `pptx/probe-text-layout`;
 //! - with `vertOverflow="clip"`, a line that ends below the bottom inset
 //!   is left out whole (measured in Excel).
 //!
@@ -44,15 +47,20 @@ use drawingml::{ShapeGeometry, Theme};
 use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, register_font};
-use pdf_out::canvas::Content;
+use pdf_out::canvas::{Content, concat};
 use pdf_out::document::DocumentWriter;
+use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Name, Ref, Str};
 use text_layout::{
     Align, BreakRules, LineBox, LineSpacing, POWERPOINT_ADVANCE_GRID,
-    POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span, draw_paragraph, layout, powerpoint_kerns,
+    POWERPOINT_TALL_LINE_BASELINE, ParagraphStyle, Span, TabAlign, Tabs, draw_paragraph, layout,
+    powerpoint_kerns,
 };
 
 use crate::App;
+use crate::colors::Scheme;
+use crate::effects::Effects;
+use crate::paint::{Paint, Painter, Stroke};
 use crate::place::Placement;
 
 /// Excel's printer: its text is laid out in these pixels per inch.
@@ -100,10 +108,71 @@ pub struct FontKey {
     pub italic: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stroke {
+/// `defTabSz` when nothing gives it: an inch.
+const DEFAULT_TAB: f32 = 72.0;
+
+/// Stacked letters (`wordArtVert`): the side of a letter's cell and its
+/// baseline, per point of size (Arial at 18 pt: 23.52 and 19.7 pt).
+const STACKED_CELL: f32 = 1.307;
+const STACKED_BASELINE: f32 = 0.838;
+
+/// Lines under and through text. Dashes are in thicknesses of the font's
+/// underline, on and off in turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rule {
     Single,
     Double,
+    Heavy,
+    Dashed {
+        dash: &'static [f32],
+        heavy: bool,
+    },
+    /// Zigzags, the half wave and its height in thicknesses.
+    Wavy {
+        half: f32,
+        line: f32,
+        twice: bool,
+    },
+}
+
+/// How a run is painted, beyond a plain opaque colour.
+#[derive(Clone, Debug, Default)]
+struct Ink {
+    /// None: not filled.
+    fill: Option<Paint>,
+    line: Option<Stroke>,
+}
+
+/// Which way a text body runs in its box (`vert`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Direction {
+    #[default]
+    Horizontal,
+    /// Turned a quarter clockwise: lines go from right to left.
+    Clockwise,
+    /// Turned a quarter back: lines go up, from left to right.
+    Counter,
+    /// Turned clockwise with the lines from left to right.
+    Mongolian,
+    /// Upright letters one under another, a line in a column.
+    Stacked { from_right: bool },
+}
+
+impl Direction {
+    fn of(vert: Option<&str>) -> Self {
+        match vert {
+            Some("vert" | "eaVert") => Self::Clockwise,
+            Some("vert270") => Self::Counter,
+            Some("mongolianVert") => Self::Mongolian,
+            Some("wordArtVert") => Self::Stacked { from_right: false },
+            Some("wordArtVertRtl") => Self::Stacked { from_right: true },
+            _ => Self::Horizontal,
+        }
+    }
+
+    fn turned(self) -> bool {
+        matches!(self, Self::Clockwise | Self::Counter | Self::Mongolian)
+    }
 }
 
 /// How one piece of text draws.
@@ -120,8 +189,12 @@ struct Style {
     rise: f32,
     kern: bool,
     letter_spacing: f32,
-    underline: Option<Stroke>,
-    strike: Option<Stroke>,
+    underline: Option<Rule>,
+    underline_color: Option<[u8; 3]>,
+    strike: Option<Rule>,
+    highlight: Option<[u8; 3]>,
+    ink: Option<Arc<Ink>>,
+    effects: Option<Arc<Effects>>,
 }
 
 #[derive(Clone, Debug)]
@@ -141,8 +214,12 @@ struct PreparedParagraph {
     indent: f32,
     align: Align,
     line_spacing: LineSpacing,
+    /// Where the baseline of a tall line sits ([`ParagraphStyle`]).
+    tall_line: f32,
     before: f32,
     after: f32,
+    tabs: Vec<(f32, TabAlign)>,
+    default_tab: f32,
 }
 
 /// A text body turned into styled pieces, ready to measure and draw.
@@ -155,13 +232,24 @@ pub struct Prepared {
     /// `vertOverflow="clip"`: lines that end past the bottom inset are not
     /// drawn.
     clip: bool,
+    direction: Direction,
+    /// `rot`, in degrees.
+    rotation: f64,
+    /// Stays level in a turned shape.
+    upright: bool,
+    /// How many, and the space between them.
+    columns: (u32, f32),
+    /// `anchorCtr`: the block of lines is centred across the box.
+    anchor_center: bool,
+    /// `spcFirstLastPara`.
+    outer_spacing: bool,
 }
 
 /// What preparing needs from the slide.
 pub struct Env<'a> {
     pub theme: &'a Theme,
-    /// A colour resolved through the slide's colour map.
-    pub color: &'a dyn Fn(&Color) -> Option<[u8; 3]>,
+    /// The host's colours (a slide's colour map, a workbook's theme).
+    pub scheme: &'a dyn Scheme,
     /// The slide's number, for `slidenum` fields.
     pub slide_number: usize,
     /// The machine's fonts: an East Asian font that is not there gives way.
@@ -169,13 +257,37 @@ pub struct Env<'a> {
 }
 
 impl Env<'_> {
+    fn color(&self, color: &Color) -> Option<[u8; 3]> {
+        self.scheme.resolve(color, None).map(|(rgb, _)| rgb)
+    }
+
+    /// The run's paint when a plain colour does not do.
+    fn ink(&self, props: &RunProps) -> Option<Ink> {
+        let line = props
+            .line
+            .as_ref()
+            .and_then(|l| self.scheme.line_stroke(l, None));
+        let fill = match &props.fill {
+            Some(f @ (Fill::Solid(_) | Fill::Gradient(_) | Fill::Pattern { .. })) => {
+                self.scheme.paint(f, None, None)
+            }
+            Some(Fill::None) => None,
+            _ => Some(Paint::Solid {
+                rgb: [0, 0, 0],
+                alpha: 1.0,
+            }),
+        };
+        let plain = matches!(&fill, Some(Paint::Solid { alpha, .. }) if *alpha >= 1.0);
+        (line.is_some() || !plain).then_some(Ink { fill, line })
+    }
+
     fn fill_color(&self, fill: Option<&Fill>) -> [u8; 3] {
         match fill {
-            Some(Fill::Solid(c)) => (self.color)(c),
-            // ponytail: a gradient text fill draws in its first colour, a
-            // picture or pattern one black.
-            Some(Fill::Gradient(g)) => g.stops.first().and_then(|s| (self.color)(&s.color)),
-            Some(Fill::Pattern { fg, .. }) => fg.as_ref().and_then(|c| (self.color)(c)),
+            Some(Fill::Solid(c)) => self.color(c),
+            // What draws no ink (bullets, underlines) takes the first
+            // colour. ponytail: a picture fill draws black.
+            Some(Fill::Gradient(g)) => g.stops.first().and_then(|s| self.color(&s.color)),
+            Some(Fill::Pattern { fg, .. }) => fg.as_ref().and_then(|c| self.color(c)),
             _ => None,
         }
         .unwrap_or([0, 0, 0])
@@ -224,20 +336,40 @@ fn scaled(size: f32, scale: f32) -> f32 {
     }
 }
 
-/// `u`: `dbl` draws two lines, every other style but `none` one (`heavy`,
-/// `dotted`, `wavy` … as a plain line: ponytail).
-fn underline(value: Option<&str>) -> Option<Stroke> {
+/// `u` (`pptx/probe-text-layout`, docs/MEASUREMENTS.md "Sublinhados").
+fn underline(value: Option<&str>) -> Option<Rule> {
+    const DOT: &[f32] = &[1.0, 1.0];
+    const DASH: &[f32] = &[3.0, 2.0];
+    const LONG: &[f32] = &[7.0, 4.0];
+    const DOT_DASH: &[f32] = &[3.0, 2.0, 1.0, 2.0];
+    const DOT_DOT_DASH: &[f32] = &[3.0, 2.0, 1.0, 2.0, 1.0, 2.0];
+    let dashed = |dash, heavy| Some(Rule::Dashed { dash, heavy });
+    let wavy = |half, line, twice| Some(Rule::Wavy { half, line, twice });
     match value? {
         "none" => None,
-        "dbl" => Some(Stroke::Double),
-        _ => Some(Stroke::Single),
+        "dbl" => Some(Rule::Double),
+        "heavy" => Some(Rule::Heavy),
+        "dotted" => dashed(DOT, false),
+        "dottedHeavy" => dashed(DOT, true),
+        "dash" => dashed(DASH, false),
+        "dashHeavy" => dashed(DASH, true),
+        "dashLong" => dashed(LONG, false),
+        "dashLongHeavy" => dashed(LONG, true),
+        "dotDash" => dashed(DOT_DASH, false),
+        "dotDashHeavy" => dashed(DOT_DASH, true),
+        "dotDotDash" => dashed(DOT_DOT_DASH, false),
+        "dotDotDashHeavy" => dashed(DOT_DOT_DASH, true),
+        "wavy" => wavy(1.91, 0.09, false),
+        "wavyHeavy" => wavy(1.45, 0.55, false),
+        "wavyDbl" => wavy(0.91, 0.09, true),
+        _ => Some(Rule::Single),
     }
 }
 
-fn strike(value: Option<&str>) -> Option<Stroke> {
+fn strike(value: Option<&str>) -> Option<Rule> {
     match value? {
-        "sngStrike" => Some(Stroke::Single),
-        "dblStrike" => Some(Stroke::Double),
+        "sngStrike" => Some(Rule::Single),
+        "dblStrike" => Some(Rule::Double),
         _ => None,
     }
 }
@@ -251,6 +383,16 @@ fn style(props: &RunProps, env: &Env, scale: f32) -> Style {
         (size, 0.0)
     };
     let (bold, italic) = (props.bold.unwrap_or(false), props.italic.unwrap_or(false));
+    // A hyperlink takes the theme's colour over the run's own, and a line.
+    let linked = props.hyperlink == Some(true);
+    let link = (linked && props.hyperlink_own_color != Some(true))
+        .then(|| env.scheme.scheme("hlink"))
+        .flatten();
+    let effects = props.effects.as_ref().map(|list| {
+        env.scheme
+            .shape_effects(Some(list), None, &Default::default())
+            .of_run(f64::from(draw_size))
+    });
     Style {
         key: FontKey {
             name: env.font_name(props.latin.as_deref()),
@@ -262,7 +404,7 @@ fn style(props: &RunProps, env: &Env, scale: f32) -> Style {
             .map(|name| FontKey { name, bold, italic }),
         line_key: None,
         size: draw_size,
-        color: env.fill_color(props.fill.as_ref()),
+        color: link.unwrap_or_else(|| env.fill_color(props.fill.as_ref())),
         rise,
         kern: props.kern.is_some_and(|k| {
             powerpoint_kerns(
@@ -271,8 +413,18 @@ fn style(props: &RunProps, env: &Env, scale: f32) -> Style {
             )
         }),
         letter_spacing: props.spacing.unwrap_or(0.0),
-        underline: underline(props.underline.as_deref()),
+        underline: underline(props.underline.as_deref()).or(linked.then_some(Rule::Single)),
+        underline_color: props
+            .underline_fill
+            .as_ref()
+            .map(|f| env.fill_color(Some(f))),
         strike: strike(props.strike.as_deref()),
+        highlight: props.highlight.as_ref().and_then(|c| env.color(c)),
+        ink: match link {
+            Some(_) => None,
+            None => env.ink(props).map(Arc::new),
+        },
+        effects: effects.filter(|e| !e.is_empty()).map(Arc::new),
     }
 }
 
@@ -477,6 +629,9 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
             s.letter_spacing = 0.0;
             s.underline = None;
             s.strike = None;
+            s.highlight = None;
+            s.ink = None;
+            s.effects = None;
             let text_size = first.size;
             s.size = match props.bullet_size {
                 Some(BulletSize::Percent(pct)) => text_size * pct.clamp(0.25, 4.0),
@@ -492,7 +647,7 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
                 };
             }
             if let Some(BulletColor::Color(c)) = &props.bullet_color {
-                s.color = (env.color)(c).unwrap_or(s.color);
+                s.color = env.color(c).unwrap_or(s.color);
             }
             Piece { text, style: s }
         });
@@ -514,25 +669,76 @@ pub fn prepare(text: &ResolvedText, env: &Env) -> Prepared {
             align: match props.align {
                 Some(TextAlign::Center) => Align::Center,
                 Some(TextAlign::Right) => Align::Right,
-                Some(
-                    TextAlign::Justify
-                    | TextAlign::JustifyLow
-                    | TextAlign::Distributed
-                    | TextAlign::ThaiDistributed,
-                ) => Align::Justify,
+                Some(TextAlign::Justify | TextAlign::JustifyLow) => Align::Justify,
+                Some(TextAlign::Distributed | TextAlign::ThaiDistributed) => Align::Distribute,
                 _ => Align::Left,
             },
             line_spacing,
+            tall_line: POWERPOINT_TALL_LINE_BASELINE,
+            tabs: props
+                .tabs
+                .iter()
+                .flatten()
+                .map(|t| {
+                    let align = match t.align.as_str() {
+                        "ctr" => TabAlign::Center,
+                        "r" => TabAlign::Right,
+                        "dec" => TabAlign::Decimal,
+                        _ => TabAlign::Left,
+                    };
+                    (t.position, align)
+                })
+                .collect(),
+            default_tab: props
+                .default_tab
+                .filter(|t| *t >= 1.0)
+                .unwrap_or(DEFAULT_TAB),
         });
     }
     let body = &text.body;
+    let direction = Direction::of(body.vertical.as_deref());
+    if let Direction::Stacked { .. } = direction {
+        paragraphs.iter_mut().for_each(stack);
+    }
     Prepared {
         paragraphs,
         insets: std::array::from_fn(|i| body.insets[i].unwrap_or(DEFAULT_INSETS[i]).max(0.0)),
         anchor: body.anchor.unwrap_or(Anchor::Top),
         wrap: body.wrap.unwrap_or(true),
         clip: body.vert_overflow.as_deref() == Some("clip"),
+        direction,
+        rotation: f64::from(body.rotation.unwrap_or(0.0)),
+        upright: body.upright.unwrap_or(false),
+        columns: (
+            body.columns.unwrap_or(1).max(1),
+            body.column_spacing.unwrap_or(0.0).max(0.0),
+        ),
+        anchor_center: body.anchor_center.unwrap_or(false),
+        outer_spacing: body.outer_spacing.unwrap_or(false),
     }
+}
+
+/// A paragraph as a column of upright letters.
+fn stack(p: &mut PreparedParagraph) {
+    let mut size = p.end.size;
+    for piece in &mut p.pieces {
+        size = size.max(piece.style.size);
+        let mut out = String::with_capacity(piece.text.len() * 2);
+        for c in piece.text.chars().filter(|c| *c != '\n') {
+            out.push(c);
+            out.push('\n');
+        }
+        piece.text = out;
+    }
+    if let Some(last) = p.pieces.last_mut() {
+        last.text.pop();
+    }
+    p.bullet = None;
+    p.align = Align::Center;
+    (p.margin_left, p.margin_right, p.indent) = (0.0, 0.0, 0.0);
+    (p.before, p.after) = (0.0, 0.0);
+    p.line_spacing = LineSpacing::Exact(size * STACKED_CELL);
+    p.tall_line = STACKED_BASELINE;
 }
 
 impl Prepared {
@@ -554,8 +760,13 @@ impl Prepared {
     }
 
     /// The text set in a table cell: the cell's insets (left, top, right,
-    /// bottom) and anchor, always wrapping.
-    pub fn in_cell(mut self, insets: [f32; 4], anchor: Anchor) -> Self {
+    /// bottom), anchor and direction (`vert`), always wrapping.
+    pub fn in_cell(mut self, insets: [f32; 4], anchor: Anchor, vertical: Option<&str>) -> Self {
+        let direction = Direction::of(vertical);
+        // ponytail: stacked letters in a cell stay horizontal.
+        if direction.turned() {
+            self.direction = direction;
+        }
         self.insets = insets.map(|v| v.max(0.0));
         self.anchor = anchor;
         self.wrap = true;
@@ -949,8 +1160,70 @@ fn span_in<'a>(
             App::Excel => EXCEL_DPI / 72.0,
         }),
         device_widths: fonts.device_widths(font, size),
+        inked: style.ink.is_some(),
         ..Span::new(text, font, size)
     })
+}
+
+/// Runs of the line's drawn fragments of one span: the span, and their
+/// left and right ends, the last with the spaces that trail it.
+fn runs(line: &text_layout::Line, spans: &[Span]) -> Vec<(usize, f32, f32, f32)> {
+    let mut out: Vec<(usize, f32, f32, f32)> = Vec::new();
+    for f in &line.fragments {
+        let span = &spans[f.span];
+        let shown = f.x + f.width;
+        let after = &span.text[f.range.end..];
+        let spaces = after.chars().take_while(|c| *c == ' ').count();
+        let trailing = spaces as f32 * (span.font.space_width(span.size) + span.letter_spacing);
+        match out.last_mut() {
+            Some(r) if r.0 == f.span => {
+                if !f.range.is_empty() {
+                    r.2 = shown;
+                }
+                r.3 = shown + trailing;
+            }
+            _ => out.push((f.span, f.x, shown, shown + trailing)),
+        }
+    }
+    out
+}
+
+/// The highlights behind one laid-out paragraph: as tall as the font boxes
+/// of the line's text.
+fn highlights(
+    content: &mut Content,
+    fonts: &Fonts,
+    para: &text_layout::Paragraph,
+    spans: &[Span],
+    styles: &[&Style],
+    x: f32,
+    top: f32,
+) {
+    if styles.iter().all(|s| s.highlight.is_none()) {
+        return;
+    }
+    for line in &para.lines {
+        let runs = runs(line, spans);
+        let (mut ascent, mut descent) = (0.0f32, 0.0f32);
+        for &(i, ..) in &runs {
+            if let Some((_, face)) = fonts.get(&styles[i].key) {
+                let height = face.height * spans[i].size;
+                ascent = ascent.max(height * face.split + spans[i].rise);
+                descent = descent.max(height * (1.0 - face.split) - spans[i].rise);
+            }
+        }
+        let baseline = top - line.baseline;
+        for (k, &(i, x0, _, end)) in runs.iter().enumerate() {
+            let Some(color) = styles[i].highlight else {
+                continue;
+            };
+            let x1 = runs.get(k + 1).map_or(end, |next| next.1);
+            let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
+            content.set_fill_rgb(r, g, b);
+            content.rect(x + x0, baseline - descent, x1 - x0, ascent + descent);
+            content.fill_nonzero();
+        }
+    }
 }
 
 /// Underlines and strikeouts of one laid-out paragraph.
@@ -963,52 +1236,110 @@ fn decorations(
     top: f32,
 ) {
     for line in &para.lines {
-        let frags: Vec<_> = line
-            .fragments
-            .iter()
-            .filter(|f| !f.range.is_empty())
-            .collect();
-        for (i, f) in frags.iter().enumerate() {
-            let style = styles[f.span];
-            if style.underline.is_none() && style.strike.is_none() {
+        for (i, x0, x1, _) in runs(line, spans) {
+            let style = styles[i];
+            if x1 <= x0 || (style.underline.is_none() && style.strike.is_none()) {
                 continue;
             }
-            let span = &spans[f.span];
-            // Across the space to the next piece of the same run.
-            let end = match frags.get(i + 1) {
-                Some(next) if next.span == f.span => next.x,
-                _ => f.x + f.width,
-            };
-            let (x0, w) = (x + f.x, end - f.x);
+            let span = &spans[i];
+            let (x0, w) = (x + x0, x1 - x0);
             let baseline = top - line.baseline + span.rise;
-            let [r, g, b] = style.color.map(|c| f32::from(c) / 255.0);
-            content.set_fill_rgb(r, g, b);
+            let paint = |content: &mut Content, color: [u8; 3]| {
+                let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
+                content.set_fill_rgb(r, g, b);
+            };
             let size = span.size;
             if let Some(kind) = style.underline {
                 let (position, thickness, _) = span.font.underline.unwrap_or((0.11, 0.06, 0.2));
                 let t = thickness * size;
-                let bottom = baseline - position * size - t;
-                match kind {
-                    Stroke::Single => content.rect(x0, bottom, w, t),
-                    Stroke::Double => {
-                        content
-                            .rect(x0, bottom, w, t / 2.0)
-                            .rect(x0, bottom + 1.5 * t, w, t / 2.0)
-                    }
-                };
+                paint(content, style.underline_color.unwrap_or(style.color));
+                underline_path(content, kind, x0, baseline - position * size, w, t);
                 content.fill_nonzero();
             }
             if let Some(kind) = style.strike {
                 let (position, thickness) = span.font.strikeout.unwrap_or((0.25, 0.06));
                 let t = thickness * size;
                 let bottom = baseline + position * size - t;
+                paint(content, style.color);
                 match kind {
-                    Stroke::Single => content.rect(x0, bottom, w, t),
-                    Stroke::Double => content
+                    Rule::Double => content
                         .rect(x0, bottom - t, w, t)
                         .rect(x0, bottom + t, w, t),
+                    _ => content.rect(x0, bottom, w, t),
                 };
                 content.fill_nonzero();
+            }
+        }
+    }
+}
+
+/// The path of an underline from `x0`, `w` long, whose plain line is `t`
+/// thick under `top`.
+fn underline_path(content: &mut Content, kind: Rule, x0: f32, top: f32, w: f32, t: f32) {
+    // Heavy lines start a thickness higher and are half as thick again.
+    let (heavy_bottom, heavy) = (top - 0.5 * t, 1.5 * t);
+    match kind {
+        Rule::Single => {
+            content.rect(x0, top - t, w, t);
+        }
+        Rule::Double => {
+            content
+                .rect(x0, top - t, w, t / 2.0)
+                .rect(x0, top + 0.5 * t, w, t / 2.0);
+        }
+        Rule::Heavy => {
+            content.rect(x0, heavy_bottom, w, heavy);
+        }
+        Rule::Dashed { dash, heavy: thick } => {
+            let (bottom, height) = if thick {
+                (heavy_bottom, heavy)
+            } else {
+                (top - t, t)
+            };
+            if t <= 0.0 || w / t > 100_000.0 {
+                content.rect(x0, bottom, w, height);
+                return;
+            }
+            let mut at = 0.0;
+            for (i, len) in dash.iter().cycle().enumerate() {
+                if at >= w {
+                    break;
+                }
+                let len = len * t;
+                if i % 2 == 0 {
+                    content.rect(x0 + at, bottom, len.min(w - at), height);
+                }
+                at += len;
+            }
+        }
+        Rule::Wavy { half, line, twice } => {
+            let (half, line) = (half * t, line * t);
+            if half <= 0.0 || w / half > 100_000.0 {
+                content.rect(x0, top - t, w, t);
+                return;
+            }
+            let steps = (w / half).ceil() as usize;
+            let mut zigzag = |high: f32| {
+                let y = |i: usize| {
+                    if i.is_multiple_of(2) {
+                        high - half
+                    } else {
+                        high
+                    }
+                };
+                let x = |i: usize| x0 + (i as f32 * half).min(w);
+                content.move_to(x(0), y(0));
+                (1..=steps).for_each(|i| {
+                    content.line_to(x(i), y(i));
+                });
+                (0..=steps).rev().for_each(|i| {
+                    content.line_to(x(i), y(i) - line);
+                });
+                content.close_path();
+            };
+            zigzag(top + 0.6 * t);
+            if twice {
+                zigzag(top - 0.4 * t);
             }
         }
     }
@@ -1039,6 +1370,8 @@ struct Laid<'a> {
     spans: Vec<Span<'a>>,
     styles: Vec<&'a Style>,
     bullet: Option<(Span<'a>, f32)>,
+    /// Its indents: of the first line, of the others and on the right.
+    indents: [f32; 3],
 }
 
 /// Every paragraph laid out at `width`, and their total height: the first
@@ -1082,15 +1415,23 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
             indent_left: margin,
             indent_right: p.margin_right,
             first_line: first_start - margin,
-            space_before: if i == 0 { 0.0 } else { p.before },
-            space_after: if i + 1 == text.paragraphs.len() {
+            space_before: if i == 0 && !text.outer_spacing {
+                0.0
+            } else {
+                p.before
+            },
+            space_after: if i + 1 == text.paragraphs.len() && !text.outer_spacing {
                 0.0
             } else {
                 p.after
             },
             line_spacing: p.line_spacing,
-            tall_line_baseline: Some(POWERPOINT_TALL_LINE_BASELINE),
+            tall_line_baseline: Some(p.tall_line),
             breaks: BreakRules::PowerPoint,
+            tabs: Some(Tabs {
+                stops: &p.tabs,
+                default: p.default_tab,
+            }),
         };
         let para = layout(&spans, width, text.wrap, &style);
         total += para.height;
@@ -1099,6 +1440,7 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
             spans,
             styles,
             bullet,
+            indents: [first_start, margin, p.margin_right],
         });
     }
     (laid, total)
@@ -1106,72 +1448,353 @@ fn lay_out<'a>(text: &'a Prepared, fonts: &'a Fonts, width: f32) -> (Vec<Laid<'a
 
 /// The height of `text`'s paragraphs laid out at `width` (insets left
 /// out); an empty paragraph counts its line.
+/// Turned text takes the height it is given.
 pub fn height(fonts: &Fonts, text: &Prepared, width: f32) -> f32 {
-    if fonts.entries.is_empty() {
+    if fonts.entries.is_empty() || text.direction.turned() {
         return 0.0;
     }
     lay_out(text, fonts, width).1
 }
 
+/// Part of a paragraph drawn at one place: whole, or its lines in one
+/// column.
+struct Block {
+    laid: usize,
+    para: text_layout::Paragraph,
+    x: f32,
+    /// The paragraph's top, down from the top of the text.
+    top: f32,
+    /// Holds the paragraph's first line, where its bullet goes.
+    first: bool,
+}
+
+/// The laid-out paragraphs one under another; in `columns` (how many, the
+/// step between them) lines go on to the next one at `height`, the last
+/// overflowing. With the height of the tallest column.
+fn blocks(
+    laid: &[Laid],
+    total: f32,
+    columns: (u32, f32),
+    height: f32,
+    outer: bool,
+) -> (Vec<Block>, f32) {
+    let (count, step) = columns;
+    let mut out: Vec<Block> = Vec::new();
+    let mut top = 0.0;
+    if count < 2 {
+        for (i, l) in laid.iter().enumerate() {
+            out.push(Block {
+                laid: i,
+                para: l.para.clone(),
+                x: 0.0,
+                top,
+                first: true,
+            });
+            top += l.para.height;
+        }
+        return (out, total);
+    }
+    let (mut column, mut empty, mut tallest) = (0, true, 0.0f32);
+    for (i, l) in laid.iter().enumerate() {
+        let mut open = false;
+        for (k, line) in l.para.lines.iter().enumerate() {
+            let bottom = top + line.top + line.height;
+            if !empty && bottom > height + 0.01 && column + 1 < count {
+                column += 1;
+                // The space before a paragraph is dropped at the top, unless
+                // the outer spaces count.
+                top = if outer && k == 0 { 0.0 } else { -line.top };
+                open = false;
+            }
+            if !open {
+                out.push(Block {
+                    laid: i,
+                    para: text_layout::Paragraph::default(),
+                    x: column as f32 * step,
+                    top,
+                    first: k == 0,
+                });
+                open = true;
+            }
+            if let Some(b) = out.last_mut() {
+                b.para.lines.push(line.clone());
+            }
+            empty = false;
+            tallest = tallest.max(top + line.top + line.height);
+        }
+        top += l.para.height;
+    }
+    (out, tallest)
+}
+
 /// Draw `text` in a shape placed at `place` with `geometry`.
 pub fn draw(
-    content: &mut Content,
+    painter: &mut Painter,
     fonts: &Fonts,
     text: &Prepared,
     place: &Placement,
     geometry: &ShapeGeometry,
-    page_height: f64,
 ) {
     if text.is_empty() || fonts.entries.is_empty() {
         return;
     }
+    let mut place = text_placement(place);
+    if text.upright {
+        // Level, in the box the turned shape covers best.
+        if (45.0..135.0).contains(&place.rotation.rem_euclid(180.0)) {
+            let (cx, cy) = (place.x + place.w / 2.0, place.y + place.h / 2.0);
+            (place.w, place.h) = (place.h, place.w);
+            (place.x, place.y) = (cx - place.w / 2.0, cy - place.h / 2.0);
+        }
+        place.rotation = 0.0;
+    }
+    place.rotation = (place.rotation + text.rotation).rem_euclid(360.0);
     let (w, h) = (place.w as f32, place.h as f32);
     let (l, b, rw, rh) = drawingml::shape_path::shape_text_rect(geometry, w, h)
         .filter(|r| [r.0, r.1, r.2, r.3].iter().all(|v| v.is_finite()))
         .unwrap_or((0.0, 0.0, w, h));
     let [li, ti, ri, bi] = text.insets;
-    let left = l + li;
-    let width = (rw - li - ri).max(0.0);
-    let inner_top = b + rh - ti;
-    let inner_height = rh - ti - bi;
-    let (mut laid, total) = lay_out(text, fonts, width);
-    let mut top = match text.anchor {
-        Anchor::Center => inner_top - (inner_height - total) / 2.0,
-        Anchor::Bottom => inner_top - (inner_height - total),
-        _ => inner_top,
+    let (x0, y0) = (l + li, b + bi);
+    let (iw, ih) = (rw - li - ri, rh - ti - bi);
+    // Lines run along `width` from the left of the text's own space; its
+    // top is at `height`.
+    let (width, height, to_box) = match text.direction {
+        Direction::Clockwise | Direction::Mongolian => (ih, iw, [0.0, -1.0, 1.0, 0.0, x0, y0 + ih]),
+        Direction::Counter => (ih, iw, [0.0, 1.0, -1.0, 0.0, x0 + iw, y0]),
+        _ => (iw, ih, [1.0, 0.0, 0.0, 1.0, x0, y0]),
     };
+    let width = width.max(0.0);
+    let matrix = concat(to_box, place.matrix(painter.page_height));
 
+    if let Direction::Stacked { from_right } = text.direction {
+        let mut at = 0.0;
+        for p in &text.paragraphs {
+            let LineSpacing::Exact(cell) = p.line_spacing else {
+                continue;
+            };
+            let one = Prepared {
+                paragraphs: vec![p.clone()],
+                ..text.clone()
+            };
+            let (laid, _) = lay_out(&one, fonts, cell);
+            let x = if from_right { width - at - cell } else { at };
+            for l in &laid {
+                draw_block(painter, fonts, l, &l.para, (x, height), matrix, false);
+            }
+            at += cell;
+        }
+        return;
+    }
+
+    let (count, gap) = text.columns;
+    let column = ((width - gap * (count - 1) as f32) / count as f32).max(0.0);
+    let (mut laid, mut total) = lay_out(text, fonts, column);
+    let mut left = 0.0;
+    if text.anchor_center {
+        // As wide as its widest line, in the middle.
+        let widest = laid
+            .iter()
+            .flat_map(|l| {
+                l.para.lines.iter().enumerate().map(move |(i, line)| {
+                    let [first, others, right] = l.indents;
+                    line.width + right + if i == 0 { first } else { others }
+                })
+            })
+            .fold(0.0, f32::max);
+        (laid, total) = lay_out(text, fonts, widest);
+        left = (width - widest) / 2.0;
+    }
+    let (mut placed, total) = blocks(
+        &laid,
+        total,
+        (count, column + gap),
+        height,
+        text.outer_spacing,
+    );
+    let mut anchor = text.anchor;
+    if text.direction == Direction::Mongolian {
+        // The lines from left to right: from the bottom of this space up.
+        anchor = match anchor {
+            Anchor::Center => Anchor::Center,
+            Anchor::Bottom => Anchor::Top,
+            _ => Anchor::Bottom,
+        };
+        placed = placed
+            .into_iter()
+            .flat_map(|b| {
+                let Block {
+                    laid,
+                    para,
+                    x,
+                    top,
+                    first,
+                } = b;
+                para.lines
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, line)| Block {
+                        laid,
+                        x,
+                        top: total - top - 2.0 * line.top - line.height,
+                        first: first && i == 0,
+                        para: text_layout::Paragraph {
+                            height: line.height,
+                            lines: vec![line],
+                        },
+                    })
+            })
+            .collect();
+    }
+    let top = match anchor {
+        Anchor::Center => height - (height - total) / 2.0,
+        Anchor::Bottom => total,
+        _ => height,
+    };
     if text.clip {
         // Excel draws the lines that end above the bottom inset, whole
         // (`xlsx/probe-shapes`, sheet "Ordem": boxes 30, 32 and 40 pt tall).
-        let limit = b + bi - 0.01;
-        let mut para_top = top;
-        for l in &mut laid {
-            let start = para_top;
-            l.para
+        for b in &mut placed {
+            let start = top - b.top;
+            b.para
                 .lines
-                .retain(|line| start - line.top - line.height >= limit);
-            para_top -= l.para.height;
+                .retain(|line| start - line.top - line.height >= -0.01);
         }
     }
+    for b in &placed {
+        let at = (left + b.x, top - b.top);
+        draw_block(painter, fonts, &laid[b.laid], &b.para, at, matrix, b.first);
+    }
+}
 
+/// Draw the lines `para` of a laid-out paragraph with its top-left corner
+/// at `at`, in the text's space (`matrix` maps it to the page).
+fn draw_block(
+    painter: &mut Painter,
+    fonts: &Fonts,
+    laid: &Laid,
+    para: &text_layout::Paragraph,
+    at: (f32, f32),
+    matrix: [f32; 6],
+    bullet: bool,
+) {
+    let (left, top) = at;
+    let Laid { spans, styles, .. } = laid;
+    let content = &mut painter.content;
     content.save_state();
-    content.transform(text_placement(place).matrix(page_height));
-    for l in &laid {
-        draw_paragraph(content, &l.para, &l.spans, left, top);
-        decorations(content, &l.para, &l.spans, &l.styles, left, top);
-        if let (Some((s, bx)), Some(line)) = (&l.bullet, l.para.lines.first()) {
-            let [r, g, b] = s.color.map(|c| f32::from(c) / 255.0);
-            content.begin_text();
-            content.set_fill_rgb(r, g, b);
-            content.set_font(Name(s.font.pdf_name.as_bytes()), s.size);
-            content.set_text_matrix([1.0, 0.0, 0.0, 1.0, left + bx, top - line.baseline]);
-            content.show(Str(&s.font.encode(s.text)));
-            content.end_text();
+    content.transform(matrix);
+    highlights(content, fonts, para, spans, styles, left, top);
+    let special = |s: &Style| s.ink.is_some() || s.effects.is_some();
+    if styles.iter().any(|s| special(s)) {
+        painter.content.restore_state();
+        let plain: Vec<Span> = spans
+            .iter()
+            .zip(styles)
+            .map(|(s, style)| Span {
+                hidden: s.hidden || special(style),
+                ..s.clone()
+            })
+            .collect();
+        for line in &para.lines {
+            for run in runs(line, spans) {
+                if special(styles[run.0]) {
+                    let area = RunArea {
+                        line,
+                        run,
+                        at,
+                        matrix,
+                    };
+                    draw_special(painter, fonts, laid, &area);
+                }
+            }
         }
-        top -= l.para.height;
+        painter.content.save_state();
+        painter.content.transform(matrix);
+        draw_paragraph(&mut painter.content, para, &plain, left, top);
+    } else {
+        draw_paragraph(content, para, spans, left, top);
+    }
+    let content = &mut painter.content;
+    decorations(content, para, spans, styles, left, top);
+    if bullet && let (Some((s, bx)), Some(line)) = (&laid.bullet, para.lines.first()) {
+        let [r, g, b] = s.color.map(|c| f32::from(c) / 255.0);
+        content.begin_text();
+        content.set_fill_rgb(r, g, b);
+        content.set_font(Name(s.font.pdf_name.as_bytes()), s.size);
+        content.set_text_matrix([1.0, 0.0, 0.0, 1.0, left + bx, top - line.baseline]);
+        content.show(Str(&s.font.encode(s.text)));
+        content.end_text();
     }
     content.restore_state();
+}
+
+/// One run's stretch of a line ([`runs`]) and where its paragraph is drawn.
+struct RunArea<'a> {
+    line: &'a text_layout::Line,
+    run: (usize, f32, f32, f32),
+    at: (f32, f32),
+    matrix: [f32; 6],
+}
+
+/// Draw a run with an ink or effects of its own. Its gradient spans the
+/// run's width and the line's height.
+fn draw_special(painter: &mut Painter, fonts: &Fonts, laid: &Laid, area: &RunArea) {
+    let (index, x0, x1, _) = area.run;
+    let line = area.line;
+    let (left, top) = area.at;
+    let (w, h) = (x1 - x0, line.height);
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+        return;
+    }
+    let one = text_layout::Paragraph {
+        lines: vec![text_layout::Line {
+            fragments: line
+                .fragments
+                .iter()
+                .filter(|f| f.span == index)
+                .cloned()
+                .collect(),
+            ..line.clone()
+        }],
+        height: line.height,
+    };
+    let style = laid.styles[index];
+    let bottom = top - line.top - line.height;
+    // The run's box in the text's space.
+    let area_matrix = concat([1.0, 0.0, 0.0, 1.0, left + x0, bottom], area.matrix);
+    let [a, b, c, d, e, f] = area_matrix;
+    let (cx, cy) = (a * w / 2.0 + c * h / 2.0 + e, b * w / 2.0 + d * h / 2.0 + f);
+    let place = Placement {
+        x: f64::from(cx - w / 2.0),
+        y: painter.page_height - f64::from(cy + h / 2.0),
+        w: f64::from(w),
+        h: f64::from(h),
+        rotation: -f64::from(b.atan2(a)).to_degrees(),
+        flip_h: false,
+        flip_v: false,
+    };
+    let draw = |painter: &mut Painter| {
+        painter.content.save_state();
+        painter.content.transform(area.matrix);
+        if let Some(ink) = &style.ink {
+            let fills = painter.set_ink(ink.fill.as_ref(), &place, area_matrix);
+            if let Some(line) = &ink.line {
+                painter.set_line(line);
+            }
+            let mode = match (fills, ink.line.is_some()) {
+                (true, true) => TextRenderingMode::FillStroke,
+                (true, false) => TextRenderingMode::Fill,
+                (false, true) => TextRenderingMode::Stroke,
+                (false, false) => TextRenderingMode::Invisible,
+            };
+            painter.content.set_text_rendering_mode(mode);
+        }
+        draw_paragraph(&mut painter.content, &one, &laid.spans, left, top);
+        painter.content.restore_state();
+    };
+    match &style.effects {
+        Some(effects) => painter.with_effects(effects, &place, fonts, &draw, None),
+        None => draw(painter),
+    }
 }
 
 #[cfg(test)]

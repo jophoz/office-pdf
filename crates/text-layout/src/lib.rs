@@ -6,7 +6,7 @@
 //! ([`Span::device_widths`]).
 //!
 //! This is not Word's layout engine (docxide-pdf `pdf/layout.rs`): there are
-//! no tab stops, floats, grids or CJK compression. Where Excel and PowerPoint
+//! no floats, grids or CJK compression. Where Excel and PowerPoint
 //! differ, the converters choose through [`ParagraphStyle`], [`LineBox`] and
 //! the `wrap` flag.
 //!
@@ -137,6 +137,9 @@ pub struct Span<'a> {
     /// span has some too, and at the end of a line that ends in the span:
     /// Excel's italic overhang (docs/MEASUREMENTS.md "Itálico no Excel").
     pub overhang: f32,
+    /// The caller has set the fill (a pattern, an opacity), the stroke and
+    /// the text rendering mode: [`draw_paragraph`] leaves them.
+    pub inked: bool,
 }
 
 /// PowerPoint's layout grid: 8 units per point (576 dpi). Each advance
@@ -161,6 +164,7 @@ impl<'a> Span<'a> {
             device_widths: None,
             hidden: false,
             overhang: 0.0,
+            inked: false,
         }
     }
 }
@@ -215,6 +219,52 @@ pub enum Align {
     /// Stretch the spaces of every line but the last and those ending in a
     /// hard break.
     Justify,
+    /// Stretch every line, the last too, between all its characters.
+    Distribute,
+}
+
+/// How text sits at a tab stop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// The decimal comma at the stop; text without one ends there.
+    Decimal,
+}
+
+/// A paragraph's tab stops, measured from the box's left edge
+/// (`pptx/probe-text-layout`, docs/MEASUREMENTS.md "Tabulações"): the next
+/// of `stops`, the left indent while before it, and past the last stop the
+/// multiples of `default`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tabs<'a> {
+    pub stops: &'a [(f32, TabAlign)],
+    pub default: f32,
+}
+
+impl Tabs<'_> {
+    /// The stop a tab at `at` moves to, `indent` being the paragraph's left
+    /// indent.
+    fn next(&self, at: f32, indent: f32) -> (f32, TabAlign) {
+        let past = at + FIT_EPSILON;
+        let own = self
+            .stops
+            .iter()
+            .filter(|(p, _)| *p > past)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let margin = (indent > past).then_some((indent, TabAlign::Left));
+        let near = match (own, margin) {
+            (Some(&o), Some(m)) if o.0 <= m.0 => Some(o),
+            (_, Some(m)) => Some(m),
+            (o, None) => o.copied(),
+        };
+        near.unwrap_or_else(|| {
+            let step = self.default.max(1.0);
+            (((past / step).floor() + 1.0) * step, TabAlign::Left)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -234,7 +284,7 @@ impl Default for LineSpacing {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ParagraphStyle {
+pub struct ParagraphStyle<'a> {
     pub align: Align,
     pub indent_left: f32,
     pub indent_right: f32,
@@ -259,6 +309,8 @@ pub struct ParagraphStyle {
     /// ends three spaces short of the edge: `xlsx/probe-center`,
     /// docs/MEASUREMENTS.md "Desenho das células").
     pub count_trailing_spaces: bool,
+    /// None: a tab is as wide as a space.
+    pub tabs: Option<Tabs<'a>>,
 }
 
 /// Where a line may break, besides mandatory breaks.
@@ -360,6 +412,8 @@ pub struct Fragment {
     /// From the paragraph's left edge.
     pub x: f32,
     pub width: f32,
+    /// Extra space after each character ([`Align::Distribute`]).
+    pub spread: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +476,8 @@ struct Atom {
     trailing: f32,
     /// Ends in a line break character.
     hard_break: bool,
+    /// A tab character, as wide as `visible` once placed.
+    tab: bool,
 }
 
 fn is_line_break(ch: char) -> bool {
@@ -435,8 +491,7 @@ fn is_trailing_space(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\u{3000}') || is_line_break(ch)
 }
 
-/// Width of whitespace that may hang past the line end.
-// ponytail: a tab is one space wide; tab stops when a cell or text box needs them.
+/// Width of whitespace that may hang past the line end, a tab as a space.
 fn space_width(span: &Span, text: &str) -> f32 {
     text.chars()
         .map(|ch| match ch {
@@ -596,7 +651,72 @@ fn atom(pieces: Vec<Piece>, hard_break: bool) -> Atom {
         visible,
         trailing,
         hard_break,
+        tab: false,
     }
+}
+
+/// `atoms` with every tab character in an atom of its own.
+fn split_tabs(spans: &[Span], atoms: Vec<Atom>) -> Vec<Atom> {
+    let mut out = Vec::with_capacity(atoms.len());
+    for a in atoms {
+        let text = |p: &Piece| &spans[p.span].text[p.range.clone()];
+        if !a.pieces.iter().any(|p| text(p).contains('\t')) {
+            out.push(a);
+            continue;
+        }
+        let mut held: Vec<Piece> = Vec::new();
+        for p in &a.pieces {
+            let mut start = p.range.start;
+            for (i, _) in text(p).match_indices('\t') {
+                let at = p.range.start + i;
+                if at > start {
+                    held.push(piece(spans, p.span, start..at));
+                }
+                if !held.is_empty() {
+                    out.push(atom(std::mem::take(&mut held), false));
+                }
+                out.push(Atom {
+                    trailing: 0.0,
+                    tab: true,
+                    ..atom(vec![piece(spans, p.span, at..at + 1)], false)
+                });
+                start = at + 1;
+            }
+            if start < p.range.end {
+                held.push(piece(spans, p.span, start..p.range.end));
+            }
+        }
+        if !held.is_empty() {
+            out.push(atom(held, a.hard_break));
+        }
+    }
+    out
+}
+
+/// The text after a tab, up to the next tab or line break, as an aligned
+/// stop places it: its width, and the width before its decimal comma.
+fn tabbed_width(spans: &[Span], following: &std::collections::VecDeque<Atom>) -> (f32, f32) {
+    let (mut width, mut pending) = (0.0, 0.0);
+    let mut comma = None;
+    for a in following {
+        if a.tab {
+            break;
+        }
+        for p in &a.pieces {
+            let drawn = &spans[p.span].text[p.range.start..p.range.start + p.drawn_len];
+            if comma.is_none()
+                && let Some(i) = drawn.rfind(',')
+            {
+                comma = Some(width + pending + measure(&spans[p.span], &drawn[..i]));
+            }
+        }
+        width += pending + a.visible;
+        pending = a.trailing;
+        if a.hard_break {
+            break;
+        }
+    }
+    (width, comma.unwrap_or(width))
 }
 
 /// The text split at its break opportunities.
@@ -667,7 +787,7 @@ fn split_chars(spans: &[Span], atom_in: &Atom) -> Vec<Atom> {
 /// Lay `spans` out as one paragraph `width` points wide. With `wrap` false,
 /// lines end only at line break characters and may run past the width
 /// (Excel's overflowing cells); alignment still uses the width.
-pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle) -> Paragraph {
+pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle<'_>) -> Paragraph {
     let mut lines: Vec<Vec<Atom>> = Vec::new();
     let avail = |line: usize| {
         let first = if line == 0 { style.first_line } else { 0.0 };
@@ -676,9 +796,38 @@ pub fn layout(spans: &[Span], width: f32, wrap: bool, style: &ParagraphStyle) ->
     let mut current: Vec<Atom> = Vec::new();
     // Width of the atoms in `current`, trailing whitespace included.
     let mut used = 0.0;
-    let mut queue: std::collections::VecDeque<Atom> = segments(spans, style.breaks).into();
-    while let Some(a) = queue.pop_front() {
+    let mut atoms = segments(spans, style.breaks);
+    if style.tabs.is_some() {
+        atoms = split_tabs(spans, atoms);
+    }
+    let mut queue: std::collections::VecDeque<Atom> = atoms.into();
+    while let Some(mut a) = queue.pop_front() {
         let room = avail(lines.len());
+        if a.tab
+            && let Some(tabs) = &style.tabs
+        {
+            let first = if lines.is_empty() {
+                style.first_line
+            } else {
+                0.0
+            };
+            let at = style.indent_left + first + used;
+            let (stop, align) = tabs.next(at, style.indent_left);
+            let (all, whole) = match align {
+                TabAlign::Left => (0.0, 0.0),
+                _ => tabbed_width(spans, &queue),
+            };
+            let before = match align {
+                TabAlign::Left => 0.0,
+                TabAlign::Center => all / 2.0,
+                TabAlign::Right => all,
+                TabAlign::Decimal => whole,
+            };
+            a.visible = (stop - at - before).max(0.0);
+            for p in &mut a.pieces {
+                (p.visible, p.trailing) = (a.visible, 0.0);
+            }
+        }
         let fits = !wrap || used + a.visible <= room + FIT_EPSILON;
         if !fits && !current.is_empty() {
             lines.push(std::mem::take(&mut current));
@@ -831,7 +980,29 @@ fn place_line(
         Align::Center => (extra / 2.0, 0.0),
         Align::Right => (extra, 0.0),
         Align::Justify if !last_line && gaps > 0 && extra > 0.0 => (0.0, extra / gaps as f32),
-        Align::Justify => (0.0, 0.0),
+        Align::Justify | Align::Distribute => (0.0, 0.0),
+    };
+    // The characters that show, and the spaces between them.
+    let count_chars = |p: &Piece, len: usize| {
+        let text = &spans[p.span].text[p.range.clone()];
+        text[..len.min(text.len())].chars().count()
+    };
+    let spread = match (style.align, atoms.split_last()) {
+        (Align::Distribute, Some((last, rest))) if extra > 0.0 => {
+            let whole = rest.iter().flat_map(|a| &a.pieces);
+            let chars = whole.map(|p| count_chars(p, usize::MAX)).sum::<usize>()
+                + last
+                    .pieces
+                    .iter()
+                    .map(|p| count_chars(p, p.drawn_len))
+                    .sum::<usize>();
+            if chars > 1 {
+                extra / (chars - 1) as f32
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
     };
     let indent = style.indent_left + if index == 0 { style.first_line } else { 0.0 };
 
@@ -844,8 +1015,12 @@ fn place_line(
                 range: p.range.start..p.range.start + p.drawn_len,
                 x,
                 width: p.visible,
+                spread,
             });
             x += p.visible + p.overhang + p.trailing;
+            if spread > 0.0 {
+                x += spread * count_chars(p, usize::MAX) as f32;
+            }
         }
         if i + 1 < atoms.len() && a.trailing > 0.0 {
             x += gap_extra;
@@ -886,11 +1061,10 @@ pub fn draw_paragraph(
     // text rendering mode and line width are graphics state: kept inside a
     // saved state.
     let mut outline: Option<([u8; 3], f32)> = None;
-    let bold = paragraph
-        .lines
-        .iter()
-        .flat_map(|l| &l.fragments)
-        .any(|f| !f.range.is_empty() && spans[f.span].font.synthetic_bold);
+    let bold =
+        paragraph.lines.iter().flat_map(|l| &l.fragments).any(|f| {
+            !f.range.is_empty() && spans[f.span].font.synthetic_bold && !spans[f.span].inked
+        });
     if bold {
         content.save_state();
     }
@@ -907,7 +1081,7 @@ pub fn draw_paragraph(
         let mut font: Option<(&str, f32)> = None;
         for f in drawn {
             let span = &spans[f.span];
-            if color != Some(span.color) {
+            if !span.inked && color != Some(span.color) {
                 let [r, g, b] = span.color.map(|c| f32::from(c) / 255.0);
                 content.set_fill_rgb(r, g, b);
                 color = Some(span.color);
@@ -917,11 +1091,12 @@ pub fn draw_paragraph(
                 content.set_font(Name(wanted.0.as_bytes()), wanted.1);
                 font = Some(wanted);
             }
-            if spacing != span.letter_spacing {
-                content.set_char_spacing(span.letter_spacing);
-                spacing = span.letter_spacing;
+            if spacing != span.letter_spacing + f.spread {
+                spacing = span.letter_spacing + f.spread;
+                content.set_char_spacing(spacing);
             }
-            if span.font.synthetic_bold {
+            if span.inked {
+            } else if span.font.synthetic_bold {
                 let wanted = (span.color, span.size);
                 if outline != Some(wanted) {
                     let [r, g, b] = span.color.map(|c| f32::from(c) / 255.0);
@@ -1004,6 +1179,57 @@ mod tests {
         assert_eq!(p.lines[1].fragments[0].x, 0.0);
         assert_eq!(p.height, 20.0);
         assert_eq!((p.lines[1].top, p.lines[1].baseline), (10.0, 18.0));
+    }
+
+    #[test]
+    fn tabs_go_to_the_next_stop() {
+        let f = font();
+        let stops = [(50.0, TabAlign::Right), (70.0, TabAlign::Decimal)];
+        let tabs = |stops| ParagraphStyle {
+            tabs: Some(Tabs {
+                stops,
+                default: 20.0,
+            }),
+            ..ParagraphStyle::default()
+        };
+        let xs = |p: &Paragraph, line: usize| -> Vec<f32> {
+            let shown = p.lines[line].fragments.iter();
+            shown.filter(|f| !f.range.is_empty()).map(|f| f.x).collect()
+        };
+        // 20 pt stops: a at 0, bb at 20, cc past them at 40.
+        let spans = [span("a\tbb\tcc", &f)];
+        let p = layout(&spans, 100.0, true, &tabs(&[]));
+        assert_eq!(xs(&p, 0), [0.0, 20.0, 40.0]);
+        // 45 pt hold no stop at 40 with 10 pt after it: the line ends
+        // before the text; a stop past the width takes the tab along.
+        let p = layout(&spans, 35.0, true, &tabs(&[]));
+        assert_eq!((xs(&p, 0), xs(&p, 1)), (vec![0.0, 20.0], vec![20.0]));
+        // Right at 50, the comma at 70, then the default stops.
+        let spans = [span("a\tbbb\t1,5\tz", &f)];
+        let p = layout(&spans, 120.0, true, &tabs(&stops));
+        assert_eq!(xs(&p, 0), [0.0, 35.0, 65.0, 100.0]);
+        // A hanging indent is a stop.
+        let hanging = ParagraphStyle {
+            indent_left: 15.0,
+            first_line: -15.0,
+            ..tabs(&[])
+        };
+        let spans = [span("1\tb", &f)];
+        assert_eq!(xs(&layout(&spans, 100.0, true, &hanging), 0), [0.0, 15.0]);
+    }
+
+    #[test]
+    fn distributed_lines_spread_every_character() {
+        let f = font();
+        let spans = [span("ab c", &f)];
+        let style = ParagraphStyle {
+            align: Align::Distribute,
+            ..ParagraphStyle::default()
+        };
+        let p = layout(&spans, 50.0, true, &style);
+        let l = &p.lines[0].fragments;
+        assert_eq!(l[0].spread, 10.0);
+        assert_eq!(l[1].x, 45.0);
     }
 
     #[test]

@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use drawingml::props::{Color, Fill, StyleMatrix, Xfrm};
+use drawingml::props::{Fill, StyleMatrix, Xfrm};
 use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
 use office_fonts::FontIndex;
 use pdf_out::canvas::Content;
@@ -256,10 +256,9 @@ fn shape_text(
     shape: &Shape,
 ) -> Option<text::Prepared> {
     let resolved = p.resolve_text(slide, shape)?;
-    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
     let env = text::Env {
         theme: colors.theme,
-        color: &color,
+        scheme: colors,
         slide_number: number,
         fonts,
     };
@@ -282,10 +281,9 @@ fn shape_table<'s>(
     else {
         return None;
     };
-    let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
     let env = text::Env {
         theme: colors.theme,
-        color: &color,
+        scheme: colors,
         slide_number: number,
         fonts,
     };
@@ -330,10 +328,9 @@ impl OnSlide<'_> {
             return false;
         }
         if let Some(c) = shape_chart(colors, shape) {
-            let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
             let env = text::Env {
                 theme: colors.theme,
-                color: &color,
+                scheme: colors,
                 slide_number: self.number,
                 fonts: self.index,
             };
@@ -372,15 +369,7 @@ impl OnSlide<'_> {
             .filter(|_| text_place.is_drawable());
         let draw_text = |painter: &mut Painter| {
             if let Some(t) = &text {
-                let height = painter.page_height;
-                text::draw(
-                    &mut painter.content,
-                    fonts,
-                    t,
-                    text_place,
-                    &geometry,
-                    height,
-                );
+                text::draw(painter, fonts, t, text_place, &geometry);
             }
         };
         let effects = colors.effects(shape);
@@ -443,10 +432,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                 t.collect(&mut keys, &mut chars);
             }
             if let Some(c) = shape_chart(&colors, shape) {
-                let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
                 let env = text::Env {
                     theme: colors.theme,
-                    color: &color,
+                    scheme: &colors,
                     slide_number: number,
                     fonts: index,
                 };
@@ -535,7 +523,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
 mod tests {
     use super::*;
     use drawingml::ShapeGeometry;
-    use drawingml::props::{Line, LineCap, LineJoin, ShapeStyle, StyleRef};
+    use drawingml::props::{Color, Line, LineCap, LineJoin, ShapeStyle, StyleRef};
 
     fn theme() -> Theme {
         let mut t = Theme::default();

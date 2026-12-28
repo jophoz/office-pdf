@@ -154,8 +154,7 @@ de gradiente.
   placeholders do slide com o que herdam; o texto sai no P4. Caso
   `pptx/probe-text-inheritance` (15 trechos conferidos com o PDF do
   PowerPoint). Fica para depois: o lugar do `fontRef` num placeholder
-  (não medido), a cor e o sublinhado de hiperlinks, `a:ln` do texto,
-  efeitos e fontes por script (`ea`/`cs` pelo idioma).
+  (não medido) e fontes por script (`cs` pelo idioma).
 - [x] **P4 Texto em caixa**: `pptx_pdf::text` desenha o texto de cada
   forma logo depois dela, sobre o `text-layout`: retângulo de texto da
   geometria menos as margens internas, quebra (ou `wrap="none"`),
@@ -168,13 +167,14 @@ de gradiente.
   de número do slide, texto girado com a forma (o espelho vertical gira
   180°). As fontes de todos os slides entram uma vez, em subconjunto.
   Medições em docs/MEASUREMENTS.md "Texto em caixa"; caso
-  `pptx/probe-text-box` (0,869). Fica para depois: tabulações (hoje um
-  espaço; o PowerPoint vai à próxima parada de `defTabSz`), texto
-  vertical (`vert`) e `bodyPr rot`, colunas (`numCol`), sublinhados
-  estilizados (pontilhado, ondulado: hoje simples), realce, transparência
-  e gradiente do texto (a primeira cor), contorno do texto, hiperlinks,
-  fontes por script (`ea`/`cs`), marcadores de imagem e de fontes de
-  símbolos, `anchorCtr`, e o espaçamento de parágrafo sob `normAutofit`.
+  `pptx/probe-text-box` (0,917). Tabulações, texto vertical, `bodyPr rot`,
+  colunas, `anchorCtr`, `spcFirstLastPara`, distribuição, sublinhados
+  estilizados, realce, hiperlinks (a aparência), gradiente, transparência,
+  contorno e efeitos do trecho: MEASUREMENTS "Tabulações, colunas e texto
+  vertical", caso `pptx/probe-text-layout`. Fica para depois: a anotação
+  de link no PDF, fontes por script (`cs`), marcadores de imagem e de
+  fontes de símbolos, texto deformado (`prstTxWarp`), escrita da direita
+  para a esquerda, e o espaçamento de parágrafo sob `normAutofit`.
 - [x] **P5 Fundo de slide**: `pptx::background` lê o `p:bg` de slide,
   layout e mestre (`p:bgPr` com preenchimento próprio ou `p:bgRef` no
   `bgFillStyleLst` do tema) e herda nessa ordem. O `pptx-pdf` desenha o
@@ -209,7 +209,8 @@ de gradiente.
   `corpus-features` foi de 0,68 a 0,78. Fica para depois:
   - os outros estilos embutidos que o arquivo não traz (o PowerPoint grava
     no `tableStyles.xml` os que usa);
-  - texto vertical (`vert`), `anchorCtr` e `horzOverflow` da célula;
+  - `anchorCtr` e `horzOverflow` da célula, e a altura da linha com texto
+    vertical (hoje não cresce);
   - célula que ocupa várias linhas e precisa de mais altura (vai para a
     última linha: não medido);
   - contornos iguais em largura e de cores diferentes no mesmo encontro (o
@@ -365,8 +366,7 @@ de gradiente.
   `reverse` junto de ícones escolhidos um a um, nem a escala de
   impressão.
 
-- `text-layout`: tab stops (tab = um espaço), distribuição (`dist`), quebra CJK
-  sem espaços com justificação, autofit/shrink e texto vertical. A entrelinha do
+- `text-layout`: quebra CJK sem espaços com justificação e autofit/shrink. A entrelinha do
   PowerPoint e a quebra do Excel já conferem com as medições
   (docs/MEASUREMENTS.md); falta medir o passo de linha do Excel (X3).
 - `DocumentWriter` não monta a lista de exibição (`display::Document`) de uma
@@ -381,8 +381,7 @@ de gradiente.
 - Efeitos: sombra externa e interna, brilho, borda suave e reflexo saem em
   formas, linhas, imagens, texto e grupos (`drawingml_pdf::effects`,
   MEASUREMENTS "Sombra e brilho"). Faltam o desfoque e o `fadeDir` do
-  reflexo; `prstShdw`, `effectDag`, os efeitos do
-  texto (`a:rPr`), das tabelas e dos gráficos; a sombra de EMF, WMF e SVG
+  reflexo; `prstShdw`, `effectDag`, os efeitos das tabelas e dos gráficos; a sombra de EMF, WMF e SVG
   (hoje nenhuma) e de texto em fonte embutida no arquivo. A medir: `algn`
   com escala numa forma girada e efeitos dentro de um grupo com efeito.
 - EMF, WMF e SVG saem em vetor

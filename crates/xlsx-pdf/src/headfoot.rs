@@ -544,6 +544,7 @@ fn text_span<'a>(text: &'a str, s: &Style, rescue: Option<usize>, fonts: &'a Fon
         device_widths: fonts.device_widths(fonts.face(&s.key, rescue), s.size),
         hidden: false,
         overhang: crate::render::italic_overhang(&fonts.get(&s.key).1, s.size, 1.0),
+        inked: false,
     }
 }
 

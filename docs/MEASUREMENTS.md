@@ -1383,11 +1383,12 @@ ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
   fração da linha natural do primeiro trecho (50 % a 18 pt: 10,8 pt). O
   espaço antes do primeiro parágrafo não entra, nem o depois do último
   (`probe-smartart`: texto centrado com `spcAft` 35 % a 56 pt fica onde
-  ficaria sem ele; contando-o, subia 12 pt).
+  ficaria sem ele; contando-o, subia 12 pt). Com `spcFirstLastPara="1"`
+  (o que o Google Slides grava) os dois contam, também no alto de cada
+  coluna.
 - **Parágrafo vazio**: a altura do seu `endParaRPr` (36 pt: 43,2 pt).
   `a:br` abre linha no mesmo parágrafo.
-- **Tabulação**: vai à próxima parada de `defTabSz` (72 pt) a partir da
-  margem esquerda do texto. O conversor ainda não faz (um espaço).
+- **Tabulação**: ver "Tabulações, colunas e texto vertical".
 - **Marcadores**: o marcador fica em `marL + indent` e o texto da primeira
   linha em `marL`, ou logo depois do marcador quando ele é mais largo
   (`W` a 200 %: o texto começa no fim do `W`; `•` em `marL` com `indent=0`:
@@ -1418,8 +1419,56 @@ ops`; sublinhados, tachados e `spc` pelo `mutool trace`.
   até ~0,15 pt).
 - **Corpo no PDF**: o Office grava o corpo em 1/600" (20 pt sai 20,04).
 
-Conversor (`pptx-pdf`): Jaccard 0,869 neste caso; 0,95 em
+Conversor (`pptx-pdf`): Jaccard 0,917 neste caso; 0,95 em
 `probe-text-inheritance`; 0,86 em `probe-kerning` e `probe-line-spacing`.
+
+## Tabulações, colunas e texto vertical
+
+Caso `pptx/probe-text-layout` (Arial 18 pt, seis slides). As posições dos
+glifos do conversor ficam a até 0,35 pt das do PowerPoint, salvo onde
+indicado.
+
+- **Tabulações**: a próxima parada própria; o recuo esquerdo conta como
+  parada enquanto o texto está antes dele; depois da última parada própria,
+  os múltiplos de `defTabSz` (72 pt sem ele). Tudo a partir da margem
+  interna esquerda, não do recuo. Paradas centradas, à direita e decimais
+  sem espaço para o texto o põem logo depois do anterior. A decimal alinha
+  pela vírgula (o Office em pt-BR); um texto sem vírgula alinha à direita.
+  Quando a parada passa da largura, a tabulação vai para a linha de baixo e
+  vale lá. As linhas centradas e à direita andam inteiras.
+- **Texto vertical**: `vert` e `eaVert` giram o texto 90° no sentido
+  horário, `vert270` no anti-horário; as margens internas continuam nos
+  lados físicos da caixa. `mongolianVert` gira como o `vert`, com as linhas
+  da esquerda para a direita (0,53 pt de diferença nossa). `wordArtVert` e
+  `wordArtVertRtl` empilham as letras em pé, com passo de 1,307 em (medido
+  num corpo só).
+- **`bodyPr rot`** soma ao giro da forma. **`upright`** deixa o texto na
+  horizontal; entre 45° e 135° a caixa troca largura e altura.
+- **Colunas** (`numCol`): largura (w − (n − 1) × `spcCol`) / n; a linha que
+  não cabe vai para a seguinte e a última transborda. O espaço antes de um
+  parágrafo não conta no alto da coluna. A ancoragem usa a coluna mais alta.
+- **`anchorCtr`**: o bloco tem a largura da linha mais comprida, com os
+  recuos dela, e é centrado; as linhas mantêm o alinhamento dentro dele.
+- **Alinhamento `dist`**: toda linha se espalha entre todos os caracteres (o
+  PowerPoint dá uns 4 pt a mais aos espaços; o conversor, não). `justLow`
+  sai como `just`.
+- **Hiperlinks**: a cor `hlink` do tema e sublinhado simples, também sobre a
+  cor do próprio trecho (a extensão `hlinkClr val="tx"` mantém a do trecho).
+  O conversor desenha a aparência, sem a anotação de link no PDF.
+- **Realce**: a altura é o ascent mais o descent do texto mais alto da linha,
+  sem a entrelinha; cobre os espaços do fim do trecho.
+- **Sublinhados** (t = espessura do simples): os grossos têm 1,5 t e começam
+  t acima. Traços e vãos: pontilhado 1/1, tracejado 3/2, longo 7/4,
+  traço-ponto 3 2 1 2, traço-ponto-ponto 3 2 1 2 1 2. O ondulado é um
+  zigue-zague de meia onda 1,91 t; o grosso 1,45 t; o duplo 0,91 t. O
+  `uFill` dá a cor.
+- **Gradiente no texto**: uma caixa por linha, com a largura do trecho e a
+  altura da linha. Transparência, contorno (`a:ln`) e `noFill` valem como
+  numa forma.
+- **Efeitos do trecho** (`a:rPr`): os da forma, com todas as distâncias
+  vezes (corpo / 74,6)^0,695, ajuste sobre medidas de 14 a 96 pt; o ponto
+  fixo da escala usa a caixa da tinta. O reflexo com `dist` fica mais perto
+  do texto que no PowerPoint.
 
 ## Fundos
 

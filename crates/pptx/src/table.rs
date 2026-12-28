@@ -79,6 +79,8 @@ pub struct CellProps {
     /// `marL`, `marR`, `marT`, `marB`, in points.
     pub margins: [Option<f32>; 4],
     pub anchor: Option<Anchor>,
+    /// `vert`: `horz`, `vert`, `vert270` …
+    pub vertical: Option<String>,
     /// `lnL`, `lnR`, `lnT`, `lnB`, `lnTlToBr`, `lnBlToTr`.
     pub borders: [Option<Line>; 6],
     pub fill: Option<Fill>,
@@ -101,6 +103,7 @@ impl CellProps {
                     _ => return None,
                 })
             }),
+            vertical: attr(node, "vert").map(str::to_string),
             borders: CELL_BORDERS.map(|name| {
                 node.children()
                     .find(|n| n.is_element() && n.tag_name().name() == name)

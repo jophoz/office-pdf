@@ -77,9 +77,37 @@ pub struct Effects {
     pub inner: Option<InnerShadow>,
     pub soft_edge: Option<f64>,
     pub reflection: Option<Reflection>,
+    /// The box shadows and reflections are cast about is that of what is
+    /// drawn (text), not the shape's.
+    pub of_ink: bool,
 }
 
 impl Effects {
+    /// The effects of a run of text `size` points tall: every length
+    /// shrinks with it (`a:rPr/a:effectLst`; 14 to 96 pt measured,
+    /// docs/MEASUREMENTS.md "Sombra e brilho").
+    pub fn of_run(mut self, size: f64) -> Self {
+        let scale = (size / 74.6).max(0.0).powf(0.695);
+        if let Some(s) = &mut self.shadow {
+            s.blur *= scale;
+            s.cast.distance *= scale;
+        }
+        if let Some(g) = &mut self.glow {
+            g.radius *= scale;
+        }
+        if let Some(i) = &mut self.inner {
+            i.blur *= scale;
+            i.distance *= scale;
+        }
+        if let Some(r) = &mut self.reflection {
+            r.blur *= scale;
+            r.cast.distance *= scale;
+        }
+        self.soft_edge = self.soft_edge.map(|r| r * scale);
+        self.of_ink = true;
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.shadow.is_none()
             && self.glow.is_none()
@@ -142,6 +170,13 @@ impl Painter<'_> {
             return;
         }
         let shape = self.silhouette_of(fonts, draw);
+        let own;
+        let place = if effects.of_ink {
+            own = place.around(&shape, self.page_height);
+            &own
+        } else {
+            place
+        };
         let letters = text.map_or(Vec::new(), |t| self.silhouette_of(fonts, t));
         let Some(reflection) = &effects.reflection else {
             self.decorated(effects, place, fonts, &shape, &letters, draw, text);
@@ -596,6 +631,27 @@ fn bounds(pieces: &[Piece], matrix: Matrix) -> Option<[f64; 4]> {
         ]);
     }
     all
+}
+
+impl Placement {
+    /// The box of `pieces` in this one's axes.
+    fn around(&self, pieces: &[Piece], page_height: f64) -> Self {
+        let own = self.matrix(page_height);
+        let Some([l, b, r, t]) = bounds(pieces, invert(own)) else {
+            return *self;
+        };
+        let [ma, mb, mc, md, me, mf] = own.map(f64::from);
+        let (x, y) = ((l + r) / 2.0, (b + t) / 2.0);
+        let (cx, cy) = (ma * x + mc * y + me, mb * x + md * y + mf);
+        let (w, h) = (r - l, t - b);
+        Self {
+            x: cx - w / 2.0,
+            y: page_height - cy - h / 2.0,
+            w,
+            h,
+            ..*self
+        }
+    }
 }
 
 /// The inverse of a placement's matrix (a rotation with flips, so never

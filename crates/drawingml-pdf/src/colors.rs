@@ -121,6 +121,7 @@ pub trait Scheme {
             }),
             soft_edge: list.soft_edge,
             reflection: list.reflection.clone(),
+            of_ink: false,
         }
     }
 

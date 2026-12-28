@@ -2205,6 +2205,7 @@ impl PageDrawer<'_> {
                     device_widths: self.fonts.device_widths(font, s.size * self.scale),
                     hidden: s.blank,
                     overhang: italic_overhang(metrics, s.size, self.scale),
+                    inked: false,
                 }
             })
             .collect()

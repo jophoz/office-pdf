@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use crate::Theme;
-use crate::props::{Color, Fill, ShapeStyle};
+use crate::props::{Color, EffectList, Fill, Line, ShapeStyle};
 use crate::xml::{DML_NS, EMU_PER_PT, dml};
 
 fn dml_children<'a, 'i: 'a>(
@@ -80,7 +80,12 @@ pub struct RunProps {
     pub kern: Option<f32>,
     /// The text's fill (`a:solidFill`, `a:gradFill`, `a:noFill` …).
     pub fill: Option<Fill>,
+    /// `a:ln`: the glyphs' outline.
+    pub line: Option<Line>,
     pub highlight: Option<Color>,
+    /// `a:uFill`: the underline's own fill.
+    pub underline_fill: Option<Fill>,
+    pub effects: Option<EffectList>,
     /// `a:latin`, `a:ea`, `a:cs`, `a:sym` typefaces, theme references
     /// (`+mn-lt`) included.
     pub latin: Option<String>,
@@ -90,6 +95,8 @@ pub struct RunProps {
     pub lang: Option<String>,
     /// Whether the run is a hyperlink (`a:hlinkClick` with a target).
     pub hyperlink: Option<bool>,
+    /// A hyperlink that keeps the run's colour (`ahyp:hlinkClr val="tx"`).
+    pub hyperlink_own_color: Option<bool>,
 }
 
 impl RunProps {
@@ -110,7 +117,10 @@ impl RunProps {
             spacing: num(node, "spc").map(|v| v / 100.0),
             kern: num(node, "kern").map(|v| v / 100.0),
             fill: Fill::parse_in(node, &mut |_| None),
+            line: dml(node, "ln").map(|ln| Line::parse(ln, &mut |_| None)),
             highlight: dml(node, "highlight").and_then(Color::parse_in),
+            underline_fill: dml(node, "uFill").and_then(|u| Fill::parse_in(u, &mut |_| None)),
+            effects: EffectList::parse_in(node),
             latin: typeface("latin"),
             east_asian: typeface("ea"),
             complex: typeface("cs"),
@@ -120,13 +130,18 @@ impl RunProps {
                 h.attributes()
                     .any(|a| a.name() == "id" && !a.value().is_empty())
             }),
+            hyperlink_own_color: dml(node, "hlinkClick").map(|h| {
+                h.descendants()
+                    .any(|n| n.tag_name().name() == "hlinkClr" && n.attribute("val") == Some("tx"))
+            }),
         }
     }
 
     pub fn over(&self, base: &Self) -> Self {
         over_fields!(self, base; size, bold, italic, underline, strike, caps,
-            baseline, spacing, kern, fill, highlight, latin, east_asian,
-            complex, symbol, lang, hyperlink)
+            baseline, spacing, kern, fill, line, highlight, underline_fill,
+            effects, latin, east_asian, complex, symbol, lang, hyperlink,
+            hyperlink_own_color)
     }
 }
 
@@ -414,6 +429,9 @@ pub struct BodyProps {
     /// `spcCol`, in points.
     pub column_spacing: Option<f32>,
     pub rtl_columns: Option<bool>,
+    /// `spcFirstLastPara`: the space before the first paragraph and after
+    /// the last count.
+    pub outer_spacing: Option<bool>,
     /// `vertOverflow`: `overflow`, `ellipsis` or `clip`.
     pub vert_overflow: Option<String>,
 }
@@ -462,6 +480,7 @@ impl BodyProps {
                 .filter(|v| (1..=16).contains(v)),
             column_spacing: emu(node, "spcCol"),
             rtl_columns: flag(node, "rtlCol"),
+            outer_spacing: flag(node, "spcFirstLastPara"),
             vert_overflow: string(node, "vertOverflow"),
         }
     }
@@ -469,7 +488,7 @@ impl BodyProps {
     pub fn over(&self, base: &Self) -> Self {
         over_fields!(self, base; anchor, anchor_center, wrap,
             autofit, vertical, rotation, upright, columns, column_spacing,
-            rtl_columns, vert_overflow;
+            rtl_columns, outer_spacing, vert_overflow;
             insets: std::array::from_fn(|i| self.insets[i].or(base.insets[i])))
     }
 }
