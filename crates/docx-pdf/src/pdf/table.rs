@@ -553,7 +553,6 @@ fn cell_sheet(
 
 /// A picture floating in a cell: a behind-text one drawn on its own for the
 /// page's behind-text layer, any other in place.
-#[allow(clippy::too_many_arguments)]
 fn place_cell_float(
     content: &mut Content,
     behind: &mut BehindLayer<'_>,
@@ -1884,7 +1883,7 @@ pub(super) fn render_table(
     footnotes: &std::collections::HashMap<u32, crate::model::Footnote>,
     effective_margin_bottom: &mut f32,
     column_bounds: Option<(f32, f32)>,
-    mut current_col: Option<&mut usize>,
+    current_col: Option<&mut usize>,
     columns: Option<&[(f32, f32)]>,
 ) {
     let col_widths = resolved_col_widths(table, sp, ctx, column_bounds);
@@ -2677,7 +2676,7 @@ pub(super) fn render_table(
             }
         }
     }
-    if let Some(col) = current_col.as_deref_mut() {
+    if let Some(col) = current_col {
         *col = column.get();
     }
 }
@@ -2776,7 +2775,7 @@ pub(super) fn render_header_footer_table(
         links,
         None,
         0..usize::MAX,
-        Some(&hf_sub),
+        Some(hf_sub),
         None,
         false,
     );

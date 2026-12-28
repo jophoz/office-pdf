@@ -12,6 +12,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+pub mod guard;
+pub mod xml;
+
 use std::fmt;
 use std::io::{Cursor, Read, Seek};
 
@@ -21,24 +24,6 @@ pub mod rel_type {
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
     pub const THEME: &str =
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
-    pub const STYLES: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
-    pub const WORKSHEET: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet";
-    pub const SHARED_STRINGS: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings";
-    pub const SLIDE: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
-    pub const SLIDE_LAYOUT: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
-    pub const SLIDE_MASTER: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
-    pub const IMAGE: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
-    pub const CHART: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
-    pub const DRAWING: &str =
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
 }
 
 #[derive(Debug)]
@@ -368,7 +353,9 @@ fn decode_text(bytes: &[u8]) -> Option<String> {
     }
     let utf16 = |rest: &[u8], le: bool| {
         let units: Vec<u16> = rest
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 if le {
                     u16::from_le_bytes([c[0], c[1]])

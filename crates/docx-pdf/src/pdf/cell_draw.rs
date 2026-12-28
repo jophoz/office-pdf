@@ -253,7 +253,6 @@ pub(super) fn draw_cell_shading(
 /// effect extent included (mandated_reporter_child_abuse's logo, 2pt extents,
 /// sits 2pt right of and below its cell's corner, the text after it 4pt lower),
 /// so the caller can advance its cursor.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_cell_inline_image(
     content: &mut Content,
     para: &CellParagraphLayout,

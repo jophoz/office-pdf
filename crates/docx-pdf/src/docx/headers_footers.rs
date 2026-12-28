@@ -76,7 +76,6 @@ fn parse_note_separator<R: Read + Seek>(
 /// The shell shared by footnotes and endnotes: the part and its
 /// relationships, the separator note, then `build` for each note's
 /// paragraphs. Notes without paragraphs are dropped.
-#[allow(clippy::too_many_arguments)]
 fn parse_notes<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     media: &mut MediaParts,

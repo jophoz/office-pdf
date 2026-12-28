@@ -1,4 +1,5 @@
-//! Small helpers over roxmltree for PresentationML. Elements are matched by
+//! Small helpers over roxmltree for the SpreadsheetML and
+//! PresentationML readers. Elements are matched by
 //! local name, so transitional and strict namespaces read alike.
 
 use roxmltree::Node;

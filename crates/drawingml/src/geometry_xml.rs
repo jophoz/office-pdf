@@ -72,7 +72,7 @@ fn parse_custom_geometry(cust_geom: roxmltree::Node) -> CustomGeometry {
                     let name = gd.attribute("name")?.to_string();
                     let fmla = gd.attribute("fmla")?;
                     let parts: Vec<&str> = fmla.split_whitespace().collect();
-                    let op = FormulaOp::from_str(parts.first()?)?;
+                    let op = FormulaOp::parse(parts.first()?)?;
                     let x = parts.get(1).unwrap_or(&"").to_string();
                     let y = parts.get(2).unwrap_or(&"").to_string();
                     let z = parts.get(3).unwrap_or(&"").to_string();

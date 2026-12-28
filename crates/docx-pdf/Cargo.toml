@@ -63,6 +63,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
+# The layout passes thread their state through long argument lists and tuples.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+# Loops over parallel arrays of columns read better by index.
+needless_range_loop = "allow"
+
 # Optimize deps in dev/test builds — image processing is ~10× slower without this
 [profile.dev.package."*"]
 opt-level = 2

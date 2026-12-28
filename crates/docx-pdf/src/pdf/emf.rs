@@ -288,7 +288,7 @@ impl Translator<'_> {
                     self.start_at_current();
                 }
                 let state = &mut self.state;
-                for triple in pts.chunks_exact(3) {
+                for triple in pts.as_chunks::<3>().0 {
                     let m = |p: (i16, i16)| self.mapper.map(state, p.0 as i32, p.1 as i32);
                     let (c1x, c1y) = m(triple[0]);
                     let (c2x, c2y) = m(triple[1]);

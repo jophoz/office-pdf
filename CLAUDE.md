@@ -63,6 +63,11 @@ quando o cargo roda de dentro de `crates/docx-pdf` (`cargo test --lib`;
 
 ## Regras
 
+- **`cargo clippy` sem avisos**, aqui e em `crates/docx-pdf`. Exceção pontual:
+  `#[allow]` com o motivo; as do estilo do `docx-pdf` ficam em `[lints.clippy]`
+  do `Cargo.toml` dele.
+- **Pânico vira erro e prazo** por `opc::guard`; leitura de atributos de XLSX e
+  PPTX por `opc::xml`. Não repita esses auxiliares num crate.
 - **Código copiado do docxide-pdf**: toda mudança num arquivo listado em
   [VENDORED.md](VENDORED.md) entra também na coluna "Modificações" dele. Ao
   copiar um arquivo novo, acrescente a linha com origem e commit.

@@ -426,7 +426,6 @@ fn fill_columns(heights: &[f32], cols: usize) -> (f32, Vec<Range<usize>>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// `flow_notes` drawn: the separator over the first column only (case82), each
 /// column's notes from the area's shared top down.
 pub(super) fn render_flowed_footnotes(
@@ -544,7 +543,6 @@ pub(super) fn render_endnotes_inline(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_notes_downward(
     content: &mut Content,
     mut fn_y: f32,

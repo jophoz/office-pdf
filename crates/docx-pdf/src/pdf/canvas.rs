@@ -213,14 +213,14 @@ struct TjArray<'a>(&'a [TjItem]);
 
 impl Primitive for TjArray<'_> {
     fn write(self, buf: &mut Buf) {
-        buf.extend([b'[']);
+        buf.extend(*b"[");
         for item in self.0 {
             match item {
                 TjItem::Text(text) => Str(text).write(buf),
                 TjItem::Adjust(adjust) => adjust.write(buf),
             }
         }
-        buf.extend([b']']);
+        buf.extend(*b"]");
     }
 }
 

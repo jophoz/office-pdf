@@ -6,7 +6,7 @@
 
 use drawingml::props::{Color, Fill, PictureSource, StyleRef};
 
-use crate::xml::{El, attr, child};
+use opc::xml::{El, attr, child};
 
 #[derive(Clone, Debug)]
 pub enum Background {

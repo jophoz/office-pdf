@@ -922,7 +922,7 @@ fn draw_change_bars(
         return;
     }
     let snap = |v: f32| (v / 0.48).round() * 0.48;
-    let x = if mirror_margins && page_idx % 2 == 0 {
+    let x = if mirror_margins && page_idx.is_multiple_of(2) {
         sp.page_width - sp.margin_right + f32::min(36.0, sp.margin_right / 2.0)
     } else {
         sp.margin_left - f32::min(36.0, sp.margin_left / 2.0)
@@ -1308,7 +1308,8 @@ fn render_pass(
                             // The evenAndOddHeaders heuristic (NextPage break with a restart)
                             // lands the section on the right PHYSICAL sheet for header selection.
                             let physical = state.pb.page_count() + 1;
-                            (need_odd && physical % 2 == 0) || (need_even && physical % 2 == 1)
+                            (need_odd && physical.is_multiple_of(2))
+                                || (need_even && physical % 2 == 1)
                         };
                         if filler {
                             state.pb.push_blank_page(sect_idx - 1);
@@ -1510,13 +1511,11 @@ fn render_pass(
                 if matches!(block, Block::Paragraph(p) if p.clears_floats && p.runs.iter().all(|r| r.is_line_break || (r.text.is_empty() && !r.is_tab && r.inline_image.is_none())))
                     && follows_floating_table(&section.blocks, block_idx)
                     && let Some(ref zone) = state.pb.float_zone
+                    && zone.side_strip(col_geometry[state.current_col]) < MIN_EMPTY_STRIP
+                    && state.pb.slot_top > zone.bottom_y
                 {
-                    if zone.side_strip(col_geometry[state.current_col]) < MIN_EMPTY_STRIP
-                        && state.pb.slot_top > zone.bottom_y
-                    {
-                        state.pb.slot_top = zone.bottom_y;
-                        state.pb.float_zone = None;
-                    }
+                    state.pb.slot_top = zone.bottom_y;
+                    state.pb.float_zone = None;
                 }
 
                 if frame.is_none()
@@ -1763,7 +1762,7 @@ fn render_pass(
                             &mut state.effective_margin_bottom,
                             col_bounds,
                             (cols > 1).then_some(&mut state.current_col),
-                            (cols > 1 && frame.is_none()).then_some(&geometry[..]),
+                            (cols > 1 && frame.is_none()).then_some(geometry),
                         );
                         state
                             .bookmark_positions
@@ -1790,10 +1789,9 @@ fn render_pass(
                             && page == state.pb.page_count()
                             && consumed > 0.0
                             && let Some(zone) = state.pb.float_zone.as_mut()
+                            && zone.side_strip(geometry[state.current_col]) < MIN_EMPTY_STRIP
                         {
-                            if zone.side_strip(geometry[state.current_col]) < MIN_EMPTY_STRIP {
-                                zone.bottom_y -= consumed;
-                            }
+                            zone.bottom_y -= consumed;
                         }
                         if let Some(mut tags) = state.pb.table_tags.take() {
                             tags.finish(&mut state.pb.tags);

@@ -912,7 +912,6 @@ impl PageBuilder {
     /// still empty the others are no taller, so to the next page (case80's
     /// five-column region starts on page 2). The column's separator reaches
     /// the `trailing_space` after its last paragraph (case80 page 5).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn overflow_column_or_page(
         &mut self,
         current_col: &mut usize,
@@ -1249,7 +1248,7 @@ pub(super) fn page_numbers<'a>(
                 let start = start as usize;
                 let wrong_parity = si > 0
                     && match sp.break_type {
-                        SectionBreakType::OddPage => start % 2 == 0,
+                        SectionBreakType::OddPage => start.is_multiple_of(2),
                         SectionBreakType::EvenPage => start % 2 == 1,
                         _ => false,
                     };
@@ -1260,7 +1259,7 @@ pub(super) fn page_numbers<'a>(
         numbers.push(running);
         if let Some(start) = (si + 1..=last_si)
             .filter_map(|s| sections[s].properties.page_num_start)
-            .last()
+            .next_back()
         {
             running = start as usize;
         }

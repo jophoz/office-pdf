@@ -419,7 +419,9 @@ fn decode_font(payload: &[u8]) -> Option<EmfRecord> {
     }
     let i32_at = |o: usize| le_i32(payload, o).unwrap();
     let face: Vec<u16> = payload[32..96]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .take_while(|&c| c != 0)
         .collect();
@@ -445,7 +447,9 @@ fn decode_exttextoutw(payload: &[u8]) -> Option<EmfRecord> {
     let options = u32_at(44)?;
     let units: Vec<u16> = payload
         .get(off_string..off_string + chars * 2)?
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     // ETO_PDY: the array holds an (x, y) pair per character.

@@ -47,7 +47,7 @@ pub(super) fn embed_truetype(
     let widths_1000 = (32u8..=255u8)
         .map(|byte| {
             face.glyph_index(winansi_to_char(byte))
-                .map(&advance_1000)
+                .map(advance_1000)
                 .unwrap_or(0.0)
         })
         .collect();

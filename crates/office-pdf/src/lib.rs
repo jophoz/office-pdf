@@ -8,7 +8,6 @@
 
 use std::fmt;
 use std::io::Cursor;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub use docxide_pdf;
 pub use pptx_pdf;
@@ -127,15 +126,8 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, Error> {
                 .font_cache(fonts.cache);
             // O docxide não captura pânicos: a entrada malformada não pode
             // derrubar o processo.
-            let result = catch_unwind(AssertUnwindSafe(|| docxide_pdf::convert(&bytes, &options)))
-                .map_err(|payload| {
-                    let message = payload
-                        .downcast_ref::<&str>()
-                        .map(|s| s.to_string())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_default();
-                    Error::Panic(message)
-                })?;
+            let result = opc::guard::catch_panic(|| docxide_pdf::convert(&bytes, &options))
+                .map_err(Error::Panic)?;
             Ok(result?.pdf)
         }
         Format::Xlsx => {

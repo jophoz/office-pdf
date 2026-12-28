@@ -253,7 +253,7 @@ fn apply_blip_colors(img: &EmbeddedImage, rgb: &mut [u8]) {
             (dark[i] as f32 + (light[i] as f32 - dark[i] as f32) * l as f32 / 255.0).round() as u8
         })
     });
-    for px in rgb.chunks_exact_mut(3) {
+    for px in rgb.as_chunks_mut::<3>().0 {
         let luma = (299 * px[0] as u32 + 587 * px[1] as u32 + 114 * px[2] as u32 + 500) / 1000;
         px.copy_from_slice(&ramp[luma as usize]);
     }
@@ -329,7 +329,7 @@ fn is_bilevel(img: &image::DynamicImage) -> bool {
 fn pack_bilevel(rgb: &[u8], w: u32, h: u32) -> Vec<u8> {
     let stride = (w as usize).div_ceil(8);
     let mut out = vec![0u8; stride * h as usize];
-    for (i, px) in rgb.chunks_exact(3).enumerate() {
+    for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
         if px[0] >= 128 {
             let (x, y) = (i % w as usize, i / w as usize);
             out[y * stride + x / 8] |= 0x80 >> (x % 8);

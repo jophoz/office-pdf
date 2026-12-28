@@ -198,7 +198,6 @@ pub(super) fn alpha_state_name(key: u8) -> String {
         format!("GSa{pct}")
     }
 }
-#[allow(clippy::too_many_arguments)]
 pub(super) fn assemble_pdf_pages(
     pdf: &mut Pdf,
     alloc: &mut impl FnMut() -> Ref,

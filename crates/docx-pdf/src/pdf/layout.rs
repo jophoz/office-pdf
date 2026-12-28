@@ -2877,12 +2877,11 @@ pub(super) fn build_paragraph_lines(
                 && let Some(first_ch) = shown.chars().next()
                 && pending_space_w == 0.0
                 && space_count == 0
+                && auto_space_gap(prev_ch, first_ch)
             {
-                if auto_space_gap(prev_ch, first_ch) {
-                    pending_spaces.clear();
-                    pending_space_w += eff_fs * 0.25;
-                    auto_gap_in = true;
-                }
+                pending_spaces.clear();
+                pending_space_w += eff_fs * 0.25;
+                auto_gap_in = true;
             }
 
             // A word continues the previous word across a run boundary when
@@ -3078,7 +3077,7 @@ pub(super) fn build_paragraph_lines(
                     lead_space,
                     spaces,
                 );
-                let space_room = (cjk.squeeze_spaces && keeps).then(|| SPACE_SQUEEZE * spaces);
+                let space_room = (cjk.squeeze_spaces && keeps).then_some(SPACE_SQUEEZE * spaces);
                 let line_room = (cjk.squeeze_line && (need_space || is_continuation))
                     .then(|| SQUEEZE_LINE_SPACES * entry.space_width(eff_fs));
                 if [space_room, line_room]
@@ -5249,11 +5248,7 @@ mod tests {
                 second.contains("bb") && second.contains("cc"),
                 "{pieces:?}: {second}"
             );
-            let expected_spaces = if pieces.iter().any(|s| *s == "  ") {
-                3
-            } else {
-                2
-            };
+            let expected_spaces = if pieces.contains(&"  ") { 3 } else { 2 };
             assert_eq!(
                 spaces_before_each(&lines[1].chunks).last().copied(),
                 Some(expected_spaces)

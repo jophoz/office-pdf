@@ -38,8 +38,8 @@ use drawingml::text::{ListStyle, ParaProps, RunProps, TextBody};
 pub use drawingml::text::{ResolvedParagraph, ResolvedText, TextChain, font_ref_list};
 
 use crate::shapes::{Shape, ShapeKind, ShapeProps};
-use crate::xml::{El, child};
 use crate::{Presentation, Slide};
+use opc::xml::{El, child};
 
 /// The master's `p:txStyles`.
 #[derive(Clone, Debug, Default)]

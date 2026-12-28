@@ -24,7 +24,7 @@ fn save_side_by_side(img_a: &DynamicImage, img_b: &DynamicImage, out: &Path) -> 
     let row_bytes = total_w as usize * bpp;
     let mut canvas = vec![220u8; total_h as usize * row_bytes];
     // fill alpha channel to 255
-    for px in canvas.chunks_exact_mut(4) {
+    for px in canvas.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     let stride_a = wa as usize * bpp;

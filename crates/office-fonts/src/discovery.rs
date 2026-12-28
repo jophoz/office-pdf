@@ -186,20 +186,6 @@ fn font_directories(extra: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_listed_custom_dir_is_popped_first() {
-        let dirs = font_directories(&["a".into(), "b".into(), "c".into()]);
-        assert_eq!(
-            dirs[dirs.len() - 3..],
-            [PathBuf::from("c"), "b".into(), "a".into()]
-        );
-    }
-}
-
-#[cfg(test)]
 pub fn test_index() -> &'static FontIndex {
     FontIndex::for_setup(&FontSetup::from_env())
 }
@@ -408,5 +394,19 @@ impl FontIndex {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_listed_custom_dir_is_popped_first() {
+        let dirs = font_directories(&["a".into(), "b".into(), "c".into()]);
+        assert_eq!(
+            dirs[dirs.len() - 3..],
+            [PathBuf::from("c"), "b".into(), "a".into()]
+        );
     }
 }

@@ -161,21 +161,6 @@ impl Theme {
         theme
     }
 
-    /// The font a theme slot (`minorHAnsi`, `majorEastAsia`, `minorBidi`, …)
-    /// names; None when unknown or empty.
-    pub fn font_slot(&self, name: &str) -> Option<&str> {
-        let font = match name {
-            "majorHAnsi" => &self.major,
-            "minorHAnsi" => &self.minor,
-            "majorEastAsia" => &self.major_east_asia,
-            "minorEastAsia" => &self.minor_east_asia,
-            "majorBidi" => &self.major_cs,
-            "minorBidi" => &self.minor_cs,
-            _ => return None,
-        };
-        Some(font.as_str()).filter(|f| !f.is_empty())
-    }
-
     /// A DrawingML `typeface`: the theme references `+mj-lt`, `+mn-ea`, … map
     /// to the theme fonts; any other name is returned as is. None for an empty
     /// name or a reference to an empty theme font.
@@ -404,8 +389,6 @@ mod tests {
         assert_eq!(t.typeface("+mj-cs"), Some("Times New Roman"));
         assert_eq!(t.typeface("Consolas"), Some("Consolas"));
         assert_eq!(t.typeface(""), None);
-        assert_eq!(t.font_slot("minorBidi"), Some("Arial"));
-        assert_eq!(t.font_slot("bogus"), None);
     }
 
     #[test]

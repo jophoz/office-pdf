@@ -118,8 +118,7 @@ pub(super) fn build_paragraph<R: std::io::Read + std::io::Seek>(
     let num_tab_stop = num_tab_stop(ppr, numbering.tab_stop);
 
     let parsed = parse_runs(node, ctx);
-    let char_widths =
-        indent_char_widths(&parsed.runs, para_style, &ctx.styles, ctx.grid_char_delta);
+    let char_widths = indent_char_widths(&parsed.runs, para_style, ctx.styles, ctx.grid_char_delta);
     let chars_counts = apply_indent_chars(&mut indents, indent_chars, char_widths);
     let scaled_chars_indent = scaled_chars_indent(
         &parsed.runs,

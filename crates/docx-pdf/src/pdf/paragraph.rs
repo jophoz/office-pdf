@@ -112,7 +112,6 @@ fn shading_strips(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_para_textbox(
     tb: &crate::model::Textbox,
     para: &Paragraph,
@@ -156,13 +155,14 @@ fn render_para_textbox(
 /// The lines whose geometry a float `height` tall may change.
 fn lines_beside(height: f32, line_h: f32) -> usize {
     const MOST: f32 = 10_000.0;
-    // `min` also takes the NaN of a line without height.
-    (height / line_h).ceil().min(MOST).max(45.0) as usize + 5
+    // Not `clamp`: `min` also takes the NaN of a line without height.
+    #[allow(clippy::manual_clamp)]
+    let lines = (height / line_h).ceil().min(MOST).max(45.0);
+    lines as usize + 5
 }
 
 /// Render a single paragraph block. Returns `true` if the block was skipped
 /// (the caller should `continue` the block loop).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_paragraph_block(
     para: &Paragraph,
     state: &mut LayoutState,
@@ -220,10 +220,11 @@ pub(super) fn render_paragraph_block(
                     .map(|e| (e.pdf_name.clone(), ln.font_size))
             });
     let ln_color = sp.line_numbering.as_ref().and_then(|ln| ln.color);
-    if para.frame_props.is_none() && para.runs.iter().any(|run| !run.text.trim().is_empty()) {
-        if let Some(bottom) = state.pb.next_text_below_picture.take() {
-            state.pb.slot_top = state.pb.slot_top.min(bottom);
-        }
+    if para.frame_props.is_none()
+        && para.runs.iter().any(|run| !run.text.trim().is_empty())
+        && let Some(bottom) = state.pb.next_text_below_picture.take()
+    {
+        state.pb.slot_top = state.pb.slot_top.min(bottom);
     }
     let adjacent_para = |idx: usize| block_para(section_blocks, idx);
 
@@ -458,7 +459,7 @@ pub(super) fn render_paragraph_block(
             .as_ref()
             .is_some_and(|fc| fc.is_page_count() || matches!(fc, FieldCode::PageRef(_)))
     });
-    let effective_runs: std::borrow::Cow<'_, Vec<Run>> =
+    let effective_runs: std::borrow::Cow<'_, [Run]> =
         if has_footnote_refs || has_endnote_refs || has_pageref {
             let substituted: Vec<Run> = para
                 .runs
@@ -1812,7 +1813,7 @@ pub(super) fn render_paragraph_block(
                 Some(Block::Table(t)) if t.position.is_none() => {
                     extra += hang
                         + prev_sa
-                        + first_row_height(t, &ctx, col_geometry[state.current_col].1);
+                        + first_row_height(t, ctx, col_geometry[state.current_col].1);
                     break;
                 }
                 _ => break,
@@ -3199,9 +3200,10 @@ pub(super) fn render_paragraph_block(
     } else if let Some(ref hr) = para.horizontal_rule {
         let line_bottom = state.pb.slot_top - content_h;
         draw_horizontal_rule(&mut state.pb.content, para, hr, col_x, col_w, line_bottom);
-    } else if para.image.is_some() && para.content_height > 0.0 {
+    } else if let Some(img) = &para.image
+        && para.content_height > 0.0
+    {
         if let Some(pdf_name) = images.image_pdf_names.get(&state.global_block_idx) {
-            let img = para.image.as_ref().unwrap();
             // Decorative pictures stay artifacts, as in Word's export.
             if img.decorative {
                 // The paragraph mark still has its element (a heading's H3).

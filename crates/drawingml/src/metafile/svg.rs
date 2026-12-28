@@ -220,7 +220,9 @@ impl Parser {
             "polyline" | "polygon" => {
                 let pts = numbers(n.attribute("points").unwrap_or(""))?;
                 let mut segs: Vec<Seg> = pts
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .enumerate()
                     .map(|(i, p)| {
                         if i == 0 {

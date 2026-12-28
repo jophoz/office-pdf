@@ -185,7 +185,7 @@ pub(super) fn label_face<'a, 't>(
 /// from the map. A run of pure-zero output means the font couldn't render
 /// anything — treat that as a miss and fall through to substitution.
 fn is_all_notdef(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.chunks_exact(2).all(|c| c == [0, 0])
+    !bytes.is_empty() && bytes.as_chunks::<2>().0.iter().all(|c| *c == [0, 0])
 }
 
 /// Under `textAlignment="center"` Word centres the marker on the first

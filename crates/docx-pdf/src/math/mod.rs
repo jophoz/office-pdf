@@ -1157,7 +1157,6 @@ impl<'a> Ctx<'a> {
         b
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn nary(
         &self,
         chr: char,
@@ -1260,7 +1259,6 @@ impl<'a> Ctx<'a> {
         b
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn delim(
         &self,
         open: Option<char>,

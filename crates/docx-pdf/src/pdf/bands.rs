@@ -439,7 +439,6 @@ pub(super) fn add_bands(bands: &mut Vec<Band>, new: Vec<Band>) {
 
 /// Before a body block: its paragraph's blocking floats join the page's
 /// bands, and its first line steps below any band it would overlap.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn step_below_bands(
     state: &mut LayoutState,
     block_idx: usize,
@@ -678,7 +677,6 @@ pub(super) fn prescan_new_page(
 /// column, returning true, and the next line on the next page (Word example:
 /// header tables over both columns from the top margin past the bottom one
 /// put one line a page, its top on the bottom margin of column one).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn place_first_line(
     state: &mut LayoutState,
     first: f32,
@@ -710,7 +708,6 @@ pub(super) fn place_first_line(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn place_moved_first_line(
     state: &mut LayoutState,
     first: f32,

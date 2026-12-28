@@ -63,32 +63,32 @@ pub(super) fn render_smartart(
             content.restore_state();
         }
 
-        if let Some(ref img) = shape.image_fill {
-            if let Some(pdf_name) = image_names.get(&img.id) {
-                content.save_state();
-                draw_shape_path(
-                    content,
-                    sx,
-                    sy,
-                    shape.width,
-                    shape.height,
-                    &shape.shape_type,
-                );
-                content.clip_nonzero();
-                content.end_path();
-                let img_aspect = img.pixel_width as f32 / img.pixel_height.max(1) as f32;
-                let shape_aspect = shape.width / shape.height.max(0.001);
-                let (draw_w, draw_h) = if img_aspect > shape_aspect {
-                    (shape.height * img_aspect, shape.height)
-                } else {
-                    (shape.width, shape.width / img_aspect)
-                };
-                let dx = sx + (shape.width - draw_w) / 2.0;
-                let dy = sy + (shape.height - draw_h) / 2.0;
-                content.transform([draw_w, 0.0, 0.0, draw_h, dx, dy]);
-                content.x_object(pdf_writer::Name(pdf_name.as_bytes()));
-                content.restore_state();
-            }
+        if let Some(ref img) = shape.image_fill
+            && let Some(pdf_name) = image_names.get(&img.id)
+        {
+            content.save_state();
+            draw_shape_path(
+                content,
+                sx,
+                sy,
+                shape.width,
+                shape.height,
+                &shape.shape_type,
+            );
+            content.clip_nonzero();
+            content.end_path();
+            let img_aspect = img.pixel_width as f32 / img.pixel_height.max(1) as f32;
+            let shape_aspect = shape.width / shape.height.max(0.001);
+            let (draw_w, draw_h) = if img_aspect > shape_aspect {
+                (shape.height * img_aspect, shape.height)
+            } else {
+                (shape.width, shape.width / img_aspect)
+            };
+            let dx = sx + (shape.width - draw_w) / 2.0;
+            let dy = sy + (shape.height - draw_h) / 2.0;
+            content.transform([draw_w, 0.0, 0.0, draw_h, dx, dy]);
+            content.x_object(pdf_writer::Name(pdf_name.as_bytes()));
+            content.restore_state();
         }
 
         if rotated {

@@ -808,12 +808,12 @@ fn parse_placed_drawing<R: Read + Seek>(
             return Some(RunDrawingResult::Inline(img));
         }
 
-        if let Some(chart_rid) = find_chart_ref(container) {
-            if let Some(ic) = parse_chart_from_zip(
+        if let Some(chart_rid) = find_chart_ref(container)
+            && let Some(ic) = parse_chart_from_zip(
                 chart_rid, ctx.rels, ctx.zip, display_w, display_h, ctx.theme,
-            ) {
-                return Some(RunDrawingResult::Chart(ic));
-            }
+            )
+        {
+            return Some(RunDrawingResult::Chart(ic));
         }
 
         if display_h > 0.0 && has_diagram_ref(container) {
@@ -870,10 +870,10 @@ pub(super) fn inline_drawing_height(node: roxmltree::Node) -> f32 {
             }
         } else if child.has_tag_name((WML_NS, "r")) {
             height = height.max(inline_drawing_height(child));
-        } else if child.has_tag_name((super::MC_NS_TOP, "AlternateContent")) {
-            if let Some((branch, _)) = super::xml::mc_selected_branch(child) {
-                height = height.max(inline_drawing_height(branch));
-            }
+        } else if child.has_tag_name((super::MC_NS_TOP, "AlternateContent"))
+            && let Some((branch, _)) = super::xml::mc_selected_branch(child)
+        {
+            height = height.max(inline_drawing_height(branch));
         }
     }
     height

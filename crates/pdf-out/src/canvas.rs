@@ -200,14 +200,14 @@ struct TjArray<'a>(&'a [TjItem]);
 
 impl Primitive for TjArray<'_> {
     fn write(self, buf: &mut Buf) {
-        buf.extend([b'[']);
+        buf.extend(*b"[");
         for item in self.0 {
             match item {
                 TjItem::Text(text) => Str(text).write(buf),
                 TjItem::Adjust(adjust) => adjust.write(buf),
             }
         }
-        buf.extend([b']']);
+        buf.extend(*b"]");
     }
 }
 
@@ -296,6 +296,12 @@ impl Content {
     }
 
     pub fn set_line_width(&mut self, width: f32) -> &mut Self {
+        // A PDF line width is not negative; pdf-writer panics on one.
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
         self.inner.set_line_width(width);
         self.record(|r| r.state.line.width = width);
         self
@@ -625,6 +631,12 @@ impl Content {
     }
 }
 
+impl Default for Content {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn lossy(name: Name) -> String {
     String::from_utf8_lossy(name.0).into_owned()
 }
@@ -929,5 +941,14 @@ mod tests {
         content.rect(0.0, 0.0, 1.0, 1.0);
         content.fill_nonzero();
         assert!(content.take_recording().is_empty());
+    }
+
+    #[test]
+    fn a_bad_line_width_does_not_panic() {
+        let mut c = Content::new();
+        for width in [-1.0, f32::NAN, f32::INFINITY] {
+            c.set_line_width(width);
+        }
+        assert_eq!(c.finish().as_slice(), b"0 w\n0 w\n0 w");
     }
 }

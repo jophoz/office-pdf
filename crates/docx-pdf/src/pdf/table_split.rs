@@ -758,10 +758,14 @@ mod floating_nested_tests {
         let split = find_cell_split(&row.cells[0], &CELL_START, 30.0, false);
         assert_eq!(split.item, 1);
         assert!(
-            (partial_row_height(&row, &[], &[split.clone()], f32::INFINITY) - 12.0).abs() < 0.001
+            (partial_row_height(&row, &[], std::slice::from_ref(&split), f32::INFINITY) - 12.0)
+                .abs()
+                < 0.001
         );
         assert!(
-            (partial_row_height(&row, &[split.clone()], &[], f32::INFINITY) - 48.0).abs() < 0.001
+            (partial_row_height(&row, std::slice::from_ref(&split), &[], f32::INFINITY) - 48.0)
+                .abs()
+                < 0.001
         );
         assert!((partial_row_height(&row, &[], &[], f32::INFINITY) - 66.35).abs() < 0.001);
         assert_eq!(find_cell_split(&row.cells[0], &split, 48.0, false).item, 2);
@@ -795,7 +799,9 @@ mod floating_nested_tests {
         };
         let start = CellCursor::at(1, 0);
         assert!(
-            (partial_row_height(&row, &[start.clone()], &[], f32::INFINITY) - 70.0).abs() < 0.001
+            (partial_row_height(&row, std::slice::from_ref(&start), &[], f32::INFINITY) - 70.0)
+                .abs()
+                < 0.001
         );
         assert_eq!(find_cell_split(&row.cells[0], &start, 70.01, false).item, 4);
         assert_eq!(find_cell_split(&row.cells[0], &start, 69.9, false).item, 3);

@@ -5,8 +5,6 @@ use pdf_out::canvas::Content;
 use crate::geometry::{self, ResolvedCommand};
 use crate::model::ShapeGeometry;
 
-use crate::color;
-
 pub fn draw_shape_path(
     content: &mut Content,
     x: f32,
@@ -85,77 +83,4 @@ fn emit_path_commands(content: &mut Content, x: f32, y: f32, path: &geometry::Ev
             }
         }
     }
-}
-
-/// Emit a shape's path for STROKING, honoring each subpath's OOXML `stroke`
-/// flag. Shapes such as braces, brackets, arcs and callouts define a closed
-/// fill-only subpath plus an open stroke-only subpath; stroking the fill
-/// subpath too would draw a spurious closing segment (e.g. a vertical line
-/// across the open side of a "{" brace). When no subpath is explicitly
-/// strokable, all subpaths are emitted, preserving behavior for single-path
-/// shapes whose definitions don't set the flag.
-pub fn draw_shape_stroke_path(
-    content: &mut Content,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    shape: &ShapeGeometry,
-) {
-    match evaluate_shape_geometry(shape, w as f64, h as f64) {
-        Some(eval) => {
-            let any_strokable = eval.paths.iter().any(|p| p.stroke);
-            for path in &eval.paths {
-                if any_strokable && !path.stroke {
-                    continue;
-                }
-                emit_path_commands(content, x, y, path);
-            }
-        }
-        None => {
-            content.rect(x, y, w, h);
-        }
-    }
-}
-
-pub fn render_image_with_clip(
-    content: &mut Content,
-    pdf_name: &str,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    clip: Option<&ShapeGeometry>,
-) {
-    content.save_state();
-    if let Some(geom) = clip {
-        draw_shape_path(content, x, y, w, h, geom);
-        content.clip_nonzero();
-        content.end_path();
-    }
-    content.transform([w, 0.0, 0.0, h, x, y]);
-    content.x_object(pdf_writer::Name(pdf_name.as_bytes()));
-    content.restore_state();
-}
-
-pub fn stroke_image_border(
-    content: &mut Content,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    stroke_color: [u8; 3],
-    stroke_width: f32,
-    clip: Option<&ShapeGeometry>,
-) {
-    content.save_state();
-    color::stroke_rgb(content, stroke_color);
-    content.set_line_width(stroke_width);
-    if let Some(geom) = clip {
-        draw_shape_path(content, x, y, w, h, geom);
-    } else {
-        content.rect(x, y, w, h);
-    }
-    content.stroke();
-    content.restore_state();
 }

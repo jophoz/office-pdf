@@ -821,7 +821,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                     let char_widths = super::paragraph::indent_char_widths(
                         &runs,
                         para_style,
-                        &ctx.styles,
+                        ctx.styles,
                         ctx.grid_char_delta,
                     );
                     let chars_counts =

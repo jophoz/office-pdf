@@ -503,14 +503,14 @@ struct RunArray<'a>(&'a TjRun);
 
 impl Primitive for RunArray<'_> {
     fn write(self, buf: &mut Buf) {
-        buf.extend([b'[']);
+        buf.extend(*b"[");
         for item in &self.0.items {
             match item {
                 RunItem::Text(range) => Str(&self.0.bytes[range.clone()]).write(buf),
                 RunItem::Adjust(adjust) => adjust.write(buf),
             }
         }
-        buf.extend([b']']);
+        buf.extend(*b"]");
     }
 }
 

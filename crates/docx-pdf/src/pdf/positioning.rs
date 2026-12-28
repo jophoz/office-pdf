@@ -11,7 +11,6 @@ use super::color::{fill_rgb, stroke_rgb};
 use super::tagging::Tags;
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_h_position(
     h_relative_from: HRelativeFrom,
     h_position: &HorizontalPosition,
@@ -1204,7 +1203,6 @@ impl FloatZone {
     /// beside this floating object when `y`, the paragraph's first line top,
     /// is inside the zone. Leaves the box as it is otherwise, or when no side
     /// is wide enough.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn narrow_paragraph(
         &self,
         y: f32,
@@ -1542,7 +1540,6 @@ impl FloatingTablePos {
     /// Where a floating table goes: `tblpX`/`tblpXSpec` against its anchor
     /// column (`col_x`, `col_w`), `tblpY` below the page, the margin or the
     /// text (`text_y`: where its anchor paragraph's flow is).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve(
         table: &crate::model::Table,
         pos: &crate::model::TablePosition,

@@ -398,9 +398,13 @@ de gradiente.
   `fillRef`/`lnRef` (o PPTX já usa). O XLSX passa a usar `props` quando
   desenhar formas.
 
-- Avisos do `cargo clippy` no código copiado (`chunks_exact` com tamanho
-  constante, `Default` para `Content`, `from_str` ambíguo). Ficaram como no
-  upstream para facilitar o diff.
+- O que o `docx-pdf` ainda tem em cópia própria, além das fontes: a escrita
+  do PDF (`pdf/canvas.rs`, `display.rs`, `pdf/objstm.rs`, contra `pdf-out`) e
+  os desenhistas de EMF e SVG (`pdf/emf.rs`, `pdf/svg.rs`, contra
+  `drawingml::metafile`), que dependem dela e do `FontEntry`. Juntar nessa
+  ordem: `pdf-out`, fontes, desenhistas. As funções muito longas
+  (`render_paragraph_block` passa de 3400 linhas) se dividem quando houver
+  algo a corrigir nelas.
 - As regras de substituição de fontes em `office-fonts/src/resolve.rs` são as
   do Word. Confirme com exportações do Excel e do PowerPoint antes de confiar
   nelas para esses formatos.

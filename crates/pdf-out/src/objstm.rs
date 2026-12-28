@@ -43,7 +43,7 @@ fn try_pack(pdf: &[u8]) -> Option<Vec<u8>> {
 
     // (id, offset) of in-use objects, in file order.
     let mut objects: Vec<(usize, usize)> = Vec::new();
-    for (id, line) in entries.chunks_exact(20).enumerate() {
+    for (id, line) in entries.as_chunks::<20>().0.iter().enumerate() {
         if line[17] == b'n' {
             objects.push((id, leading_int(line)?));
         }

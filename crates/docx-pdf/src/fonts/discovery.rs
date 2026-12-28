@@ -181,40 +181,6 @@ fn font_directories(extra: &[PathBuf], system: bool) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_listed_custom_dir_is_popped_first() {
-        let dirs = font_directories(&["a".into(), "b".into(), "c".into()], true);
-        assert_eq!(
-            dirs[dirs.len() - 3..],
-            [PathBuf::from("c"), "b".into(), "a".into()]
-        );
-        let own = font_directories(&["a".into(), "b".into()], false);
-        assert_eq!(own, [PathBuf::from("b"), "a".into()]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn word_font_dirs_rank_below_system_dirs() {
-        let dirs = font_directories(&[], true);
-        let pos = |suffix: &str| dirs.iter().position(|d| d.ends_with(suffix)).unwrap();
-        assert!(pos("DFonts") < pos("/System/Library/Fonts"));
-    }
-
-    #[test]
-    fn missing_font_dirs_are_skipped() {
-        let setup = FontSetup {
-            dirs: vec!["/nonexistent/docxide-fonts".into()],
-            cache: false,
-            system: false,
-        };
-        assert!(scan_font_dirs(&setup).lookup.is_empty());
-    }
-}
-
-#[cfg(test)]
 pub(crate) fn test_index() -> &'static FontIndex {
     // The fonts/ mirror that .cargo/config.toml names, as the harness reads it.
     let dirs = std::env::var_os("DOCXIDE_FONTS").unwrap_or_default();
@@ -459,5 +425,39 @@ impl FontIndex {
             let (path, face_index) = self.lookup.get(key)?;
             Some((super::FontSource::File(path.clone()), *face_index))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_listed_custom_dir_is_popped_first() {
+        let dirs = font_directories(&["a".into(), "b".into(), "c".into()], true);
+        assert_eq!(
+            dirs[dirs.len() - 3..],
+            [PathBuf::from("c"), "b".into(), "a".into()]
+        );
+        let own = font_directories(&["a".into(), "b".into()], false);
+        assert_eq!(own, [PathBuf::from("b"), "a".into()]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn word_font_dirs_rank_below_system_dirs() {
+        let dirs = font_directories(&[], true);
+        let pos = |suffix: &str| dirs.iter().position(|d| d.ends_with(suffix)).unwrap();
+        assert!(pos("DFonts") < pos("/System/Library/Fonts"));
+    }
+
+    #[test]
+    fn missing_font_dirs_are_skipped() {
+        let setup = FontSetup {
+            dirs: vec!["/nonexistent/docxide-fonts".into()],
+            cache: false,
+            system: false,
+        };
+        assert!(scan_font_dirs(&setup).lookup.is_empty());
     }
 }

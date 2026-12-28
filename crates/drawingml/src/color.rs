@@ -5,7 +5,7 @@
 use pdf_out::canvas::Content;
 
 use crate::theme::Theme;
-use crate::xml::{DML_NS, dml, emu_attr_opt, f32_attr, frac_attr, parse_hex_color};
+use crate::xml::{DML_NS, dml, f32_attr, frac_attr, parse_hex_color};
 
 /// Set fill color from an RGB byte array.
 pub fn fill_rgb(content: &mut Content, [r, g, b]: [u8; 3]) {
@@ -195,17 +195,6 @@ pub fn parse_solid_fill(sp_pr: roxmltree::Node, theme: &Theme) -> Option<[u8; 3]
     resolve_dml_color(fill, theme)
 }
 
-/// Parse an `a:ln` stroke node into (color, width-in-points). `a:noFill` → None;
-/// width defaults to 0.75pt when the `w` attribute is absent.
-pub fn parse_line_stroke(ln: roxmltree::Node, theme: &Theme) -> Option<([u8; 3], f32)> {
-    if dml(ln, "noFill").is_some() {
-        return None;
-    }
-    let color = parse_solid_fill(ln, theme)?;
-    let width = emu_attr_opt(ln, "w").unwrap_or(0.75);
-    Some((color, width))
-}
-
 // HSL in f64: Office rounds exact halves up (lumMod 50% of 156082 has a red
 // of exactly 10.5 and exports 0B), which f32 noise turns into 10.4999.
 fn rgb_to_hsl(c: [u8; 3]) -> (f64, f64, f64) {
@@ -352,18 +341,5 @@ mod tests {
         assert_eq!(lum(0.6, Some(0.4)), [0x46, 0xB1, 0xE1]);
         assert_eq!(lum(0.4, Some(0.6)), [0x83, 0xCB, 0xEB]);
         assert_eq!(lum(0.2, Some(0.8)), [0xC1, 0xE5, 0xF5]);
-    }
-
-    #[test]
-    fn line_stroke() {
-        let xml = r#"<a:ln xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" w="25400"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln>"#;
-        let doc = roxmltree::Document::parse(xml).unwrap();
-        assert_eq!(
-            parse_line_stroke(doc.root_element(), &theme()),
-            Some(([0x44, 0x72, 0xC4], 2.0))
-        );
-        let none = r#"<a:ln xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:noFill/></a:ln>"#;
-        let doc = roxmltree::Document::parse(none).unwrap();
-        assert_eq!(parse_line_stroke(doc.root_element(), &theme()), None);
     }
 }

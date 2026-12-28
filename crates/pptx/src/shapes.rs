@@ -15,7 +15,7 @@ use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
 use crate::table::{TABLE_URI, Table};
-use crate::xml::{El, attr, bool_attr, child, rel_attr, rel_id};
+use opc::xml::{El, attr, bool_attr, child, rel_attr, rel_id};
 
 /// `a:graphicData @uri` of a SmartArt diagram.
 pub const DIAGRAM_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";

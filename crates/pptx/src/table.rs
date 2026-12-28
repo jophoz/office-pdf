@@ -25,7 +25,7 @@ use drawingml::props::{Color, Fill, Line, PictureSource, StyleRef};
 use drawingml::text::{Anchor, RunProps, TextBody};
 
 use crate::EMU_PER_POINT;
-use crate::xml::{El, attr, bool_attr, child, children, f64_attr};
+use opc::xml::{El, attr, bool_attr, child, children, f64_attr};
 
 /// `a:graphicData @uri` of a table.
 pub const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";

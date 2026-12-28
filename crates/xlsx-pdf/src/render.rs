@@ -10,6 +10,7 @@ use drawingml::{ImageEmbedder, Theme};
 use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
 use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
+use opc::guard::Deadline;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pdf_out::shading::{AxialGradient, GradientFunction, write_axial_pattern};
@@ -28,7 +29,7 @@ use xlsx::{Cell, CellRange, CellRef, CellValue, SheetKind, SheetState, Styles, W
 use crate::chart::{ChartText, WorkbookScheme};
 use crate::color::{self, Role};
 use crate::conditional::{Bar, Marks};
-use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
+use crate::error::{DEFAULT_MAX_PAGES, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, HeaderImage, Normal, PageNumber};
 use crate::headings;
@@ -1083,7 +1084,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             }
         }
         for area in areas {
-            deadline.check()?;
+            if deadline.expired() {
+                return Err(Error::Timeout);
+            }
             let area = if has_area {
                 area
             } else {
@@ -1179,7 +1182,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         };
         let marks = applied.marks.get(i).unwrap_or(&no_marks);
         for page in &layout.pages {
-            deadline.check()?;
+            if deadline.expired() {
+                return Err(Error::Timeout);
+            }
             let page_tiles = RefCell::new(BTreeSet::new());
             let gradients = RefCell::new(Vec::new());
             let mut content = Content::new();
@@ -1406,7 +1411,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         let (w, h) = page::paper_points(page::DEFAULT_PAPER).unwrap_or((595.32, 841.92));
         doc.add_page([w, h], Content::new(), &PageResources::default());
     }
-    let expired = || deadline.check().is_err();
+    let expired = || deadline.expired();
     if !doc.with_parts(|pdf, _| embedder.flush(pdf, &expired)) {
         return Err(Error::Timeout);
     }

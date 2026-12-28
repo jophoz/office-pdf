@@ -1419,6 +1419,7 @@ dependencies = [
  "drawingml-pdf",
  "lopdf",
  "office-fonts",
+ "opc",
  "pdf-out",
  "pdf-writer",
  "text-layout",

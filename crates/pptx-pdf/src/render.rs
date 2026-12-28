@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use drawingml::props::{Fill, StyleMatrix, Xfrm};
 use drawingml::{ImageEmbedder, ShapeGeometry, Theme};
 use office_fonts::FontIndex;
+use opc::guard::Deadline;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pptx::background::Background;
@@ -27,7 +28,7 @@ use pptx::table::{StyleFill, StyleLine};
 use pptx::{ColorMap, Presentation, Slide};
 
 use crate::Options;
-use crate::error::{Deadline, Error};
+use crate::error::Error;
 use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
 use crate::{chart, table, text};
@@ -412,7 +413,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     let mut keys = HashSet::new();
     let mut chars: HashSet<char> = HashSet::new();
     for &(number, slide) in &shown {
-        deadline.check()?;
+        if deadline.expired() {
+            return Err(Error::Timeout);
+        }
         let theme = p.theme(slide);
         let styles = p.styles(slide);
         let colors = Colors {
@@ -421,7 +424,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             styles: &styles,
         };
         walk_slide(p, slide, &mut |shape, _, _, _| {
-            if late || deadline.check().is_err() {
+            if late || deadline.expired() {
                 late = true;
                 return false;
             }
@@ -460,7 +463,9 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
 
     let mut images = ImageEmbedder::new(None).with_fonts(index);
     for &(number, slide) in &shown {
-        deadline.check()?;
+        if deadline.expired() {
+            return Err(Error::Timeout);
+        }
         let theme = p.theme(slide);
         let styles = p.styles(slide);
         let colors = Colors {
@@ -490,7 +495,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             index,
         };
         walk_slide(p, slide, &mut |shape, place, group_fill, text_place| {
-            if late || deadline.check().is_err() {
+            if late || deadline.expired() {
                 late = true;
                 return false;
             }
@@ -516,7 +521,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     if doc.page_count() == 0 {
         doc.add_page([width, height], Content::new(), &PageResources::default());
     }
-    let expired = || deadline.check().is_err();
+    let expired = || deadline.expired();
     if !doc.with_parts(|pdf, _| images.flush(pdf, &expired)) {
         return Err(Error::Timeout);
     }

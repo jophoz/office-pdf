@@ -262,69 +262,6 @@ pub fn bmp_from_parts(info: &[u8], bits: &[u8]) -> Vec<u8> {
     bmp
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_non_wmf() {
-        assert!(!is_wmf(b"\x89PNG\r\n\x1a\n"));
-        assert!(!is_wmf(b""));
-        assert!(wmf_to_raster(b"\x89PNG\r\n\x1a\n").is_none());
-    }
-
-    #[test]
-    fn embedded_emf_joins_wmfc_chunks() {
-        let mut emf = vec![0u8; 92];
-        emf[0..4].copy_from_slice(&1u32.to_le_bytes());
-        emf[40..44].copy_from_slice(b" EMF");
-        let mut wmf = vec![0u8; 18];
-        wmf[..4].copy_from_slice(&STANDARD_MAGIC);
-        for chunk in [&emf[..50], &emf[50..]] {
-            let mut rec = vec![0x0F, 0x00, 0, 0];
-            rec.extend_from_slice(b"WMFC");
-            rec.extend_from_slice(&[0u8; 18]);
-            rec.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-            rec.extend_from_slice(&0u32.to_le_bytes());
-            rec.extend_from_slice(&(emf.len() as u32).to_le_bytes());
-            rec.extend_from_slice(chunk);
-            wmf.extend_from_slice(&((6 + rec.len()) as u32 / 2).to_le_bytes());
-            wmf.extend_from_slice(&META_ESCAPE.to_le_bytes());
-            wmf.extend_from_slice(&rec);
-        }
-        wmf.extend_from_slice(&3u32.to_le_bytes());
-        wmf.extend_from_slice(&0u16.to_le_bytes());
-        assert_eq!(embedded_emf(&wmf), Some(emf.clone()));
-        // A missing chunk leaves the WMF on its own records.
-        assert_eq!(embedded_emf(&wmf[..18 + 94]), None);
-    }
-
-    #[test]
-    fn dib_to_bmp_24bpp_roundtrip() {
-        // Minimal 2x1 24-bpp DIB: BITMAPINFOHEADER (40 bytes) + 6 bytes pixel data + 2 bytes padding
-        let mut dib = Vec::new();
-        dib.extend_from_slice(&40u32.to_le_bytes()); // size
-        dib.extend_from_slice(&2i32.to_le_bytes()); // width
-        dib.extend_from_slice(&1i32.to_le_bytes()); // height
-        dib.extend_from_slice(&1u16.to_le_bytes()); // planes
-        dib.extend_from_slice(&24u16.to_le_bytes()); // bpp
-        dib.extend_from_slice(&0u32.to_le_bytes()); // compression
-        dib.extend_from_slice(&8u32.to_le_bytes()); // image size
-        dib.extend_from_slice(&0i32.to_le_bytes()); // xppm
-        dib.extend_from_slice(&0i32.to_le_bytes()); // yppm
-        dib.extend_from_slice(&0u32.to_le_bytes()); // colors used
-        dib.extend_from_slice(&0u32.to_le_bytes()); // important colors
-        dib.extend_from_slice(&[0xFF, 0, 0, 0, 0xFF, 0, 0, 0]); // 2 BGR pixels + padding
-
-        let bmp = dib_to_bmp(&dib).expect("converts");
-        assert_eq!(&bmp[..2], b"BM");
-        let pixel_off = le_u32(&bmp, 10).unwrap();
-        assert_eq!(pixel_off as usize, 14 + 40); // no palette at 24-bpp
-        let file_size = le_u32(&bmp, 2).unwrap();
-        assert_eq!(file_size as usize, bmp.len());
-    }
-}
-
 /// Translate a vector WMF (polygons, pens and brushes) into an EMF byte
 /// stream for the EMF translator: the stamp in swiss_materials' header is 47
 /// `META_POLYPOLYGON`s, which Word rasterises. Returns `None` when no record
@@ -365,7 +302,8 @@ pub fn wmf_to_emf(data: &[u8]) -> Option<Vec<u8>> {
         }
         h
     };
-    let mut window: (Option<(i32, i32)>, Option<(i32, i32)>) = (None, None);
+    type Pair = Option<(i32, i32)>;
+    let mut window: (Pair, Pair) = (None, None);
     let mut painted = false;
     // META_SETROP2 R2_NOP (11) draws nothing: bulgarian_farmland's emblem
     // first lays its silhouette under R2_NOP, then the real figure.
@@ -545,7 +483,7 @@ pub fn wmf_to_emf(data: &[u8]) -> Option<Vec<u8>> {
         0x10000,
         (108 + body_len) as u32,
         (recs.len() + 1) as u32,
-        (next_handle & 0xffff) | 0u32,
+        (next_handle & 0xffff),
         0,
         0,
         0,
@@ -627,4 +565,67 @@ fn emf_record(ty: u32, body: &[u8]) -> Vec<u8> {
     v.extend_from_slice(&((8 + body.len()) as u32).to_le_bytes());
     v.extend_from_slice(body);
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_wmf() {
+        assert!(!is_wmf(b"\x89PNG\r\n\x1a\n"));
+        assert!(!is_wmf(b""));
+        assert!(wmf_to_raster(b"\x89PNG\r\n\x1a\n").is_none());
+    }
+
+    #[test]
+    fn embedded_emf_joins_wmfc_chunks() {
+        let mut emf = vec![0u8; 92];
+        emf[0..4].copy_from_slice(&1u32.to_le_bytes());
+        emf[40..44].copy_from_slice(b" EMF");
+        let mut wmf = vec![0u8; 18];
+        wmf[..4].copy_from_slice(&STANDARD_MAGIC);
+        for chunk in [&emf[..50], &emf[50..]] {
+            let mut rec = vec![0x0F, 0x00, 0, 0];
+            rec.extend_from_slice(b"WMFC");
+            rec.extend_from_slice(&[0u8; 18]);
+            rec.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&(emf.len() as u32).to_le_bytes());
+            rec.extend_from_slice(chunk);
+            wmf.extend_from_slice(&((6 + rec.len()) as u32 / 2).to_le_bytes());
+            wmf.extend_from_slice(&META_ESCAPE.to_le_bytes());
+            wmf.extend_from_slice(&rec);
+        }
+        wmf.extend_from_slice(&3u32.to_le_bytes());
+        wmf.extend_from_slice(&0u16.to_le_bytes());
+        assert_eq!(embedded_emf(&wmf), Some(emf.clone()));
+        // A missing chunk leaves the WMF on its own records.
+        assert_eq!(embedded_emf(&wmf[..18 + 94]), None);
+    }
+
+    #[test]
+    fn dib_to_bmp_24bpp_roundtrip() {
+        // Minimal 2x1 24-bpp DIB: BITMAPINFOHEADER (40 bytes) + 6 bytes pixel data + 2 bytes padding
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes()); // size
+        dib.extend_from_slice(&2i32.to_le_bytes()); // width
+        dib.extend_from_slice(&1i32.to_le_bytes()); // height
+        dib.extend_from_slice(&1u16.to_le_bytes()); // planes
+        dib.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        dib.extend_from_slice(&0u32.to_le_bytes()); // compression
+        dib.extend_from_slice(&8u32.to_le_bytes()); // image size
+        dib.extend_from_slice(&0i32.to_le_bytes()); // xppm
+        dib.extend_from_slice(&0i32.to_le_bytes()); // yppm
+        dib.extend_from_slice(&0u32.to_le_bytes()); // colors used
+        dib.extend_from_slice(&0u32.to_le_bytes()); // important colors
+        dib.extend_from_slice(&[0xFF, 0, 0, 0, 0xFF, 0, 0, 0]); // 2 BGR pixels + padding
+
+        let bmp = dib_to_bmp(&dib).expect("converts");
+        assert_eq!(&bmp[..2], b"BM");
+        let pixel_off = le_u32(&bmp, 10).unwrap();
+        assert_eq!(pixel_off as usize, 14 + 40); // no palette at 24-bpp
+        let file_size = le_u32(&bmp, 2).unwrap();
+        assert_eq!(file_size as usize, bmp.len());
+    }
 }

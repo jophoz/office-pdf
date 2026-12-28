@@ -22,7 +22,6 @@ pub mod placeholders;
 pub mod shapes;
 pub mod table;
 pub mod text;
-mod xml;
 
 use std::collections::HashMap;
 use std::io::{Read, Seek};
@@ -39,7 +38,7 @@ use crate::background::Background;
 use crate::shapes::{CHART_URI, DIAGRAM_URI, Shape, ShapeKind};
 use crate::table::TableStyles;
 use crate::text::TextStyles;
-use crate::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
+use opc::xml::{El, attr, bool_attr, child, children, f64_attr, rel_id};
 
 pub const EMU_PER_POINT: f64 = 12700.0;
 

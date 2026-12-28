@@ -255,7 +255,6 @@ fn draw_pie_2d(
 /// ponytail: orthographic; Word's default 30° perspective draws the pie
 /// ~4% larger with a fuller near half. Value labels sit at 70% of the
 /// radius on each slice's middle, where Word's best fit varies by slice.
-#[allow(clippy::too_many_arguments)]
 fn draw_pie_3d(
     content: &mut Content,
     chart: &InlineChart,

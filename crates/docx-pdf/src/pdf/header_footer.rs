@@ -709,10 +709,11 @@ fn measure_header_height(
                 }
 
                 // Each w:br (line break) in the paragraph creates an additional line.
-                if is_header && with_floats {
-                    if let Some(canvas_h) = inline_canvas_tab_height(para, text_width, line_h) {
-                        content_h = content_h.max(canvas_h);
-                    }
+                if is_header
+                    && with_floats
+                    && let Some(canvas_h) = inline_canvas_tab_height(para, text_width, line_h)
+                {
+                    content_h = content_h.max(canvas_h);
                 }
                 let br_count = para.runs.iter().filter(|r| r.is_line_break).count();
                 if wrapped_h.is_none() && text_lines.is_none() {
@@ -1923,10 +1924,10 @@ pub(super) fn render_header_footer(
                     0.0
                 };
                 let mut para_h = lines_height(&lines, line_h, metrics) - trailing_descent;
-                if is_header {
-                    if let Some(canvas_h) = inline_canvas_tab_height(para, text_width, line_h) {
-                        para_h = para_h.max(canvas_h);
-                    }
+                if is_header
+                    && let Some(canvas_h) = inline_canvas_tab_height(para, text_width, line_h)
+                {
+                    para_h = para_h.max(canvas_h);
                 }
                 draw_connectors(content, true);
                 draw_para_borders(content, cursor_y - para_h);
