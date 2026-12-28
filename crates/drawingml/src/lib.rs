@@ -40,3 +40,20 @@ pub use image_embed::{ImageEmbedder, draw_image, opacity_mask};
 pub use model::{CustomGeometry, CustomPathDef, ShapeGeometry};
 pub use picture::{Picture, Tile};
 pub use theme::Theme;
+
+/// Parse XML kept inside a file: a picture or a theme, never as large as a
+/// sheet (`opc::parse_xml`).
+pub(crate) fn parse_xml(xml: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
+    const MAX_NODES: u32 = 2_000_000;
+    // Counted first: roxmltree makes room for every tag before its limit.
+    if xml.bytes().filter(|&b| b == b'<').count() > MAX_NODES as usize {
+        return Err(roxmltree::Error::NodesLimitReached);
+    }
+    roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            nodes_limit: MAX_NODES,
+            ..Default::default()
+        },
+    )
+}

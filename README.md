@@ -42,6 +42,23 @@ Para acrescentar diretórios, use `OFFICE_PDF_FONTS` (separados por `;` no
 Windows e `:` nos outros sistemas). `OFFICE_PDF_NO_FONT_CACHE=1` desliga o
 cache do índice de fontes.
 
+## Arquivos de desconhecidos
+
+Entrada malformada vira erro, com limites de tamanho, de elementos e de tempo
+nos três formatos. Um bug ainda pode faltar com isso, e falta de memória
+ou estouro de pilha derruba o processo inteiro. Num serviço que recebe
+arquivos de fora, chame o programa em vez da biblioteca, com limites que valem
+para o processo todo:
+
+```bash
+office-pdf --timeout 60 --max-memory 2048 entrada.docx saida.pdf
+```
+
+O código de saída é 0 com o PDF gravado, 1 com um erro (em stderr), 2 com o
+uso errado e 3 quando o tempo acaba; passar da memória (em MB) aborta o
+processo, com outro código. Só o 0 garante um PDF novo na saída. A memória
+contada é a que o programa aloca, sem as fontes mapeadas do disco.
+
 ## Próximos passos
 
 Veja [docs/ROADMAP.md](docs/ROADMAP.md).

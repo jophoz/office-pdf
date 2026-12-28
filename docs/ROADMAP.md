@@ -44,11 +44,12 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   saem como o marcador 1×1, também no XLSX) e um estouro de `u32` na
   numeração automática (`startAt` lido em 1–32767, como o esquema). Um
   gráfico no limite de leitura leva cerca de 2 s (uma forma: o prazo não o
-  interrompe no meio). Falta: prazo durante a leitura no XLSX e no
-  PPTX, teto de elementos por parte neles (30 milhões de elementos em 150 KB
-  levam 2,2 GB), fuzz guiado por cobertura (cargo-fuzz, em Linux).
+  interrompe no meio). XLSX e PPTX recusam partes com mais de 20
+  milhões de tags (`opc::Package::text`: 30 milhões em 120 KB levavam 2,2 GB).
+  Falta: prazo cooperativo durante a leitura no XLSX e no PPTX, fuzz guiado por cobertura (cargo-fuzz, em Linux).
   Um estouro de pilha ou falta de memória aborta o processo e não vira
-  erro: em produção, converta num processo à parte, com teto de memória.
+  erro: com arquivos de desconhecidos, use o programa com `--timeout` e
+  `--max-memory` (README, "Arquivos de desconhecidos").
 
 ## XLSX MVP (X1–X6)
 

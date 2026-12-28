@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 pub(crate) const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -63,7 +63,7 @@ pub(crate) fn parse(data: &[u8]) -> Option<SvgDrawing> {
     let text = std::str::from_utf8(data)
         .ok()?
         .trim_start_matches('\u{feff}');
-    let doc = Document::parse(text).ok()?;
+    let doc = crate::parse_xml(text).ok()?;
     let root = doc.root_element();
     if !root.has_tag_name((SVG_NS, "svg")) {
         return None;

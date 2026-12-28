@@ -2,7 +2,10 @@ use super::*;
 use crate::model::{MathNode, MathRun, MathScript};
 
 fn cambria_math() -> Vec<u8> {
-    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/Cambria.ttc")).unwrap()
+    // The suite's own copy, else the one Windows installs.
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/Cambria.ttc"))
+        .or_else(|_| std::fs::read("C:/Windows/Fonts/cambria.ttc"))
+        .expect("Cambria Math")
 }
 
 fn run(text: &str) -> MathNode {

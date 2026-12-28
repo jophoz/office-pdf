@@ -385,7 +385,7 @@ pub struct TableStyles {
 impl TableStyles {
     /// The styles of a `tblStyleLst` document; malformed XML reads as none.
     pub fn parse(xml: &str) -> Self {
-        let Ok(doc) = roxmltree::Document::parse(xml) else {
+        let Ok(doc) = opc::parse_xml("tableStyles", xml) else {
             return Self::default();
         };
         let root = doc.root_element();

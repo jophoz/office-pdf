@@ -440,7 +440,7 @@ impl<R: Read + Seek> Reader<'_, R> {
             }
         };
         let mut layout_parts = Vec::new();
-        if let Ok(doc) = roxmltree::Document::parse(&xml) {
+        if let Ok(doc) = opc::parse_xml(part, &xml) {
             let root = doc.root_element();
             if let Some(map) = child(root, "clrMap") {
                 self.masters[index].color_map = ColorMap::parse(map);
@@ -512,7 +512,7 @@ impl<R: Read + Seek> Reader<'_, R> {
                 return Ok(index);
             }
         };
-        if let Ok(doc) = roxmltree::Document::parse(&xml) {
+        if let Ok(doc) = opc::parse_xml(part, &xml) {
             let root = doc.root_element();
             let l = &mut self.layouts[index];
             l.kind = attr(root, "type").map(String::from);
@@ -614,7 +614,7 @@ impl Presentation {
             }
             match read_xml(pkg, &part)? {
                 PartXml::Read(xml) => {
-                    if let Ok(doc) = roxmltree::Document::parse(&xml) {
+                    if let Ok(doc) = opc::parse_xml(&part, &xml) {
                         let root = doc.root_element();
                         slide.hidden = bool_attr(root, "show") == Some(false);
                         slide.color_map = color_map_override(root);

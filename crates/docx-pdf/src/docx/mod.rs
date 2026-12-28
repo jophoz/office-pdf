@@ -1205,7 +1205,10 @@ fn parse_zip<R: Read + std::io::Seek>(
     let (title, author, subject, keywords) = parse_core_props(zip);
 
     let xml_content = read_zip_text(zip, "word/document.xml").ok_or_else(|| {
-        Error::InvalidDocx("missing word/document.xml (is this a DOCX file?)".into())
+        Error::InvalidDocx(
+            "word/document.xml is missing, damaged or has too many elements (is this a DOCX file?)"
+                .into(),
+        )
     })?;
 
     let xml = roxmltree::Document::parse(&xml_content)

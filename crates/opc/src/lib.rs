@@ -47,10 +47,12 @@ pub enum Error {
     Zip(String),
     /// A part the caller required is missing.
     MissingPart(String),
-    /// A part or the package as a whole decompresses past its limit.
+    /// A part or the package as a whole decompresses past its limit, or a
+    /// part has too many tags: `limit` counts `unit`s ("bytes", "tags").
     TooLarge {
         part: String,
         limit: u64,
+        unit: &'static str,
     },
     /// A part is not well-formed XML or not UTF-8/UTF-16 text.
     Xml {
@@ -65,8 +67,8 @@ impl fmt::Display for Error {
         match self {
             Error::Zip(e) => write!(f, "not a valid package: {e}"),
             Error::MissingPart(p) => write!(f, "missing part {p}"),
-            Error::TooLarge { part, limit } => {
-                write!(f, "part {part} decompresses past the {limit}-byte limit")
+            Error::TooLarge { part, limit, unit } => {
+                write!(f, "part {part} goes past the limit of {limit} {unit}")
             }
             Error::Xml { part, reason } => write!(f, "part {part}: {reason}"),
             Error::Io(e) => write!(f, "IO error: {e}"),
@@ -209,21 +211,32 @@ impl<R: Read + Seek> Package<R> {
             return Err(Error::TooLarge {
                 part: name.to_string(),
                 limit,
+                unit: "bytes",
             });
         }
         *total += data.len() as u64;
         Ok(Some(data))
     }
 
-    /// A part as text: UTF-8 (a BOM is dropped) or UTF-16 with a BOM.
+    /// A part as text: UTF-8 (a BOM is dropped) or UTF-16 with a BOM. One with
+    /// more than 20 million tags is too large to parse.
     pub fn text(&self, name: &str) -> Result<Option<String>, Error> {
         let Some(bytes) = self.bytes(name)? else {
             return Ok(None);
         };
-        decode_text(&bytes).map(Some).ok_or_else(|| Error::Xml {
-            part: normalize(name).to_string(),
+        let part = normalize(name);
+        let text = decode_text(&bytes).ok_or_else(|| Error::Xml {
+            part: part.to_string(),
             reason: "not UTF-8 or UTF-16 text".into(),
-        })
+        })?;
+        if text.bytes().filter(|&b| b == b'<').count() > MAX_NODES as usize {
+            return Err(Error::TooLarge {
+                part: part.to_string(),
+                limit: MAX_NODES.into(),
+                unit: "tags",
+            });
+        }
+        Ok(Some(text))
     }
 
     /// Like [`Package::text`], but a missing part is an error.
@@ -292,12 +305,20 @@ impl<R: Read + Seek> Package<R> {
     }
 }
 
-/// Parse a part's XML (DTDs refused), mapping errors to [`Error::Xml`].
+/// Tags in one part, and nodes (elements and texts) they make: some 5 million
+/// cells, or 1.5 GB parsed. The tags are counted first, as roxmltree makes
+/// room for all of them before it checks its own limit: 30 million in a 120 KB
+/// file took 2.2 GB.
+const MAX_NODES: u32 = 20_000_000;
+
+/// Parse a part's XML (DTDs and more than 20 million nodes refused), mapping
+/// errors to [`Error::Xml`].
 pub fn parse_xml<'a>(part: &str, xml: &'a str) -> Result<roxmltree::Document<'a>, Error> {
     roxmltree::Document::parse_with_options(
         xml,
         roxmltree::ParsingOptions {
             allow_dtd: false,
+            nodes_limit: MAX_NODES,
             ..Default::default()
         },
     )
@@ -483,6 +504,21 @@ mod tests {
         assert!(matches!(
             p.bytes("b.xml"),
             Err(Error::TooLarge { limit: 6000, .. })
+        ));
+    }
+
+    #[test]
+    fn a_part_of_nothing_but_tags_is_refused() {
+        let read = |tags: usize| {
+            let xml = "<".repeat(tags);
+            let zip = package(&[("[Content_Types].xml", b"<Types/>"), ("p", xml.as_bytes())]);
+            let pkg = Package::from_bytes(zip, Limits::default()).unwrap();
+            pkg.text("p")
+        };
+        assert!(read(1000).is_ok());
+        assert!(matches!(
+            read(MAX_NODES as usize + 1),
+            Err(Error::TooLarge { unit: "tags", .. })
         ));
     }
 

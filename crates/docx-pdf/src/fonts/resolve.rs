@@ -1173,7 +1173,17 @@ mod tests {
             let Some(FontSource::File(path)) = entry.font_source else {
                 panic!("resolved to a file");
             };
-            path.file_name().unwrap().to_string_lossy().to_lowercase()
+            let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
+            // Office's cloud fonts are numbered files under their family's
+            // name, and Windows abbreviates Courier New.
+            if name.trim_end_matches(".ttf").parse::<u64>().is_ok() {
+                let family = path.parent().and_then(|p| p.file_name()).unwrap();
+                format!("{}.ttf", family.to_string_lossy().to_lowercase())
+            } else if name == "cour.ttf" {
+                "courier new.ttf".into()
+            } else {
+                name
+            }
         };
         use FontFamily::*;
         let aptos = Some("Aptos");

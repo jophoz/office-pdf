@@ -78,7 +78,7 @@ impl Theme {
     /// Malformed XML gives the default theme.
     pub fn parse(xml: &str, east_asia_lang: Option<&str>, bidi_lang: Option<&str>) -> Self {
         let mut theme = Self::default();
-        let Ok(doc) = roxmltree::Document::parse(xml) else {
+        let Ok(doc) = crate::parse_xml(xml) else {
             log::warn!("theme: malformed XML, using defaults");
             return theme;
         };
