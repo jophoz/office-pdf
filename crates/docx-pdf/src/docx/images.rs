@@ -216,7 +216,7 @@ fn apply_pic_props(img: &mut EmbeddedImage, container: roxmltree::Node, theme: &
     img.inner_shadow = effects.inner_shadow;
     img.reflection = effects.reflection;
     img.clip_geometry = sp_pr
-        .map(super::textbox::parse_shape_geometry)
+        .map(|n| drawingml::geometry_xml::parse_geometry(n).unwrap_or_default())
         .filter(|g| g.preset.as_deref() != Some("rect") || g.custom.is_some());
     apply_blip_props(img, container);
 }

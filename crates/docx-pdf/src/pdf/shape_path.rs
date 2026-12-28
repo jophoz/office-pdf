@@ -2,8 +2,8 @@
 
 use super::canvas::Content;
 
-use crate::geometry::{self, ResolvedCommand};
 use crate::model::{PictureOutline, ShapeGeometry};
+use drawingml::geometry::{self, ResolvedCommand};
 
 use super::color;
 

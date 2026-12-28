@@ -61,6 +61,51 @@ pub fn parse_hex_color(val: &str) -> Option<[u8; 3]> {
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
+/// Whether `xml` has more tags, or deeper, than allowed. Asked before parsing:
+/// roxmltree makes room for every tag first, and its readers recurse.
+pub fn too_complex(xml: &str, max_tags: usize, max_depth: usize) -> bool {
+    let bytes = xml.as_bytes();
+    let (mut at, mut depth, mut tags) = (0, 0usize, 0usize);
+    let past = |from: usize, end: &str| xml[from..].find(end).map(|i| from + i + end.len());
+    while let Some(open) = bytes[at..].iter().position(|&b| b == b'<') {
+        let start = at + open;
+        let rest = &bytes[start..];
+        let skipped = if rest.starts_with(b"<!--") {
+            past(start, "-->")
+        } else if rest.starts_with(b"<![CDATA[") {
+            past(start, "]]>")
+        } else if rest.starts_with(b"<?") {
+            past(start, "?>")
+        } else {
+            let mut quote = None;
+            let Some(len) = rest.iter().position(|&b| {
+                match quote {
+                    Some(q) if q == b => quote = None,
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    _ => {}
+                }
+                b == b'>' && quote.is_none()
+            }) else {
+                break;
+            };
+            tags += 1;
+            if rest.starts_with(b"</") {
+                depth = depth.saturating_sub(1);
+            } else if rest[len - 1] != b'/' {
+                depth += 1;
+            }
+            if depth > max_depth || tags > max_tags {
+                return true;
+            }
+            Some(start + len + 1)
+        };
+        // Cut short: the parser rejects it.
+        let Some(next) = skipped else { break };
+        at = next;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

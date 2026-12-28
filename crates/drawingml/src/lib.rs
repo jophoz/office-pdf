@@ -45,8 +45,9 @@ pub use theme::Theme;
 /// sheet (`opc::parse_xml`).
 pub(crate) fn parse_xml(xml: &str) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
     const MAX_NODES: u32 = 2_000_000;
-    // Counted first: roxmltree makes room for every tag before its limit.
-    if xml.bytes().filter(|&b| b == b'<').count() > MAX_NODES as usize {
+    // On the caller's stack: a real picture nests a few dozen elements.
+    const MAX_DEPTH: usize = 256;
+    if xml::too_complex(xml, MAX_NODES as usize, MAX_DEPTH) {
         return Err(roxmltree::Error::NodesLimitReached);
     }
     roxmltree::Document::parse_with_options(

@@ -5,10 +5,10 @@ use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Name, Str};
 
 use crate::fonts::FontEntry;
-use crate::geometry::{self, ResolvedCommand};
 use crate::model::{
     AutoFit, HorizontalPosition, TextFill, TextGlow, TextOutline, TextShadow, Textbox,
 };
+use drawingml::geometry::{self, ResolvedCommand};
 
 use super::color::{fill_color_or_black, fill_rgb, set_fill_and_stroke_alpha, stroke_rgb};
 use super::{GradientSpec, set_fill_pattern};

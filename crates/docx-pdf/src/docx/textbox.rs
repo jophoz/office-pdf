@@ -1,12 +1,11 @@
 use std::io::Read;
 
-use crate::geometry::{FormulaOp, PathFill};
 use crate::model::{
-    ArrowEnd, AutoFit, ConnectorShape, ConnectorType, CustomGeometry, CustomGuideDef,
-    CustomPathCommand, CustomPathDef, HRelativeFrom, HorizontalPosition, LineEnd, LineEndSize,
-    Paragraph, ShapeFill, ShapeGeometry, Table, TextAnchor, TextDirection, Textbox, TextboxLink,
+    ArrowEnd, AutoFit, ConnectorShape, ConnectorType, HRelativeFrom, HorizontalPosition, LineEnd,
+    LineEndSize, Paragraph, ShapeFill, Table, TextAnchor, TextDirection, Textbox, TextboxLink,
     VRelativeFrom, VerticalPosition,
 };
+use drawingml::geometry_xml::parse_geometry;
 
 use super::color::{apply_color_transforms, parse_solid_fill, resolve_dml_color, solid_fill_alpha};
 use super::images::{extent_dimensions, parse_anchor_position};
@@ -16,17 +15,6 @@ use super::{
     DML_NS, ParseContext, WML_NS, WPG_NS, WPS_NS, angle_attr, dml as find_dml,
     dml_children as find_dml_all, emu_attr_opt, frac_attr, wps as find_wps,
 };
-
-fn collect_dml_points(parent: roxmltree::Node) -> Vec<(String, String)> {
-    find_dml_all(parent, "pt")
-        .map(|pt| {
-            (
-                pt.attribute("x").unwrap_or("0").to_string(),
-                pt.attribute("y").unwrap_or("0").to_string(),
-            )
-        })
-        .collect()
-}
 
 pub(super) fn find_sp_pr<'a>(wsp: roxmltree::Node<'a, 'a>) -> Option<roxmltree::Node<'a, 'a>> {
     wsp.children()
@@ -143,154 +131,6 @@ fn parse_style_fill(wsp: roxmltree::Node, theme: &ThemeFonts) -> Option<ShapeFil
     }
 }
 
-/// Parse `a:prstGeom` or `a:custGeom` from an spPr node into `ShapeGeometry`.
-pub(super) fn parse_shape_geometry(sp_pr: roxmltree::Node) -> ShapeGeometry {
-    if let Some(prst_geom) = find_dml(sp_pr, "prstGeom") {
-        let preset = prst_geom.attribute("prst").unwrap_or("rect").to_string();
-        let adjustments = parse_avlst(prst_geom);
-        return ShapeGeometry {
-            preset: Some(preset),
-            adjustments,
-            custom: None,
-        };
-    }
-
-    if let Some(cust_geom) = find_dml(sp_pr, "custGeom")
-        && let Some(custom) = parse_custom_geometry(cust_geom)
-    {
-        return ShapeGeometry {
-            preset: None,
-            adjustments: Vec::new(),
-            custom: Some(custom),
-        };
-    }
-
-    ShapeGeometry::default()
-}
-
-pub(super) fn parse_avlst(parent: roxmltree::Node) -> Vec<(String, i64)> {
-    let Some(avlst) = find_dml(parent, "avLst") else {
-        return Vec::new();
-    };
-    find_dml_all(avlst, "gd")
-        .filter_map(|gd| {
-            let name = gd.attribute("name")?.to_string();
-            let fmla = gd.attribute("fmla")?;
-            let val = fmla.strip_prefix("val ")?.trim().parse::<i64>().ok()?;
-            Some((name, val))
-        })
-        .collect()
-}
-
-fn parse_custom_geometry(cust_geom: roxmltree::Node) -> Option<CustomGeometry> {
-    let adjust_defaults = parse_avlst(cust_geom);
-
-    let guides = find_dml(cust_geom, "gdLst")
-        .map(|gdlst| {
-            find_dml_all(gdlst, "gd")
-                .filter_map(|gd| {
-                    let name = gd.attribute("name")?.to_string();
-                    let fmla = gd.attribute("fmla")?;
-                    let parts: Vec<&str> = fmla.split_whitespace().collect();
-                    let op = FormulaOp::from_str(parts.first()?)?;
-                    let x = parts.get(1).unwrap_or(&"").to_string();
-                    let y = parts.get(2).unwrap_or(&"").to_string();
-                    let z = parts.get(3).unwrap_or(&"").to_string();
-                    Some(CustomGuideDef { name, op, x, y, z })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let paths = find_dml(cust_geom, "pathLst")
-        .map(|path_lst| {
-            find_dml_all(path_lst, "path")
-                .map(|path| {
-                    let w = path.attribute("w").and_then(|v| v.parse::<i64>().ok());
-                    let h = path.attribute("h").and_then(|v| v.parse::<i64>().ok());
-                    let fill = match path.attribute("fill") {
-                        Some("none") => PathFill::None,
-                        _ => PathFill::Norm,
-                    };
-                    let stroke = path.attribute("stroke") != Some("0");
-                    let commands = parse_path_commands(path);
-                    CustomPathDef {
-                        commands,
-                        w,
-                        h,
-                        fill,
-                        stroke,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Some(CustomGeometry {
-        adjust_defaults,
-        guides,
-        paths,
-    })
-}
-
-fn parse_path_commands(path: roxmltree::Node) -> Vec<CustomPathCommand> {
-    let mut commands = Vec::new();
-    for child in path
-        .children()
-        .filter(|n| n.tag_name().namespace() == Some(DML_NS))
-    {
-        match child.tag_name().name() {
-            "moveTo" => {
-                if let Some((x, y)) = collect_dml_points(child).into_iter().next() {
-                    commands.push(CustomPathCommand::MoveTo { x, y });
-                }
-            }
-            "lnTo" => {
-                if let Some((x, y)) = collect_dml_points(child).into_iter().next() {
-                    commands.push(CustomPathCommand::LineTo { x, y });
-                }
-            }
-            "arcTo" => {
-                commands.push(CustomPathCommand::ArcTo {
-                    wr: child.attribute("wR").unwrap_or("0").to_string(),
-                    hr: child.attribute("hR").unwrap_or("0").to_string(),
-                    st_ang: child.attribute("stAng").unwrap_or("0").to_string(),
-                    sw_ang: child.attribute("swAng").unwrap_or("0").to_string(),
-                });
-            }
-            "cubicBezTo" => {
-                let pts = collect_dml_points(child);
-                if pts.len() == 3 {
-                    commands.push(CustomPathCommand::CubicBezTo {
-                        x1: pts[0].0.clone(),
-                        y1: pts[0].1.clone(),
-                        x2: pts[1].0.clone(),
-                        y2: pts[1].1.clone(),
-                        x3: pts[2].0.clone(),
-                        y3: pts[2].1.clone(),
-                    });
-                }
-            }
-            "quadBezTo" => {
-                let pts = collect_dml_points(child);
-                if pts.len() == 2 {
-                    commands.push(CustomPathCommand::QuadBezTo {
-                        x1: pts[0].0.clone(),
-                        y1: pts[0].1.clone(),
-                        x2: pts[1].0.clone(),
-                        y2: pts[1].1.clone(),
-                    });
-                }
-            }
-            "close" => {
-                commands.push(CustomPathCommand::Close);
-            }
-            _ => {}
-        }
-    }
-    commands
-}
-
 /// Line and arc presets without text are connectors.
 pub(super) fn is_connector_wsp(wsp: roxmltree::Node, sp_pr: roxmltree::Node) -> bool {
     let prst = find_dml(sp_pr, "prstGeom").and_then(|g| g.attribute("prst"));
@@ -388,7 +228,7 @@ pub(super) fn parse_wsp_shape<R: Read + std::io::Seek>(
         .and_then(|ln| ln.attribute("cmpd"))
         .map_or_else(Default::default, crate::model::CompoundLine::from_dml);
 
-    let shape_type = sp_pr.map(parse_shape_geometry).unwrap_or_default();
+    let shape_type = sp_pr.and_then(parse_geometry).unwrap_or_default();
 
     let body_pr = find_wps(wsp, "bodyPr");
     let no_text_wrap = body_pr

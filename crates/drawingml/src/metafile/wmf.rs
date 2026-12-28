@@ -25,23 +25,23 @@ const META_DIBSTRETCHBLT: u16 = 0x0B41; // adds srcH/srcW: 20 param bytes
 const META_STRETCHDIB: u16 = 0x0F43; // adds colorUsage: 22 param bytes
 
 /// Little-endian reads of `b` at byte offset `o`; `None` past the end.
-pub(super) fn le_u32(b: &[u8], o: usize) -> Option<u32> {
+pub fn le_u32(b: &[u8], o: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-pub(super) fn le_i32(b: &[u8], o: usize) -> Option<i32> {
+pub fn le_i32(b: &[u8], o: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?))
 }
 
-pub(super) fn le_u16(b: &[u8], o: usize) -> Option<u16> {
+pub fn le_u16(b: &[u8], o: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
 }
 
-pub(super) fn le_i16(b: &[u8], o: usize) -> Option<i16> {
+pub fn le_i16(b: &[u8], o: usize) -> Option<i16> {
     Some(i16::from_le_bytes(b.get(o..o + 2)?.try_into().ok()?))
 }
 
-pub(super) fn is_wmf(data: &[u8]) -> bool {
+pub fn is_wmf(data: &[u8]) -> bool {
     data.len() >= 4 && (data[..4] == PLACEABLE_MAGIC || data[..4] == STANDARD_MAGIC)
 }
 
@@ -143,7 +143,7 @@ const WMFC_HEADER: usize = 34;
 
 /// The EMF that Word stores alongside a WMF's own records, split over
 /// "WMFC" comment escapes. When present it is the full-fidelity picture.
-pub(super) fn embedded_emf(data: &[u8]) -> Option<Vec<u8>> {
+pub fn embedded_emf(data: &[u8]) -> Option<Vec<u8>> {
     let mut emf = Vec::new();
     let mut total = 0usize;
     for (func, rec) in wmf_records(data)?.map_while(|r| r) {
@@ -163,7 +163,7 @@ pub(super) fn embedded_emf(data: &[u8]) -> Option<Vec<u8>> {
 
 /// Convert a WMF into a raster image (BMP for a single DIB, PNG for a composited
 /// multi-DIB metafile). Returns `None` for vector WMFs and malformed input.
-pub(super) fn wmf_to_raster(data: &[u8]) -> Option<Vec<u8>> {
+pub fn wmf_to_raster(data: &[u8]) -> Option<Vec<u8>> {
     let blits = collect_dib_blits(data)?;
     match blits.as_slice() {
         [] => None,
@@ -250,7 +250,7 @@ fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
 
 /// Prepend a BITMAPFILEHEADER to a DIB given as its BITMAPINFO (header + colour
 /// table) and pixel bits. Shared with the EMF EMR_STRETCHDIBITS path.
-pub(super) fn bmp_from_parts(info: &[u8], bits: &[u8]) -> Vec<u8> {
+pub fn bmp_from_parts(info: &[u8], bits: &[u8]) -> Vec<u8> {
     let pixel_off = 14 + info.len();
     let mut bmp = Vec::with_capacity(pixel_off + bits.len());
     bmp.extend_from_slice(b"BM");
@@ -329,7 +329,7 @@ mod tests {
 /// stream for the EMF translator: the stamp in swiss_materials' header is 47
 /// `META_POLYPOLYGON`s, which Word rasterises. Returns `None` when no record
 /// paints. ponytail: arcs and bitmaps in vector WMFs stay undrawn.
-pub(super) fn wmf_to_emf(data: &[u8]) -> Option<Vec<u8>> {
+pub fn wmf_to_emf(data: &[u8]) -> Option<Vec<u8>> {
     let i16_at = |o: usize| le_i16(data, o).map(i32::from);
     let records = wmf_records(data)?;
     let (bbox, units_per_inch) = if data.starts_with(&PLACEABLE_MAGIC) {

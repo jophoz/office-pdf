@@ -1,6 +1,6 @@
 //! Minimal EMF → PDF Form XObject translator.
 //!
-//! Walks the EMF record stream from `crate::docx::emf` and emits PDF drawing
+//! Walks the EMF record stream from `drawingml::metafile::emf` and emits PDF drawing
 //! operators into a Form XObject whose bbox is `[0 0 1 1]`. The Form XObject
 //! is then placed by the existing image-rendering pipeline, which scales it
 //! by the inline image's `display_width × display_height`.
@@ -11,8 +11,8 @@ use super::canvas::{Content, TjItem};
 use pdf_writer::{Name, Pdf, Rect, Ref};
 
 use super::color::{fill_rgb, stroke_rgb};
-use crate::docx::emf::{EmfRecord, FillRule, for_each_record, parse_header};
 use crate::fonts::{FontEntry, font_key_for};
+use drawingml::metafile::emf::{EmfRecord, FillRule, for_each_record, parse_header};
 
 #[derive(Clone)]
 enum EmfObject {
@@ -358,6 +358,22 @@ impl Translator<'_> {
             // GDI fills a RECTANGLE nonzero whatever the polygon fill mode says.
             Rectangle(l, t, r, b) => {
                 self.rect(*l, *t, *r - *l, *b - *t);
+                self.paint(FillRule::Winding);
+            }
+            Ellipse(l, t, r, b) => {
+                let (u0, v0) = self.mapper.map(&self.state, *l, *t);
+                let (u1, v1) = self.mapper.map(&self.state, *r, *b);
+                let (cx, cy) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+                let (rx, ry) = ((u1 - u0).abs() / 2.0, (v1 - v0).abs() / 2.0);
+                // Four Bezier quarters (kappa = 4(√2 − 1)/3).
+                let (kx, ky) = (rx * 0.552_284_8, ry * 0.552_284_8);
+                let c = &mut self.content;
+                c.move_to(cx + rx, cy);
+                c.cubic_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry);
+                c.cubic_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy);
+                c.cubic_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry);
+                c.cubic_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy);
+                c.close_path();
                 self.paint(FillRule::Winding);
             }
             PatBlt { x, y, w, h, rop } => {

@@ -7,7 +7,7 @@ use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Pdf, Rect, Ref};
 
 use super::color::{fill_rgb, stroke_rgb};
-use crate::docx::svg::{IDENTITY, Seg, parse};
+use drawingml::metafile::svg::{IDENTITY, Seg, parse};
 
 pub(super) fn svg_to_form_xobject(
     svg: &[u8],

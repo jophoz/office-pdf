@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use roxmltree::Node;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
-pub(crate) const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// Control-point distance, as a fraction of the radius, of a quarter-circle Bézier.
 const KAPPA: f32 = 0.552_284_8;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Seg {
+pub enum Seg {
     Move(f32, f32),
     Line(f32, f32),
     Cubic(f32, f32, f32, f32, f32, f32),
@@ -22,7 +22,7 @@ pub(crate) enum Seg {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SvgItem {
+pub struct SvgItem {
     pub segs: Vec<Seg>,
     /// Maps the item's user space into viewBox space (`a b c d e f`).
     pub transform: [f32; 6],
@@ -41,12 +41,12 @@ pub(crate) struct SvgItem {
 /// The viewBox is stretched to the picture extent whatever
 /// `preserveAspectRatio` says: Word resizes an SVG like any picture (probe
 /// s07, a 160×80 viewBox in a 166×166pt frame fills it).
-pub(crate) struct SvgDrawing {
+pub struct SvgDrawing {
     pub view_box: [f32; 4],
     pub items: Vec<SvgItem>,
 }
 
-pub(crate) fn looks_like_svg(data: &[u8]) -> bool {
+pub fn looks_like_svg(data: &[u8]) -> bool {
     let start = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     start
         .iter()
@@ -56,7 +56,7 @@ pub(crate) fn looks_like_svg(data: &[u8]) -> bool {
 }
 
 /// None means "not an SVG we can draw": the caller falls back to the raster.
-pub(crate) fn parse(data: &[u8]) -> Option<SvgDrawing> {
+pub fn parse(data: &[u8]) -> Option<SvgDrawing> {
     if !looks_like_svg(data) {
         return None;
     }
@@ -480,7 +480,7 @@ fn parse_stylesheet(root: Node) -> Option<HashMap<String, Vec<(String, String)>>
 }
 
 /// `p ∘ l`: apply `l` first, then `p`.
-pub(crate) fn multiply(p: [f32; 6], l: [f32; 6]) -> [f32; 6] {
+pub fn multiply(p: [f32; 6], l: [f32; 6]) -> [f32; 6] {
     [
         p[0] * l[0] + p[2] * l[1],
         p[1] * l[0] + p[3] * l[1],
@@ -673,7 +673,7 @@ fn quad(out: &mut Vec<Seg>, (x0, y0): (f32, f32), (qx, qy): (f32, f32), (x, y): 
     ));
 }
 
-pub(crate) fn path_data(d: &str) -> Option<Vec<Seg>> {
+pub fn path_data(d: &str) -> Option<Vec<Seg>> {
     let mut t = Tokens {
         b: d.as_bytes(),
         i: 0,

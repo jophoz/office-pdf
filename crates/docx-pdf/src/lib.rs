@@ -21,7 +21,6 @@ mod docx;
 mod error;
 mod fast_hash;
 mod fonts;
-mod geometry;
 mod limits;
 mod math;
 mod model;

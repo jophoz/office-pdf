@@ -7,11 +7,11 @@ use super::color::{parse_line_stroke, parse_solid_fill, resolve_dml_color};
 use super::group::dml_pair;
 use super::media::{find_blip_embed, read_image_from_zip};
 use super::styles::ThemeFonts;
-use super::textbox::parse_shape_geometry;
 use super::{
     DIAGRAM_NS, DML_NS, DSP_NS, ParseContext, dml, dsp, emu_attr, f32_attr, frac_attr, part_path,
     read_zip_text,
 };
+use drawingml::geometry_xml::parse_geometry;
 
 /// Load the OPC relationship file for a given part and resolve relative targets
 /// to full zip paths (e.g. `../media/image1.jpg` relative to `word/diagrams/`
@@ -196,7 +196,7 @@ fn parse_dsp_shape<R: Read + Seek>(
         width: w,
         height: h,
         rotation_deg,
-        shape_type: parse_shape_geometry(sp_pr),
+        shape_type: parse_geometry(sp_pr).unwrap_or_default(),
         fill,
         image_fill,
         stroke_color,

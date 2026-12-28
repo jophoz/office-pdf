@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
+use drawingml::metafile::{emf, svg, wmf};
+
 use crate::model::{EmbeddedImage, ImageFormat};
 
 use super::{DML_NS, REL_NS, emu_attr_opt, frac_attr, part_path, read_zip_bytes};
@@ -335,8 +337,8 @@ pub(super) fn image_dimensions(data: &[u8]) -> Option<(u32, u32, ImageFormat, u8
         return Some((width, height, ImageFormat::Bmp, 3));
     }
 
-    if super::emf::is_emf(data) {
-        let (bw, bh) = super::emf::parse_header(data)?.bounds_size();
+    if emf::is_emf(data) {
+        let (bw, bh) = emf::parse_header(data)?.bounds_size();
         // Pixel dimensions don't strictly apply to vector EMFs — use the
         // bounds-rect logical size so downstream code that expects them gets
         // a sensible aspect ratio.
@@ -345,8 +347,8 @@ pub(super) fn image_dimensions(data: &[u8]) -> Option<(u32, u32, ImageFormat, u8
         return Some((pw, ph, ImageFormat::Emf, 0));
     }
 
-    if super::svg::looks_like_svg(data) {
-        let drawing = super::svg::parse(data)?;
+    if svg::looks_like_svg(data) {
+        let drawing = svg::parse(data)?;
         let px = |v: f32| v.round().max(1.0) as u32;
         return Some((
             px(drawing.view_box[2]),
@@ -414,13 +416,13 @@ fn read_media_part<R: Read + Seek>(
     path: &str,
 ) -> Option<EmbeddedImage> {
     let mut data = read_zip_bytes(zip, path)?;
-    if super::wmf::is_wmf(&data) {
-        data = match super::wmf::embedded_emf(&data) {
+    if wmf::is_wmf(&data) {
+        data = match wmf::embedded_emf(&data) {
             Some(emf) => emf,
-            None => super::wmf::wmf_to_raster(&data).or_else(|| super::wmf::wmf_to_emf(&data))?,
+            None => wmf::wmf_to_raster(&data).or_else(|| wmf::wmf_to_emf(&data))?,
         };
     }
-    if let Some(bmp) = super::emf::emf_to_raster(&data) {
+    if let Some(bmp) = emf::emf_to_raster(&data) {
         data = bmp;
     } else if let Some(png) = gif_or_tiff_to_png(&data) {
         data = png;

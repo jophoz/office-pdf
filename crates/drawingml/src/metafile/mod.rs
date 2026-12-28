@@ -7,11 +7,11 @@
 //! translators `emf_pdf` and `svg_pdf` from `src/pdf/emf.rs` and
 //! `src/pdf/svg.rs`.
 
-pub(crate) mod emf;
+pub mod emf;
 pub(crate) mod emf_pdf;
-pub(crate) mod svg;
+pub mod svg;
 pub(crate) mod svg_pdf;
-pub(crate) mod wmf;
+pub mod wmf;
 
 use std::collections::HashMap;
 
@@ -161,6 +161,20 @@ mod tests {
         assert_eq!(vector_size(svg), Some((ImageFormat::Svg, 400, 300)));
         let pic = Picture::from_bytes(svg.to_vec()).expect("an SVG picture");
         assert_eq!(pic.format, ImageFormat::Svg);
+    }
+
+    #[test]
+    fn a_deeply_nested_svg_is_refused() {
+        // The reader recurses; 5000 groups overflowed a 1 MB stack.
+        let svg = |n: usize| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{}<rect width="5" height="5"/>{}</svg>"#,
+                "<g>".repeat(n),
+                "</g>".repeat(n)
+            )
+        };
+        assert!(svg::parse(svg(100).as_bytes()).is_some());
+        assert!(svg::parse(svg(100_000).as_bytes()).is_none());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 /// Code generator: parses presetShapeDefinitions.xml (ECMA-376 Annex D) and emits
-/// `src/geometry/definitions.rs` with all 187 preset shape definitions as Rust const data.
+/// `../drawingml/src/geometry/definitions.rs` with all 187 preset shape definitions as Rust const data.
 ///
 /// Usage:
 ///   generate-shapes [input.xml] [output.rs]

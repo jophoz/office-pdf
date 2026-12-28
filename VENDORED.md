@@ -22,7 +22,9 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 | `limits.rs` | novo: limites de bytes, elementos, profundidade, prazo e pixels de efeito; a conversão roda numa thread com pilha de 256 MB |
 | `lib.rs`, `error.rs` | `ConvertOptions::timeout` (60 s por padrão) e `Error::Timeout` |
 | `fonts/resolve.rs`, `math/tests.rs` | só testes: aceitam as fontes do Windows e as de nuvem do Office |
-| `docx/xml.rs` e os leitores de `docx/` (`alt_chunk`, `chartex`, `charts`, `images`, `mod`, `runs`, `sections`, `smartart`, `styles`, `svg`, `tables`, `textbox`, `vml_object`) | números por `num`, finitos e limitados; tetos de comprimento, colunas, pontos de gráfico e tamanho das partes; `w:line` negativo lido como o Word lê |
+| `docx/xml.rs` e os leitores de `docx/` (`alt_chunk`, `chartex`, `charts`, `images`, `mod`, `runs`, `sections`, `smartart`, `styles`, `tables`, `textbox`, `vml_object`) | números por `num`, finitos e limitados; tetos de comprimento, colunas, pontos de gráfico e tamanho das partes; `w:line` negativo lido como o Word lê |
+| `geometry/`, `docx/{emf,wmf,svg}.rs`, os tipos de geometria de `model/drawing.rs` e a leitura de `prstGeom`/`custGeom` de `docx/textbox.rs` | removidos: usa os de `crates/drawingml` (`geometry`, `metafile`, `model`, `geometry_xml`), que tinham as mesmas origens |
+| `pdf/emf.rs` | desenha o registro `Ellipse` |
 | `pdf/{canvas,charts,color,images,layout,mod,page_builder,paragraph,table_layout}.rs` | espessura de linha nunca negativa; tetos de memória em efeitos, PNG e linhas ao lado de flutuantes; gradiente com menos de duas paradas; prazo conferido |
 
 ## Arquivos copiados para as crates compartilhadas

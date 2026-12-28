@@ -312,6 +312,7 @@ name = "docxide-pdf"
 version = "0.23.3"
 dependencies = [
  "crc32fast",
+ "drawingml",
  "fast_image_resize",
  "image",
  "jpeg-encoder",

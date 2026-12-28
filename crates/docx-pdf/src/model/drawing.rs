@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use crate::geometry::PathFill;
-
 use super::{
     EffectExtent, HRelativeFrom, HorizontalPosition, Paragraph, Span, Table, TextDirection,
     VRelativeFrom, VerticalPosition, WrapText, WrapType,
@@ -225,43 +223,7 @@ pub(crate) fn aligned_spans(
     (x, y)
 }
 
-/// Covers all 187 OOXML preset shapes and arbitrary custom geometry (a:custGeom).
-#[derive(Clone, Debug)]
-pub struct ShapeGeometry {
-    pub preset: Option<String>,
-    pub adjustments: Vec<(String, i64)>,
-    pub custom: Option<CustomGeometry>,
-}
-
-impl Default for ShapeGeometry {
-    fn default() -> Self {
-        Self {
-            preset: Some("rect".to_string()),
-            adjustments: Vec::new(),
-            custom: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct CustomGeometry {
-    pub adjust_defaults: Vec<(String, i64)>,
-    pub guides: Vec<CustomGuideDef>,
-    pub paths: Vec<CustomPathDef>,
-}
-
-pub type CustomGuideDef = crate::geometry::GuideDef<String>;
-
-#[derive(Clone, Debug)]
-pub struct CustomPathDef {
-    pub commands: Vec<CustomPathCommand>,
-    pub w: Option<i64>,
-    pub h: Option<i64>,
-    pub fill: PathFill,
-    pub stroke: bool,
-}
-
-pub type CustomPathCommand = crate::geometry::PathCommandDef<String>;
+pub use drawingml::model::ShapeGeometry;
 
 #[derive(Clone, Copy, Default)]
 pub enum SmartArtTextAnchor {

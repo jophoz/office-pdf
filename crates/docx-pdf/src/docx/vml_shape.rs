@@ -2,6 +2,8 @@
 
 use std::io::Read;
 
+use drawingml::model::{CustomGeometry, CustomPathDef};
+
 use crate::model::{
     ConnectorShape, ConnectorType, HRelativeFrom, HorizontalPosition, ShapeFill, ShapeGeometry,
     TextDirection, Textbox, VRelativeFrom, VerticalPosition,
@@ -452,8 +454,8 @@ pub(super) fn parse_vml_path(
     path: &str,
     origin: (f32, f32),
     size: (f32, f32),
-) -> Option<crate::model::CustomGeometry> {
-    use crate::model::{CustomPathCommand as C, CustomPathDef};
+) -> Option<CustomGeometry> {
+    use drawingml::model::CustomPathCommand as C;
     let bytes = path.as_bytes();
     let mut i = 0;
     let (mut cx, mut cy) = (0.0f32, 0.0f32);
@@ -538,7 +540,7 @@ pub(super) fn parse_vml_path(
             (cx, cy) = (x, y);
         }
     }
-    (!commands.is_empty()).then(|| crate::model::CustomGeometry {
+    (!commands.is_empty()).then(|| CustomGeometry {
         adjust_defaults: Vec::new(),
         guides: Vec::new(),
         paths: vec![CustomPathDef {
@@ -546,9 +548,9 @@ pub(super) fn parse_vml_path(
             w: Some(size.0.round() as i64),
             h: Some(size.1.round() as i64),
             fill: if fill {
-                crate::geometry::PathFill::Norm
+                drawingml::geometry::PathFill::Norm
             } else {
-                crate::geometry::PathFill::None
+                drawingml::geometry::PathFill::None
             },
             stroke,
         }],
@@ -628,9 +630,9 @@ mod tests {
             .commands
             .iter()
             .map(|c| match c {
-                crate::model::CustomPathCommand::MoveTo { x, y } => format!("M{x},{y}"),
-                crate::model::CustomPathCommand::LineTo { x, y } => format!("L{x},{y}"),
-                crate::model::CustomPathCommand::Close => "Z".into(),
+                drawingml::model::CustomPathCommand::MoveTo { x, y } => format!("M{x},{y}"),
+                drawingml::model::CustomPathCommand::LineTo { x, y } => format!("L{x},{y}"),
+                drawingml::model::CustomPathCommand::Close => "Z".into(),
                 _ => "?".into(),
             })
             .collect();

@@ -384,7 +384,7 @@ fn collect_used_chars(
             .chain(para.runs.iter().filter_map(|r| r.inline_image.as_ref()))
             .chain(para.floating_images.iter().map(|fi| &fi.image));
         for img in images.filter(|i| matches!(i.format, ImageFormat::Emf)) {
-            for (face, bold, italic, text) in crate::docx::emf::text_with_fonts(&img.data) {
+            for (face, bold, italic, text) in drawingml::metafile::emf::text_with_fonts(&img.data) {
                 used.entry(crate::fonts::font_key_for(&face, bold, italic))
                     .or_default()
                     .extend(text.chars());

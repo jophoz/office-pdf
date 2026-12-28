@@ -280,6 +280,7 @@ version = "0.23.3"
 dependencies = [
  "clap",
  "crc32fast",
+ "drawingml",
  "env_logger",
  "fast_image_resize",
  "image",
@@ -301,6 +302,19 @@ dependencies = [
  "zip",
  "zune-core 0.5.1",
  "zune-jpeg 0.5.12",
+]
+
+[[package]]
+name = "drawingml"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "log",
+ "office-fonts",
+ "pdf-out",
+ "pdf-writer",
+ "png",
+ "roxmltree",
 ]
 
 [[package]]
@@ -663,6 +677,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-fonts"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "memmap2",
+ "pdf-out",
+ "pdf-writer",
+ "subsetter",
+ "ttf-parser",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -673,6 +699,14 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "pdf-out"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "pdf-writer",
+]
 
 [[package]]
 name = "pdf-writer"

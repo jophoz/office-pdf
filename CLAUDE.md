@@ -56,6 +56,8 @@ quando o cargo roda de dentro de `crates/docx-pdf` (`cargo test --lib`;
 - Número lido do XML passa por `docx::xml::num` (finito e limitado), e o que
   o arquivo pode custar (bytes, elementos, profundidade, prazo, pixels de
   efeito) fica em `src/limits.rs`.
+- Formas e metafiles vêm de `crates/drawingml` (`geometry`, `geometry_xml`,
+  `metafile::{emf,wmf,svg}`): uma correção ali vale para os três formatos.
 - Não importe módulos internos dele nos crates de XLSX/PPTX: o que for comum
   passa pelas crates compartilhadas (`office-fonts`, `drawingml`, `pdf-out`).
 

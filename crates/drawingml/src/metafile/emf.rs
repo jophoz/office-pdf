@@ -13,7 +13,7 @@ const EMF_MAGIC: [u8; 4] = [0x20, 0x45, 0x4D, 0x46]; // " EMF"
 
 /// EMR_HEADER fields (subset relevant to rendering).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EmfHeader {
+pub struct EmfHeader {
     /// Inclusive logical bounds of all drawing in device coordinates.
     pub bounds: (i32, i32, i32, i32),
     /// The picture frame (rclFrame, 0.01mm) in device pixels: the rectangle
@@ -23,16 +23,16 @@ pub(crate) struct EmfHeader {
 }
 
 impl EmfHeader {
-    pub(crate) fn bounds_size(&self) -> (i32, i32) {
+    pub fn bounds_size(&self) -> (i32, i32) {
         (self.bounds.2 - self.bounds.0, self.bounds.3 - self.bounds.1)
     }
 }
 
-pub(crate) fn is_emf(data: &[u8]) -> bool {
+pub fn is_emf(data: &[u8]) -> bool {
     data.len() >= 44 && le_u32(data, 0) == Some(1) && data[40..44] == EMF_MAGIC
 }
 
-pub(crate) fn parse_header(data: &[u8]) -> Option<EmfHeader> {
+pub fn parse_header(data: &[u8]) -> Option<EmfHeader> {
     if !is_emf(data) || data.len() < 92 {
         return None;
     }
@@ -57,7 +57,7 @@ pub(crate) fn parse_header(data: &[u8]) -> Option<EmfHeader> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum FillRule {
+pub enum FillRule {
     Alternate, // ALTERNATE = 1
     Winding,   // WINDING = 2
 }
@@ -65,7 +65,7 @@ pub(crate) enum FillRule {
 /// A subset of EMF records — the ones the translator can render. Other record
 /// types come through as `Skip`.
 #[derive(Debug, Clone)]
-pub(crate) enum EmfRecord {
+pub enum EmfRecord {
     Header,
     Eof,
     SaveDc,
@@ -155,7 +155,7 @@ pub(crate) enum EmfRecord {
 // ponytail: the DIB is stretched over the whole picture frame, ignoring its
 // destination rectangle; placing it as an image XObject inside the translated
 // form is the general fix for inset and mixed bitmaps.
-pub(crate) fn emf_to_raster(data: &[u8]) -> Option<Vec<u8>> {
+pub fn emf_to_raster(data: &[u8]) -> Option<Vec<u8>> {
     if !is_emf(data) {
         return None;
     }
@@ -180,7 +180,7 @@ fn paints_vector(rec_type: u32) -> bool {
 }
 
 /// The text an EMF draws with the font selected for it: `(face, bold, italic, text)`.
-pub(crate) fn text_with_fonts(data: &[u8]) -> Vec<(String, bool, bool, String)> {
+pub fn text_with_fonts(data: &[u8]) -> Vec<(String, bool, bool, String)> {
     let mut fonts = std::collections::HashMap::new();
     let mut current = None;
     let mut out = Vec::new();
@@ -214,7 +214,7 @@ pub(crate) fn text_with_fonts(data: &[u8]) -> Vec<(String, bool, bool, String)> 
 
 /// Walk all records after the header, calling `f` for each. Stops at EOF, on
 /// a malformed record (zero/negative size), or when `f` returns `false`.
-pub(crate) fn for_each_record(data: &[u8], mut f: impl FnMut(&EmfRecord) -> bool) {
+pub fn for_each_record(data: &[u8], mut f: impl FnMut(&EmfRecord) -> bool) {
     for_each_raw_record(data, |rec_type, payload| f(&decode(rec_type, payload)));
 }
 
