@@ -30,6 +30,7 @@ use crate::conditional::{Bar, Marks};
 use crate::error::{DEFAULT_MAX_PAGES, Deadline, Error, guard};
 use crate::grid::{FontMetrics, Grid, PRINT_DPI};
 use crate::headfoot::{self, Fields, HeaderImage, Normal, PageNumber};
+use crate::headings;
 use crate::page::{self, Block, Layout, Sizes, Titles};
 use crate::pattern::{self, Tile};
 use drawingml_pdf::paint::Painter;
@@ -41,7 +42,7 @@ use drawingml_pdf::place::Placement;
 /// to 74, the same for any text length; docs/MEASUREMENTS.md, "Desenho das
 /// células"). Aptos Narrow 11 gives 16 (1.92 pt). In grid units at the
 /// sheet's print `scale`, like [`line_box`].
-fn text_pad(metrics: &FontMetrics, size: f32, scale: f32) -> f32 {
+pub(crate) fn text_pad(metrics: &FontMetrics, size: f32, scale: f32) -> f32 {
     let mdw = metrics.with_size(size * scale).max_digit_width(PRINT_DPI);
     (mdw.div_ceil(4) + 4) as f32 * PX / scale
 }
@@ -98,7 +99,7 @@ const WRAP_RIGHT_PX: f32 = 3.0;
 /// [`CENTER_SHIFT_PX`]; wrapped, the room [`WRAP_RIGHT_PX`] wider on the
 /// right, centred the same way without the shift. `px` is one printer pixel
 /// in grid units.
-fn place_on_pixels(
+pub(crate) fn place_on_pixels(
     para: &mut text_layout::Paragraph,
     align: Align,
     wraps: bool,
@@ -199,10 +200,10 @@ pub(crate) struct FontKey {
 /// A cell font resolved: face, size in points (rounded to the printer's
 /// pixels, as Excel prints 11 pt at 11.04), colour and decorations.
 #[derive(Clone, Debug)]
-struct TextStyle {
-    key: FontKey,
-    size: f32,
-    color: [u8; 3],
+pub(crate) struct TextStyle {
+    pub(crate) key: FontKey,
+    pub(crate) size: f32,
+    pub(crate) color: [u8; 3],
     underline: Underline,
     strike: bool,
     /// Measured but not drawn: a number format's `_x` or `?` blank.
@@ -224,7 +225,12 @@ fn font_name(font: &Font, theme: &Theme, normal: &str) -> String {
     }
 }
 
-fn text_style(font: Option<&Font>, wb: &Workbook, normal: &str, scale: f32) -> TextStyle {
+pub(crate) fn text_style(
+    font: Option<&Font>,
+    wb: &Workbook,
+    normal: &str,
+    scale: f32,
+) -> TextStyle {
     let default = Font::default();
     let f = font.unwrap_or(&default);
     TextStyle {
@@ -437,7 +443,7 @@ fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String
 /// A line of text in `style`: ascent and the line step, as Excel spaces
 /// wrapped lines (the font's default row height), and the GDI descent; in
 /// grid units at `scale`.
-fn line_box(m: &FontMetrics, size: f32, scale: f32) -> (LineBox, f32) {
+pub(crate) fn line_box(m: &FontMetrics, size: f32, scale: f32) -> (LineBox, f32) {
     let m = m.with_size(size * scale);
     let px = PX / scale;
     let (ascent, descent) = m.ascent_descent(PRINT_DPI);
@@ -466,7 +472,7 @@ pub(crate) fn italic_overhang(m: &FontMetrics, size: f32, scale: f32) -> f32 {
 /// The font's external leading (GDI's, from the hhea line gap) in grid
 /// units at `scale`: Excel puts it above the ascent of a top-aligned or
 /// centred line (docs/MEASUREMENTS.md, "Desenho das células").
-fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
+pub(crate) fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
     let m = m.with_size(size * scale);
     let (ascent, descent) = m.ascent_descent(PRINT_DPI);
     m.text_height(PRINT_DPI).saturating_sub(ascent + descent) as f32 * PX / scale
@@ -484,7 +490,7 @@ fn external_leading(m: &FontMetrics, size: f32, scale: f32) -> f32 {
 /// (`probe-pagination`, `probe-print-gridlines`, `probe-header-footer`,
 /// `probe-center`), where the font's own descent there would give 24, 23
 /// and 19.
-fn bottom_floor(normal: &FontMetrics, scale: f32) -> f32 {
+pub(crate) fn bottom_floor(normal: &FontMetrics, scale: f32) -> f32 {
     let (_, descent) = normal.ascent_descent(PRINT_DPI);
     scaled_bottom(descent as f32 + LINE_PADDING - 1.0, scale)
 }
@@ -774,6 +780,10 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     for sheet in &sheets {
         headfoot::collect(sheet, &hf_normal, &field_chars, &mut keys, &mut chars);
     }
+    if sheets.iter().any(|s| s.print_options.headings) {
+        keys.insert(text_style(normal_font, wb, &normal, 1.0).key);
+        chars.extend('A'..='Z');
+    }
     // The sheets' charts, laid out up to their text.
     let scheme = WorkbookScheme(&wb.theme);
     let charts: HashMap<usize, Vec<(Anchor, drawingml_pdf::chart::Prepared)>> = printed
@@ -1005,7 +1015,15 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 .iter()
                 .map(|(_, l, ..): &(_, Layout, _, _)| l.pages.len())
                 .sum();
-            let mut layout = page::paginate(sheet, area, titles, &sizes, options.max_pages - used)
+            let headings = |scale: f32| {
+                if sheet.print_options.headings {
+                    headings::size(&normal_metrics, scale, area.last.row)
+                } else {
+                    (0.0, 0.0)
+                }
+            };
+            let left = options.max_pages - used;
+            let mut layout = page::paginate(sheet, area, titles, &sizes, headings, left)
                 .ok_or(Error::TooManyPages(options.max_pages))?;
             if !has_area && titles == Titles::default() {
                 let drawings: Vec<CellRange> = anchors
@@ -1079,6 +1097,17 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 page.height * (1.0 - stretch.1),
             ];
             content.transform(page_matrix);
+            if sheet.print_options.headings {
+                let style = text_style(normal_font, wb, &normal, layout.scale);
+                headings::draw(
+                    &mut content,
+                    page,
+                    &layout.sizes,
+                    &fonts,
+                    &style,
+                    &normal_metrics,
+                );
+            }
             for (b, block) in page.blocks.iter().enumerate() {
                 // Pictures print with the body, not in repeated titles.
                 let body = b + 1 == page.blocks.len();
@@ -1197,6 +1226,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                         content.restore_state();
                     }
                 }
+            }
+            if sheet.print_options.grid_lines || sheet.print_options.headings {
+                draw_frame(&mut content, page, &layout.sizes);
             }
             pages += 1;
             let number = PageNumber {
@@ -1427,6 +1459,32 @@ fn overflow_range(
     range
 }
 
+/// With printed gridlines or headings, one frame round all a page's cells,
+/// titles and headings: a thin border (8 printer pixels at any scale)
+/// centred on the outer edges, over the drawings (`xlsx/probe-headings`).
+fn draw_frame(content: &mut Content, page: &page::Page, sizes: &Sizes) {
+    let (Some(first), Some(body)) = (page.blocks.first(), page.body()) else {
+        return;
+    };
+    let r = body.range;
+    let s = page.scale;
+    let cols: f32 = (r.first.col..=r.last.col).map(|c| sizes.col(c)).sum();
+    let rows: f32 = (r.first.row..=r.last.row).map(|c| sizes.row(c)).sum();
+    let (left, top) = (
+        first.origin.0 - page.headings.0,
+        first.origin.1 + page.headings.1,
+    );
+    let (right, bottom) = (body.origin.0 + cols * s, body.origin.1 - rows * s);
+    let w = 8.0 * PX;
+    let h = w / 2.0;
+    set_fill(content, [0, 0, 0]);
+    content.rect(left - h, top - h, right - left + w, w);
+    content.rect(left - h, bottom - h, right - left + w, w);
+    content.rect(left - h, bottom - h, w, top - bottom + w);
+    content.rect(right - h, bottom - h, w, top - bottom + w);
+    content.fill_nonzero();
+}
+
 struct PageDrawer<'a> {
     ctx: &'a Ctx<'a>,
     sheet: &'a SheetData,
@@ -1563,9 +1621,6 @@ impl PageDrawer<'_> {
             self.draw_gridlines(content);
         }
         self.draw_borders(content);
-        if self.sheet.print_options.grid_lines {
-            self.draw_frame(content, width, height);
-        }
         content.restore_state();
     }
 
@@ -1962,7 +2017,11 @@ impl PageDrawer<'_> {
                         Shown::Text(runs) => runs.iter().map(|(_, s)| s).collect(),
                         Shown::Value { style, .. } => vec![style],
                     };
-                    for s in styles {
+                    let normal = printer_size(self.grid.normal().size, self.scale);
+                    // Fonts up to the Normal's size sit on its floor, even
+                    // with an external leading (Arial 14 as the Normal,
+                    // `xlsx/probe-headings-font`).
+                    for s in styles.into_iter().filter(|s| s.size > normal + 0.01) {
                         // The font's own descent at 100 %, scaled the same way.
                         let (lb, _) = line_box(&self.fonts.get(&s.key).1, s.size, 1.0);
                         let full = lb.descent / PX - 1.0;
@@ -2949,19 +3008,6 @@ impl PageDrawer<'_> {
             }
             segment(content, &mut run, y, false);
         }
-        content.fill_nonzero();
-    }
-
-    /// With printed gridlines, a frame round the page's cells: a thin
-    /// border (8 printer pixels at any scale) centred on the outer edges.
-    fn draw_frame(&self, content: &mut Content, width: f32, height: f32) {
-        let w = 8.0 * PX / self.scale;
-        set_fill(content, [0, 0, 0]);
-        let h = w / 2.0;
-        content.rect(-h, -h, width + w, w);
-        content.rect(-h, height - h, width + w, w);
-        content.rect(-h, -h, w, height + w);
-        content.rect(width - h, -h, w, height + w);
         content.fill_nonzero();
     }
 

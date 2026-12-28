@@ -70,7 +70,8 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   percentual inteiro, com colunas e linhas arredondadas ao pixel da
   impressora; quebras manuais, ordem e centralização) e `headfoot`
   (`xlsx::headfoot` lê os códigos `&`; primeira página, pares e ímpares,
-  `&P`/`&N` contados no trabalho inteiro; as imagens `&G`, do desenho VML
+  `&P`/`&N` contados no trabalho inteiro; os títulos de linha e
+  coluna impressos (`xlsx_pdf::headings`, `probe-headings`); as imagens `&G`, do desenho VML
   `legacyDrawingHF`, por `xlsx::header_pictures`). Casos
   `xlsx/probe-pagination`, `xlsx/probe-header-footer` e
   `xlsx/probe-header-pictures`: mesmas páginas e mesmos textos que o
@@ -314,8 +315,9 @@ de gradiente.
   o tamanho exato do `shrinkToFit` (o modelo erra 1 a 2 px de ppem em
   5 de 13 casos; MEASUREMENTS, "Ajustar, preencher e centralizar"), com
   rich text de tamanhos diferentes e girado (não medidos); `fill` com
-  quebra e em mesclagens (não medidos); títulos de linha e coluna impressos
-  (`headings`); a linha de grade sob texto que transborda (não medido);
+  quebra e em mesclagens (não medidos); a linha de base que sobe 8 px numa
+  linha com borda média embaixo, e quanto com a grossa (MEASUREMENTS,
+  "Títulos de linha e coluna"); a linha de grade sob texto que transborda (não medido);
   o conflito entre bordas definidas nos dois lados (o Excel não grava);
   a borda de baixo de uma linha na página anterior, num corte entre
   linhas (na vertical, o Excel só desenha as bordas das células que

@@ -33,6 +33,8 @@ xlsx/probe-grid	2	0.3775	0.9358
 xlsx/probe-grid-arial	2	0.9164	0.9696
 xlsx/probe-header-footer	13	0.9200	0.9718
 xlsx/probe-header-pictures	8	0.9753	0.9766
+xlsx/probe-headings	19	0.9475	0.9759
+xlsx/probe-headings-font	3	0.8542	0.9307
 xlsx/probe-icon-sets	4	0.8892	0.8406
 xlsx/probe-images	1	0.9522	0.9839
 xlsx/probe-kerning	2	0.7088	0.9431

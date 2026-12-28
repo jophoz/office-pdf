@@ -690,6 +690,42 @@ quais células ela recebeu:
   duas para baixo e duas para o lado dão três páginas, não quatro. Com
   área de impressão ou títulos, não medido; lá a grade sai inteira.
 
+### Títulos de linha e coluna
+
+Casos `xlsx/probe-headings` (Normal Calibri 11: escalas, áreas com 3 a 6
+dígitos, títulos de impressão, centralização, linhas e colunas ocultas,
+ajuste à página, formas) e `xlsx/probe-headings-font` (Normal Arial 14). Em
+pixels de 600 dpi:
+
+- **Largura dos números**: n dígitos da Normal (largura máxima de dígito, já
+  na escala) mais os dois recuos do texto da célula, com n o número de
+  dígitos da **última linha da área**, no mínimo 3, igual em todas as
+  páginas (940 a 1010 dá 4 dígitos já na página que só vai a 988). Calibri
+  11: 173, 220 e 314 px com 3, 4 e 6 dígitos, 89 a 50 % e 145 a 83 %; Arial
+  14: 237 px, e 170 a 70 %.
+- **Altura das letras**: uma linha da Normal na fonte impressa (altura GDI
+  + 8 px), não a linha padrão escalada: 121 px a 100 %, mas 64 a 50 %, onde
+  as linhas têm 61.
+- As duas faixas saem **em todas as páginas**, também sobre os títulos de
+  impressão, ocupam o espaço da página (na quebra, no ajuste e na
+  centralização) e empurram a grade.
+- **Texto** na Normal, centralizado como o das células (+4 px). Os números
+  ficam embaixo, na linha de base das células; as letras, no alto (4 px +
+  entrelinha externa + ascendente).
+- **Linhas** pretas de 8 px em qualquer escala, centradas nas divisas, sob
+  as células (uma borda na primeira linha ou coluna as cobre). Linhas e
+  colunas ocultas não aparecem.
+- **Moldura** de 8 px em volta de tudo, com ou sem linhas de grade: uma por
+  página, também com títulos de impressão, e por cima das formas.
+- As posições de texto conferem a 0,02 pt (0,13 com a Arial 14, 1 px na
+  vertical: o Excel usa 25 px de descendente e a VDMX diz 26; 0,07 na
+  página centralizada). Exceção: a borda **média** embaixo de uma célula
+  sobe em 8 px a linha de base da linha inteira, inclusive o número e as
+  células sem borda (também em `probe-print-gridlines`, "Bordas"); ainda
+  não fazemos isso, e a borda grossa não foi medida.
+- Não medido: Normal em negrito ou colorida, colunas mais estreitas que as
+  letras e várias áreas de impressão com números de dígitos diferentes.
+
 ## Ajustar, preencher e centralizar
 
 Caso `xlsx/probe-fit-fill` (Calibri 11): `shrinkToFit` em colunas de

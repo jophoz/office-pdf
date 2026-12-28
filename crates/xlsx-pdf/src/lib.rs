@@ -8,6 +8,7 @@ pub mod conditional;
 pub mod error;
 pub mod grid;
 pub mod headfoot;
+pub mod headings;
 pub mod icons;
 pub mod page;
 pub mod pattern;

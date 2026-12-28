@@ -72,6 +72,9 @@ pub struct Page {
     pub height: f32,
     /// Grid units to page units.
     pub scale: f32,
+    /// The printed headings' room left of and above the blocks, in points:
+    /// the row numbers' width and the column letters' height (0 without).
+    pub headings: (f32, f32),
     /// The body last: title rows and columns first, when repeated.
     pub blocks: Vec<Block>,
 }
@@ -147,13 +150,15 @@ pub struct Layout {
     pub pages: Vec<Page>,
 }
 
-/// Lay `area` out on pages. `sizes` must cover `area` and `titles`. `None`
+/// Lay `area` out on pages. `sizes` must cover `area` and `titles`;
+/// `headings` gives the printed headings' size in points at a scale. `None`
 /// when it would take more than `max_pages` pages.
 pub fn paginate(
     sheet: &SheetData,
     area: CellRange,
     titles: Titles,
     sizes: &Sizes,
+    headings: impl Fn(f32) -> (f32, f32),
     max_pages: usize,
 ) -> Option<Layout> {
     let setup = &sheet.page_setup;
@@ -172,6 +177,7 @@ pub fn paginate(
     let title_rows = titles.rows.map(|(a, b)| a..=b);
 
     let split = |s: &Sizes, scale: f32| {
+        let (hw, hh) = headings(scale);
         let tw = title_cols.as_ref().map_or(0.0, |t| s.cols_span(t));
         let th = title_rows.as_ref().map_or(0.0, |t| s.rows_span(t));
         let room = |avail: f32, title: f32, end: Option<u32>| {
@@ -185,13 +191,13 @@ pub fn paginate(
             chunks(
                 cols.clone(),
                 |c| s.col(c),
-                room(avail_w, tw, end(&title_cols)),
+                room((avail_w - hw).max(1.0), tw, end(&title_cols)),
                 &col_breaks,
             ),
             chunks(
                 rows.clone(),
                 |r| s.row(r),
-                room(avail_h, th, end(&title_rows)),
+                room((avail_h - hh).max(1.0), th, end(&title_rows)),
                 &row_breaks,
             ),
         )
@@ -225,6 +231,7 @@ pub fn paginate(
     };
     let scale = percent as f32 / 100.0;
     let sizes = sizes.snapped(scale);
+    let (hw, hh) = headings(scale);
     let (col_chunks, row_chunks) = split(&sizes, scale);
     // Counted before building: a huge print area makes billions of pages.
     if col_chunks.len().saturating_mul(row_chunks.len()) > max_pages {
@@ -260,17 +267,18 @@ pub fn paginate(
             let centred =
                 |avail: f32, used: f32| ((avail + GRID_INSET - used) / 2.0 - GRID_INSET).max(0.0);
             let x = if sheet.print_options.horizontal_centered {
-                left + centred(avail_w, tw + sizes.cols_span(&cols) * scale)
+                left + centred(avail_w, hw + tw + sizes.cols_span(&cols) * scale)
             } else {
                 left + GRID_INSET
             };
             let y = h
                 - top
                 - if sheet.print_options.vertical_centered {
-                    centred(avail_h, th + sizes.rows_span(&rows) * scale)
+                    centred(avail_h, hh + th + sizes.rows_span(&rows) * scale)
                 } else {
                     GRID_INSET
                 };
+            let (x, y) = (x + hw, y - hh);
             let range = |r: &RangeInclusive<u32>, c: &RangeInclusive<u32>| CellRange {
                 first: CellRef::new(*r.start(), *c.start()),
                 last: CellRef::new(*r.end(), *c.end()),
@@ -302,6 +310,7 @@ pub fn paginate(
                 width: w,
                 height: h,
                 scale,
+                headings: (hw, hh),
                 blocks,
             }
         })
