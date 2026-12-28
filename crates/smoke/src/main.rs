@@ -138,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     doc.add_page([PAGE_W, PAGE_H], content, &resources);
+    doc.with_parts(|pdf, _| images.flush(pdf, &|| false));
     let bytes = doc.finish(&Metadata {
         title: Some("office-pdf smoke".into()),
         lang: Some("pt-BR".into()),

@@ -136,7 +136,7 @@ impl DocumentWriter {
         page.finish();
 
         let bytes = content.finish();
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
+        let compressed = crate::deflate(&bytes, 6);
         self.pdf
             .stream(content_ref, &compressed)
             .filter(pdf_writer::Filter::FlateDecode);
@@ -169,7 +169,7 @@ impl DocumentWriter {
             patterns: of(&resources.patterns),
             states: Vec::new(),
         };
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
+        let compressed = crate::deflate(&bytes, 6);
         let mut form = self.pdf.form_xobject(form_ref, &compressed);
         form.filter(pdf_writer::Filter::FlateDecode);
         form.bbox(Rect::new(l, b, r, t));
@@ -409,7 +409,9 @@ mod tests {
         let mut at = 0;
         while let Some(i) = pdf[at..].windows(7).position(|w| w == b"stream\n") {
             let start = at + i + 7;
-            if let Ok(data) = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[start..]) {
+            let mut data = Vec::new();
+            let mut stream = flate2::read::ZlibDecoder::new(&pdf[start..]);
+            if std::io::Read::read_to_end(&mut stream, &mut data).is_ok() {
                 out.extend_from_slice(&data);
             }
             at = start;

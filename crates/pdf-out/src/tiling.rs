@@ -5,7 +5,7 @@
 //! space: the caller passes the matrix that puts one tile's lower-left
 //! corner, at its size in points, on the page.
 
-use miniz_oxide::deflate::compress_to_vec_zlib;
+use crate::deflate;
 use pdf_writer::types::{PaintType, TilingType};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
 
@@ -20,7 +20,7 @@ pub fn write_rgb_image(
 ) -> Ref {
     let mask = alpha.map(|alpha| {
         let r = alloc();
-        let bytes = compress_to_vec_zlib(alpha, 6);
+        let bytes = deflate(alpha, 6);
         let mut image = pdf.image_xobject(r, &bytes);
         image.filter(Filter::FlateDecode);
         image.width(width as i32);
@@ -31,7 +31,7 @@ pub fn write_rgb_image(
         r
     });
     let r = alloc();
-    let bytes = compress_to_vec_zlib(rgb, 6);
+    let bytes = deflate(rgb, 6);
     let mut image = pdf.image_xobject(r, &bytes);
     image.filter(Filter::FlateDecode);
     if let Some(mask) = mask {

@@ -19,7 +19,7 @@ pdf-writer = "0.14"
 ttf-parser = "0.25"
 subsetter = "0.2"
 memmap2 = "0.9.10"
-miniz_oxide = "0.8"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 log = "0.4"
 unicode-linebreak = "0.1.5"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "tiff"] }

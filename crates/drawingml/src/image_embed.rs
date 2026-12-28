@@ -7,11 +7,13 @@
 //! the Word layout: [`ImageEmbedder::embed`] just returns the XObject's name.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use pdf_out::canvas::{self, Content};
+use pdf_out::deflate;
 use pdf_out::display::{Image, ImageColorSpace, ImageFilter};
-use pdf_writer::{Filter, Name, Pdf, Rect, Ref};
+use pdf_writer::{Chunk, Filter, Name, Pdf, Rect, Ref};
 
 use crate::picture::{ImageFormat, Picture};
 
@@ -64,6 +66,110 @@ pub struct ImageEmbedder {
     font_index: Option<&'static office_fonts::FontIndex>,
     /// Fonts registered for EMF text so far.
     font_count: usize,
+    /// Pictures named but not written yet ([`ImageEmbedder::flush`]).
+    pending: Vec<Job>,
+}
+
+/// A picture to encode, with the references its objects take.
+struct Job {
+    pic: Picture,
+    target: Option<(u32, u32)>,
+    refs: ImageRefs,
+}
+
+#[derive(Clone, Copy)]
+struct ImageRefs {
+    image: Ref,
+    /// Its soft mask or its palette, when it has one.
+    extra: Ref,
+}
+
+impl Job {
+    /// What it weighs against [`MAX_PIXELS`] while it is decoded.
+    fn pixels(&self) -> u64 {
+        (u64::from(self.pic.pixel_width) * u64::from(self.pic.pixel_height)).clamp(1, MAX_PIXELS)
+    }
+
+    fn run(&self) -> Chunk {
+        let mut chunk = Chunk::new();
+        embed_image_xobject(&mut chunk, self.refs, &self.pic, self.target);
+        chunk
+    }
+}
+
+/// The pixels that may be decoded at once: all the pictures in the works
+/// take no more memory than the largest single one may.
+struct Budget {
+    free: Mutex<u64>,
+    freed: Condvar,
+}
+
+/// Part of a [`Budget`], given back when dropped.
+struct Share<'a>(&'a Budget, u64);
+
+impl Budget {
+    /// Wait for `pixels`, at most the whole budget.
+    fn take(&self, pixels: u64) -> Share<'_> {
+        let free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut free = self
+            .freed
+            .wait_while(free, |free| *free < pixels)
+            .unwrap_or_else(PoisonError::into_inner);
+        *free -= pixels;
+        Share(self, pixels)
+    }
+}
+
+impl Drop for Share<'_> {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += self.1;
+        self.0.freed.notify_all();
+    }
+}
+
+/// Run `jobs` over the machine's cores; their chunks in order. None once
+/// `expired` says so.
+fn run_jobs(jobs: &[Job], expired: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Chunk>> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let budget = Budget {
+        free: Mutex::new(MAX_PIXELS),
+        freed: Condvar::new(),
+    };
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(i) else {
+                return done;
+            };
+            let _share = budget.take(job.pixels());
+            if expired() {
+                return done;
+            }
+            done.push((i, job.run()));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        // This thread works too, alone if no other can be made.
+        let helpers: Vec<_> = (1..cores.min(jobs.len()))
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut done = work();
+        for helper in helpers {
+            match helper.join() {
+                Ok(more) => done.extend(more),
+                // To whoever guards the conversion, as if it were here.
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    if done.len() < jobs.len() {
+        return None;
+    }
+    done.sort_by_key(|(i, _)| *i);
+    Some(done.into_iter().map(|(_, chunk)| chunk).collect())
 }
 
 impl ImageEmbedder {
@@ -81,6 +187,7 @@ impl ImageEmbedder {
             named: Vec::new(),
             font_index: None,
             font_count: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -136,6 +243,21 @@ impl ImageEmbedder {
         out
     }
 
+    /// Encode and write the pictures embedded so far, several at a time:
+    /// call it before finishing the document, or they are missing from it.
+    /// `expired` is asked before each one; false when it stopped the work.
+    #[must_use]
+    pub fn flush(&mut self, pdf: &mut Pdf, expired: &(dyn Fn() -> bool + Sync)) -> bool {
+        let jobs = std::mem::take(&mut self.pending);
+        let Some(chunks) = run_jobs(&jobs, expired) else {
+            return false;
+        };
+        for chunk in &chunks {
+            pdf.extend(chunk);
+        }
+        true
+    }
+
     /// Every XObject handed out so far with its resource name (`Im1`, …), to
     /// list in the resources of the pages that draw them.
     pub fn xobjects(&self) -> &[(String, Ref)] {
@@ -146,6 +268,7 @@ impl ImageEmbedder {
     /// return its resource name. Draw it with [`draw_image`]. A cropped
     /// picture (`a:srcRect`) is wrapped in a Form XObject whose unit-square
     /// BBox clips the scaled and offset source, so the draw stays the same.
+    /// The pixels are only written by [`ImageEmbedder::flush`].
     pub fn embed(
         &mut self,
         pdf: &mut Pdf,
@@ -179,7 +302,24 @@ impl ImageEmbedder {
                             r
                         })
                     }
-                    _ => embed_image_xobject(pdf, alloc, pic, target),
+                    _ => {
+                        let refs = ImageRefs {
+                            image: alloc(),
+                            extra: alloc(),
+                        };
+                        let job = Job {
+                            pic: pic.clone(),
+                            target,
+                            refs,
+                        };
+                        // A recording belongs to this thread.
+                        if canvas::recording() {
+                            pdf.extend(&job.run());
+                        } else {
+                            self.pending.push(job);
+                        }
+                        refs.image
+                    }
                 };
                 self.shared.insert(key, r);
                 r
@@ -434,7 +574,7 @@ fn palette_png(data: &[u8]) -> Option<PaletteImage> {
 /// Write an 8-bit image XObject, its color space picked from the component
 /// count (1=gray, 4=cmyk, else rgb), with an optional soft mask.
 fn write_image_xobject(
-    pdf: &mut Pdf,
+    pdf: &mut Chunk,
     xobj_ref: Ref,
     data: &[u8],
     filter: Filter,
@@ -483,7 +623,7 @@ fn write_image_xobject(
 }
 
 /// Embed a DeviceGray SMask image XObject from deflate-compressed pixel data.
-fn write_gray_mask_xobject(pdf: &mut Pdf, mask_ref: Ref, compressed: &[u8], w: u32, h: u32) {
+fn write_gray_mask_xobject(pdf: &mut Chunk, mask_ref: Ref, compressed: &[u8], w: u32, h: u32) {
     canvas::capture_image(
         mask_ref,
         || {
@@ -507,7 +647,7 @@ fn write_gray_mask_xobject(pdf: &mut Pdf, mask_ref: Ref, compressed: &[u8], w: u
 }
 
 /// A 1×1 white image, for a picture that does not decode.
-fn write_placeholder(pdf: &mut Pdf, xobj_ref: Ref) {
+fn write_placeholder(pdf: &mut Chunk, xobj_ref: Ref) {
     canvas::capture_image(
         xobj_ref,
         || {
@@ -614,14 +754,14 @@ const MAX_DECODED_BYTES: u64 = 512 * 1024 * 1024;
 /// in memory) and is drawn as the 1×1 placeholder.
 const MAX_PIXELS: u64 = MAX_DECODED_BYTES / 4;
 
-/// Write the image XObject, downscaled to `target`, and return its ref.
+/// Write the image XObject, downscaled to `target`.
 fn embed_image_xobject(
-    pdf: &mut Pdf,
-    alloc: &mut dyn FnMut() -> Ref,
+    pdf: &mut Chunk,
+    refs: ImageRefs,
     pic: &Picture,
     target: Option<(u32, u32)>,
-) -> Ref {
-    let xobj_ref = alloc();
+) {
+    let xobj_ref = refs.image;
     if u64::from(pic.pixel_width) * u64::from(pic.pixel_height) > MAX_PIXELS {
         log::warn!(
             "picture of {}x{} pixels is too large to decode: writing a 1x1 placeholder",
@@ -629,21 +769,20 @@ fn embed_image_xobject(
             pic.pixel_height
         );
         write_placeholder(pdf, xobj_ref);
-        return xobj_ref;
+        return;
     }
     match pic.format {
         ImageFormat::Jpeg => embed_jpeg(pdf, xobj_ref, pic, target),
-        ImageFormat::Png | ImageFormat::Bmp => embed_raster(pdf, alloc, xobj_ref, pic, target),
+        ImageFormat::Png | ImageFormat::Bmp => embed_raster(pdf, refs, pic, target),
         ImageFormat::Emf | ImageFormat::Svg => write_placeholder(pdf, xobj_ref),
     }
-    xobj_ref
 }
 
 /// Decode -> resize / recolour -> re-encode as JPEG. Word always re-encodes at
 /// the picture's own pixel size, so take this path even when no resize is
 /// needed; `target` only decides the size. A decode failure embeds the
 /// original bytes.
-fn embed_jpeg(pdf: &mut Pdf, xobj_ref: Ref, pic: &Picture, target: Option<(u32, u32)>) {
+fn embed_jpeg(pdf: &mut Chunk, xobj_ref: Ref, pic: &Picture, target: Option<(u32, u32)>) {
     let reader = image::ImageReader::with_format(
         std::io::Cursor::new(pic.data.as_slice()),
         image::ImageFormat::Jpeg,
@@ -689,19 +828,20 @@ fn embed_jpeg(pdf: &mut Pdf, xobj_ref: Ref, pic: &Picture, target: Option<(u32, 
 }
 
 fn embed_raster(
-    pdf: &mut Pdf,
-    alloc: &mut dyn FnMut() -> Ref,
-    xobj_ref: Ref,
+    pdf: &mut Chunk,
+    ImageRefs {
+        image: xobj_ref,
+        extra: extra_ref,
+    }: ImageRefs,
     pic: &Picture,
     target: Option<(u32, u32)>,
 ) {
     let untouched = target.is_none() && !pic.recolored() && pic.alpha.is_none();
     if let Some(p) = untouched.then(|| palette_png(&pic.data)).flatten() {
         // The palette goes in its own Flate stream, as in Word's files.
-        let lookup_ref = alloc();
-        let lookup = miniz_oxide::deflate::compress_to_vec_zlib(&p.palette, 6);
-        pdf.stream(lookup_ref, &lookup).filter(Filter::FlateDecode);
-        let data = miniz_oxide::deflate::compress_to_vec_zlib(&p.rows, 6);
+        let lookup = deflate(&p.palette, 6);
+        pdf.stream(extra_ref, &lookup).filter(Filter::FlateDecode);
+        let data = deflate(&p.rows, 6);
         canvas::capture_image(
             xobj_ref,
             || {
@@ -727,7 +867,7 @@ fn embed_raster(
             .item(Name(b"Indexed"))
             .item(Name(b"DeviceRGB"))
             .item((p.palette.len() / 3) as i32 - 1)
-            .item(lookup_ref);
+            .item(extra_ref);
         xobj.bits_per_component(p.bits as i32);
         return;
     }
@@ -782,7 +922,7 @@ fn embed_raster(
     // Flate, no Interpolate) even after downsampling.
     if bilevel && !has_alpha && !pic.recolored() {
         let packed = pack_bilevel(&rgb_data, w, h);
-        let data = miniz_oxide::deflate::compress_to_vec_zlib(&packed, 6);
+        let data = deflate(&packed, 6);
         canvas::capture_image(
             xobj_ref,
             || {
@@ -807,15 +947,14 @@ fn embed_raster(
     }
 
     let smask_ref = has_alpha.then(|| {
-        let compressed_alpha = miniz_oxide::deflate::compress_to_vec_zlib(&alpha_data, 6);
-        let mask_ref = alloc();
-        write_gray_mask_xobject(pdf, mask_ref, &compressed_alpha, w, h);
-        mask_ref
+        let compressed_alpha = deflate(&alpha_data, 6);
+        write_gray_mask_xobject(pdf, extra_ref, &compressed_alpha, w, h);
+        extra_ref
     });
 
     // Try both JPEG and Flate, pick whichever is smaller.
     // JPEG wins for photographic content; Flate wins for synthetic/chart images.
-    let compressed_rgb = miniz_oxide::deflate::compress_to_vec_zlib(&rgb_data, 6);
+    let compressed_rgb = deflate(&rgb_data, 6);
     let jpeg_buf = image::RgbImage::from_raw(w, h, rgb_data)
         .and_then(|rgb| encode_jpeg(&rgb))
         .filter(|j| j.len() < compressed_rgb.len());
@@ -850,6 +989,7 @@ mod tests {
             .iter()
             .map(|(p, size)| embedder.embed(&mut pdf, &mut alloc, p, *size))
             .collect();
+        assert!(embedder.flush(&mut pdf, &|| false));
         (names, embedder, pdf.finish())
     }
 
@@ -1063,5 +1203,32 @@ mod tests {
                 assert!((g - w).abs() < 1e-5, "{rect:?}: {got:?} != {want:?}");
             }
         }
+    }
+
+    #[test]
+    fn many_pictures_come_out_in_order_and_stop_when_late() {
+        let pics: Vec<Picture> = (1..40)
+            .map(|i| Picture::from_bytes(png_bytes(i, 3)).unwrap())
+            .collect();
+        let all: Vec<_> = pics.iter().map(|p| (p, (10.0, 10.0))).collect();
+        let (names, _, pdf) = embed_all(&all);
+        assert_eq!(names.len(), 39);
+        assert_eq!(pdf, embed_all(&all).2);
+        let at = |i: usize| {
+            let width = format!("/Width {i}\n");
+            let found = pdf.windows(width.len()).position(|w| w == width.as_bytes());
+            found.unwrap_or_else(|| panic!("no picture {i} wide"))
+        };
+        assert!((1..39).all(|i| at(i) < at(i + 1)));
+
+        let mut pdf = Pdf::new();
+        let mut next = 0;
+        let mut alloc = || {
+            next += 1;
+            Ref::new(next)
+        };
+        let mut embedder = ImageEmbedder::new(None);
+        embedder.embed(&mut pdf, &mut alloc, &pics[0], (10.0, 10.0));
+        assert!(!embedder.flush(&mut pdf, &|| true));
     }
 }

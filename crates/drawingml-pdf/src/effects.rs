@@ -505,7 +505,7 @@ impl Painter<'_> {
 }
 
 fn deflate(bytes: &[u8]) -> Vec<u8> {
-    miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6)
+    pdf_out::deflate(bytes, 6)
 }
 
 /// An image of one colour with a soft mask (a byte a pixel, rows top down).

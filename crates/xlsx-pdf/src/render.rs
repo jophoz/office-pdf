@@ -1406,6 +1406,10 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
         let (w, h) = page::paper_points(page::DEFAULT_PAPER).unwrap_or((595.32, 841.92));
         doc.add_page([w, h], Content::new(), &PageResources::default());
     }
+    let expired = || deadline.check().is_err();
+    if !doc.with_parts(|pdf, _| embedder.flush(pdf, &expired)) {
+        return Err(Error::Timeout);
+    }
     Ok(doc.finish(&Metadata::default()))
 }
 

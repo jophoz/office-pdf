@@ -516,6 +516,10 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     if doc.page_count() == 0 {
         doc.add_page([width, height], Content::new(), &PageResources::default());
     }
+    let expired = || deadline.check().is_err();
+    if !doc.with_parts(|pdf, _| images.flush(pdf, &expired)) {
+        return Err(Error::Timeout);
+    }
     Ok(doc.finish(&Metadata::default()))
 }
 

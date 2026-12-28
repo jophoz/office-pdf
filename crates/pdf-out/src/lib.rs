@@ -17,3 +17,14 @@ pub mod document;
 pub mod objstm;
 pub mod shading;
 pub mod tiling;
+
+/// `bytes` as a zlib stream (`/FlateDecode`), by zlib-rs at `level` (0 to
+/// 9): half the time miniz_oxide takes on pictures, a few percent larger.
+pub fn deflate(bytes: &[u8], level: u32) -> Vec<u8> {
+    use std::io::Write;
+    let level = flate2::Compression::new(level.min(9));
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), level);
+    out.write_all(bytes)
+        .and_then(|()| out.finish())
+        .expect("writing to memory does not fail")
+}

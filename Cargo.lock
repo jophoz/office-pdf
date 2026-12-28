@@ -336,7 +336,6 @@ version = "0.1.0"
 dependencies = [
  "image",
  "log",
- "miniz_oxide 0.8.9",
  "office-fonts",
  "pdf-out",
  "pdf-writer",
@@ -350,7 +349,6 @@ version = "0.1.0"
 dependencies = [
  "drawingml",
  "log",
- "miniz_oxide 0.8.9",
  "office-fonts",
  "pdf-out",
  "pdf-writer",
@@ -784,7 +782,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "memmap2",
- "miniz_oxide 0.8.9",
+ "pdf-out",
  "pdf-writer",
  "subsetter",
  "ttf-parser",
@@ -815,7 +813,7 @@ dependencies = [
 name = "pdf-out"
 version = "0.1.0"
 dependencies = [
- "miniz_oxide 0.8.9",
+ "flate2",
  "pdf-writer",
 ]
 
