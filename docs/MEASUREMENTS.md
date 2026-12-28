@@ -816,6 +816,26 @@ as imagens deles).
 Conversor: 0,9988 neste caso; a 300 dpi diferem 0,005 % a 0,009 % dos
 pixels de cada página.
 
+## Gradientes nas células
+
+Caso `xlsx/probe-cell-gradients`: `gradientFill` linear a 0, 45, 90 e 135
+graus, de caminho (centro, cantos, retângulo no meio), três paradas,
+mesclagem e vizinhas.
+
+- **Cores**: rampas lineares em sRGB, também com duas paradas (o PowerPoint
+  usa outra curva).
+- **Ângulo**: o de um quadrado esticado à célula: a 45°, a linha de cor
+  igual segue a outra diagonal.
+- **Caminho**: a cor da primeira parada enche o retângulo `left`…`bottom` e
+  a rampa vai dele a cada lado; vale a maior das distâncias em x e em y,
+  como fração.
+- **Como o Excel desenha**: a 0 e 90° numa célula só, faixas de cor única
+  de ~0,6 pt, com costuras claras entre elas na tela; o resto, uma imagem. O
+  conversor grava um sombreado contínuo, sem costuras, e uma imagem a 96 dpi
+  no de caminho.
+
+Conversor: ver `tests/baselines.tsv`; o que difere são as costuras do Excel.
+
 ## Formatação condicional
 
 Caso `xlsx/probe-conditional` (Calibri 11): na planilha "Regras", uma
@@ -1288,10 +1308,9 @@ layout). Ler os caminhos: `mutool clean -d -a reference.pdf limpo.pdf` e
   (128/255: a opacidade vai em 8 bits); no contorno, `/CA`. O conversor
   grava em centésimos (`/ca 0.5`).
 - **Gradiente linear de 2 paradas**: função amostrada (512 amostras) num
-  eixo de comprimento duplo, espelhada; na metade usada, a cor vai em luz
-  linear ao longo de `(1 − cos πt)/2` (de 4472C4 ao branco: 89,125,199 a
-  1/8; 120,145,206 a 1/4; 191,200,228 a 1/2; o modelo erra até 4 por
-  canal). **3 paradas**: funções exponenciais `N 1` costuradas em
+  eixo de comprimento duplo, espelhada; na metade usada, a cor segue a
+  curva em sino de "Gradientes e contornos" (de 4472C4 ao branco:
+  89,125,199 a 1/8; 120,145,206 a 1/4; 191,200,228 a 1/2). **3 paradas**: funções exponenciais `N 1` costuradas em
   DeviceRGB (linear em sRGB), paradas fora de ordem no XML ordenadas.
   Com `scaled="1"`, o ângulo vale no quadrado unitário esticado à caixa:
   45° numa caixa 140 × 100 dá o eixo a 54,46° (`atan(140/100)`).
@@ -1496,6 +1515,39 @@ página inteira, antes das formas do mestre.
 Conversor (`pptx-pdf`): Jaccard 0,9973 e SSIM 0,9965 neste caso. Os
 slides de cor, gradiente, imagem e padrão batem 1,0000. O slide 11 dá
 0,97, nas emendas dos ladrilhos.
+
+## Gradientes e contornos
+
+Caso `pptx/probe-gradients` (caixas de 140 × 90 pt): preenchimentos de
+caminho, opacidade nas paradas, contornos com gradiente e compostos. Lido
+com `mutool show` e `mutool trace`.
+
+- **Curva das duas paradas**: a do sino do GDI+: a integral de uma
+  gaussiana centrada no meio com σ = 0,25, normalizada para ir de 0 a 1,
+  misturando as cores em luz de gama 2,2 (erro médio de 0,28 em 255 nas 256
+  amostras). Com três ou mais paradas, ou com alguma transparência, as
+  rampas são lineares em sRGB.
+- **`path="circle"`**: sombreado radial do centro até os cantos (raio =
+  meia diagonal). Ignora o `fillToRect`: o centro é sempre o do
+  `a:tileRect`, que o PowerPoint grava com o dobro da forma para "do
+  canto".
+- **`path="rect"`** (e `shape` fora da elipse): imagem a 96 dpi; a cor segue
+  a maior das distâncias, em x e em y, do foco ao lado, como fração. O foco
+  é o ponto do meio do `fillToRect`, também quando ele tem área. `shape`
+  numa elipse é radial, esticado à caixa.
+- **Opacidade**: a cor sai opaca sob uma máscara de luminosidade com o mesmo
+  sombreado em cinza (a opacidade de cada parada).
+- **`rotWithShape="0"`**: o gradiente ocupa a caixa reta que contém a forma
+  girada e não gira.
+- **Contorno**: o gradiente ocupa a caixa da forma crescida de meia
+  espessura para cada lado.
+- **Contorno composto** (frações da espessura, da esquerda do traçado, o
+  lado de fora nas predefinidas): `dbl` 1/3, vão 1/3, 1/3; `thickThin` 0,6,
+  vão 0,2, 0,2; `thinThick` o inverso; `tri` 1/6, vão 1/6, 1/3, vão 1/6,
+  1/6.
+- **Padrão com cor transparente**: a opacidade entra célula a célula.
+
+Conversor: Jaccard 0,9947 e SSIM 0,9963.
 
 ## Padrões
 

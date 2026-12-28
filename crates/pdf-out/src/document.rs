@@ -208,6 +208,32 @@ impl DocumentWriter {
         state_ref
     }
 
+    /// The graphics state that masks what is drawn under it with the light
+    /// of `pattern`, filling `bounds` (left, bottom, right, top) of the space
+    /// the state is set in, which is also the pattern's.
+    pub fn soft_mask_pattern(&mut self, pattern: Ref, bounds: [f32; 4]) -> Ref {
+        let (group_ref, state_ref) = (self.alloc(), self.alloc());
+        let [l, b, r, t] = bounds;
+        let mut content = pdf_writer::Content::new();
+        content.set_fill_color_space(pdf_writer::types::ColorSpaceOperand::Pattern);
+        content.set_fill_pattern([], Name(b"M"));
+        content.rect(l, b, r - l, t - b);
+        content.fill_nonzero();
+        let bytes = content.finish();
+        let mut form = self.pdf.form_xobject(group_ref, &bytes);
+        form.bbox(Rect::new(l, b, r, t));
+        form.group().transparency().color_space().device_rgb();
+        form.resources().patterns().pair(Name(b"M"), pattern);
+        form.finish();
+        let mut state = self.pdf.ext_graphics(state_ref);
+        state
+            .soft_mask()
+            .subtype(pdf_writer::types::MaskType::Luminosity)
+            .group(group_ref);
+        state.finish();
+        state_ref
+    }
+
     /// The graphics states `content` names: its opacities, and `more`.
     fn states(&mut self, content: &Content, more: &[(String, Ref)]) -> Vec<(String, Ref)> {
         let used: Vec<(Alpha, u8)> = (content.fill_alphas().iter())

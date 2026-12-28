@@ -13,6 +13,7 @@ use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, 
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use pdf_out::shading::{AxialGradient, GradientFunction, write_axial_pattern};
+use pdf_out::tiling::{write_image_tiling, write_rgb_image};
 use pdf_writer::types::ColorSpaceOperand;
 use pdf_writer::{Name, Ref};
 use text_layout::{Align, BreakRules, LineBox, ParagraphStyle, Span, draw_paragraph, layout};
@@ -1392,9 +1393,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                 }
             }
             for (g, gradient) in gradients.borrow().iter().enumerate() {
-                if let Some(r) =
-                    doc.with_parts(|pdf, alloc| write_axial_pattern(pdf, alloc, gradient))
-                {
+                if let Some(r) = doc.with_parts(|pdf, alloc| gradient.write(pdf, alloc)) {
                     page_resources.patterns.push((gradient_resource(g), r));
                 }
             }
@@ -1632,7 +1631,7 @@ struct PageDrawer<'a> {
     /// The page's transformation before the blocks' own.
     page_matrix: [f32; 6],
     /// The page's gradients, in the page's default space.
-    gradients: &'a RefCell<Vec<AxialGradient>>,
+    gradients: &'a RefCell<Vec<Shade>>,
 }
 
 /// The resource name of the document's `i`th pattern tile.
@@ -1967,9 +1966,35 @@ impl PageDrawer<'_> {
                     content.fill_nonzero();
                     content.restore_state();
                 }
+                Paint::Gradient(g) => {
+                    let shade =
+                        Shade::cell(g, wb, [x, y, w + over, h + over], self.block_to_page());
+                    let name = self.gradient_name(shade);
+                    content.save_state();
+                    content.set_fill_color_space(ColorSpaceOperand::Pattern);
+                    content.set_fill_pattern([], Name(name.as_bytes()));
+                    shape(content);
+                    content.fill_nonzero();
+                    content.restore_state();
+                }
             }
         }
         flush(content, &mut run);
+    }
+
+    /// The block's space (y down) to the page's default one, where patterns
+    /// live.
+    fn block_to_page(&self) -> [f32; 6] {
+        let (x, y) = self.block.origin;
+        let block = [self.scale, 0.0, 0.0, -self.scale, x, y];
+        pdf_out::canvas::concat(block, self.page_matrix)
+    }
+
+    /// Keep `shade` for this page; its pattern's name.
+    fn gradient_name(&self, shade: Shade) -> String {
+        let mut gradients = self.gradients.borrow_mut();
+        gradients.push(shade);
+        gradient_resource(gradients.len() - 1)
     }
 
     /// The cells' data bars: the bar, its border and the axis, inside the
@@ -2017,28 +2042,15 @@ impl PageDrawer<'_> {
                 let light = bar
                     .fill
                     .map(|c| c + ((255.0 - f64::from(c)) * BAR_TIP_LIGHT) as u8);
-                let block = [
-                    self.scale,
-                    0.0,
-                    0.0,
-                    self.scale,
-                    self.block.origin.0,
-                    self.block.origin.1,
-                ];
-                let flip = [1.0, 0.0, 0.0, -1.0, 0.0, 0.0];
-                let matrix =
-                    pdf_out::canvas::concat(pdf_out::canvas::concat(flip, block), self.page_matrix);
                 let unit = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
-                let mut gradients = self.gradients.borrow_mut();
-                gradients.push(AxialGradient {
+                let name = self.gradient_name(Shade::Axial(AxialGradient {
                     coords: [from, top, tip, top],
-                    matrix,
+                    matrix: self.block_to_page(),
                     function: GradientFunction::Stops(vec![
                         (0.0, unit(bar.fill)),
                         (1.0, unit(light)),
                     ]),
-                });
-                let name = gradient_resource(gradients.len() - 1);
+                }));
                 content.save_state();
                 content.set_fill_color_space(ColorSpaceOperand::Pattern);
                 content.set_fill_pattern([], Name(name.as_bytes()));
@@ -3345,16 +3357,100 @@ pub(crate) fn set_fill(content: &mut Content, rgb: [u8; 3]) {
     content.set_fill_rgb(r, g, b);
 }
 
-/// A fill's colour; patterns blend their colour over the background by the
-/// pattern's ink coverage (drawn as a flat tint, not the dot pattern).
-/// How a cell fill paints: one colour, or a pattern in two.
+/// How a cell fill paints: one colour, a pattern in two or a gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Paint {
+enum Paint<'a> {
     Solid([u8; 3]),
     Tile(Tile),
+    Gradient(&'a xlsx::styles::Gradient),
 }
 
-fn fill_paint(fill: &Fill, wb: &Workbook) -> Option<Paint> {
+/// What a page's gradient pattern is written from.
+enum Shade {
+    Axial(AxialGradient),
+    /// An RGB image of `pixels`, `size` large in the space `matrix` takes to
+    /// the page.
+    Image {
+        pixels: (u32, u32),
+        rgb: Vec<u8>,
+        size: (f32, f32),
+        matrix: [f32; 6],
+    },
+}
+
+impl Shade {
+    /// A cell's gradient over the box `x`, `y`, `w`, `h` (y down) that
+    /// `matrix` takes to the page: linear ramps in sRGB, the angle that of
+    /// a square stretched to the cell; `path` ones go from their rectangle
+    /// out to the sides (probe-cell-gradients).
+    fn cell(
+        g: &xlsx::styles::Gradient,
+        wb: &Workbook,
+        [x, y, w, h]: [f32; 4],
+        matrix: [f32; 6],
+    ) -> Self {
+        let concat = pdf_out::canvas::concat;
+        let stops = g.stops.iter().map(|(at, c)| {
+            let rgb = color::resolve(Some(c), Role::Background, &wb.styles, &wb.theme);
+            (*at as f32, rgb.map(|v| f32::from(v) / 255.0))
+        });
+        let function = GradientFunction::Stops(stops.collect());
+        if !g.path {
+            let (sin, cos) = (g.degree as f32).to_radians().sin_cos();
+            let half = (cos.abs() + sin.abs()) / 2.0;
+            let (dx, dy) = (half * cos, half * sin);
+            return Shade::Axial(AxialGradient {
+                coords: [0.5 - dx, 0.5 - dy, 0.5 + dx, 0.5 + dy],
+                matrix: concat([w, 0.0, 0.0, h, x, y], matrix),
+                function,
+            });
+        }
+        // Pixels of 96 dpi.
+        let pixels = |v: f32| (v * 96.0 / 72.0).round().clamp(1.0, 1024.0) as usize;
+        let (columns, rows) = (pixels(w), pixels(h));
+        let reach = |n: usize, low: f64, high: f64| -> Vec<f64> {
+            let out = |i: usize| {
+                let at = (i as f64 + 0.5) / n as f64;
+                if at < low {
+                    (low - at) / low
+                } else if at > high {
+                    (at - high) / (1.0 - high)
+                } else {
+                    0.0
+                }
+            };
+            (0..n).map(out).collect()
+        };
+        let across = reach(columns, g.left, g.right.max(g.left));
+        let along = reach(rows, g.top, g.bottom.max(g.top));
+        let colors = function.samples(256);
+        let color = |t: f64| colors[(t * 255.0).round() as usize];
+        let row = |v: &f64| -> Vec<u8> { across.iter().flat_map(|u| color(u.max(*v))).collect() };
+        Shade::Image {
+            pixels: (columns as u32, rows as u32),
+            rgb: along.iter().flat_map(row).collect(),
+            size: (w, h),
+            matrix: concat([1.0, 0.0, 0.0, -1.0, x, y + h], matrix),
+        }
+    }
+
+    fn write(&self, pdf: &mut pdf_writer::Pdf, alloc: &mut dyn FnMut() -> Ref) -> Option<Ref> {
+        match self {
+            Shade::Axial(gradient) => write_axial_pattern(pdf, alloc, gradient),
+            Shade::Image {
+                pixels,
+                rgb,
+                size,
+                matrix,
+            } => {
+                let image = write_rgb_image(pdf, alloc, *pixels, rgb, None);
+                write_image_tiling(pdf, alloc, image, *size, *matrix)
+            }
+        }
+    }
+}
+
+fn fill_paint<'a>(fill: &'a Fill, wb: &Workbook) -> Option<Paint<'a>> {
     let res = |c, role| color::resolve(c, role, &wb.styles, &wb.theme);
     match fill {
         Fill::None => None,
@@ -3369,17 +3465,7 @@ fn fill_paint(fill: &Fill, wb: &Workbook) -> Option<Paint> {
                 }),
             })
         }
-        Fill::Gradient(g) => {
-            let n = g.stops.len().max(1) as f32;
-            let mut sum = [0.0f32; 3];
-            for (_, c) in &g.stops {
-                let rgb = res(Some(c), Role::Background);
-                for k in 0..3 {
-                    sum[k] += f32::from(rgb[k]);
-                }
-            }
-            (!g.stops.is_empty()).then(|| Paint::Solid(sum.map(|v| (v / n).round() as u8)))
-        }
+        Fill::Gradient(g) => (!g.stops.is_empty()).then_some(Paint::Gradient(g)),
     }
 }
 

@@ -53,6 +53,65 @@ pub fn write_axial_pattern(
     Some(pattern)
 }
 
+/// Write `gradient` as a radial shading pattern, from the centre of the unit
+/// circle of its space (`coords` are left aside) out to its edge and past it.
+pub fn write_radial_pattern(
+    pdf: &mut Pdf,
+    alloc: &mut dyn FnMut() -> Ref,
+    gradient: &AxialGradient,
+) -> Option<Ref> {
+    let function = write_function(pdf, alloc, &gradient.function)?;
+    let pattern = alloc();
+    let mut p = pdf.shading_pattern(pattern);
+    p.matrix(gradient.matrix);
+    let mut shading = p.function_shading();
+    shading
+        .shading_type(FunctionShadingType::Radial)
+        .color_space()
+        .device_rgb();
+    shading
+        .function(function)
+        .coords([0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+        .extend([true, true]);
+    Some(pattern)
+}
+
+impl GradientFunction {
+    /// `n` (at least two) evenly spaced colours from the start to the end;
+    /// black without colours.
+    pub fn samples(&self, n: usize) -> Vec<[u8; 3]> {
+        let n = n.max(2);
+        let at = |i: usize| i as f32 / (n - 1) as f32;
+        match self {
+            GradientFunction::Samples(s) => {
+                let nearest = |t: f32| (t * s.len().saturating_sub(1) as f32).round() as usize;
+                let color = |i| s.get(nearest(at(i))).copied().unwrap_or([0; 3]);
+                (0..n).map(color).collect()
+            }
+            GradientFunction::Stops(stops) => {
+                let stops = clean_stops(stops);
+                let color = |t: f32| {
+                    let after = stops.partition_point(|s| s.0 <= t);
+                    let (Some(a), Some(b)) = (
+                        stops.get(after.saturating_sub(1)),
+                        stops.get(after).or(stops.last()),
+                    ) else {
+                        return [0; 3];
+                    };
+                    let u = if b.0 > a.0 {
+                        ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let mix = |k: usize| a.1[k] + (b.1[k] - a.1[k]) * u;
+                    [mix(0), mix(1), mix(2)].map(|v| (v * 255.0).round() as u8)
+                };
+                (0..n).map(|i| color(at(i))).collect()
+            }
+        }
+    }
+}
+
 fn write_function(
     pdf: &mut Pdf,
     alloc: &mut dyn FnMut() -> Ref,

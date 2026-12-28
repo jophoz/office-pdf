@@ -325,8 +325,7 @@ fn draw_marker(painter: &mut Painter, frame: &Frame, m: &MarkerLook, x: f64, y: 
                     dash: Vec::new(),
                     cap: LineCap::Flat,
                     join: LineJoin::Round,
-                    head: None,
-                    tail: None,
+                    ..Stroke::default()
                 })
             });
             painter.paths(frame.place, vec![lines], None, stroke.as_ref());

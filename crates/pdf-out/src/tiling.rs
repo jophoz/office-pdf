@@ -5,20 +5,38 @@
 //! space: the caller passes the matrix that puts one tile's lower-left
 //! corner, at its size in points, on the page.
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{PaintType, TilingType};
-use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref};
 
 /// An RGB image of `width` x `height` pixels (`rgb` holds 3 bytes each,
-/// rows top down), drawn without smoothing: a pattern's cells.
+/// rows top down; `alpha`, one), drawn without smoothing: a pattern's cells.
 pub fn write_rgb_image(
     pdf: &mut Pdf,
     alloc: &mut dyn FnMut() -> Ref,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     rgb: &[u8],
+    alpha: Option<&[u8]>,
 ) -> Ref {
+    let mask = alpha.map(|alpha| {
+        let r = alloc();
+        let bytes = compress_to_vec_zlib(alpha, 6);
+        let mut image = pdf.image_xobject(r, &bytes);
+        image.filter(Filter::FlateDecode);
+        image.width(width as i32);
+        image.height(height as i32);
+        image.color_space().device_gray();
+        image.bits_per_component(8);
+        image.interpolate(false);
+        r
+    });
     let r = alloc();
-    let mut image = pdf.image_xobject(r, rgb);
+    let bytes = compress_to_vec_zlib(rgb, 6);
+    let mut image = pdf.image_xobject(r, &bytes);
+    image.filter(Filter::FlateDecode);
+    if let Some(mask) = mask {
+        image.s_mask(mask);
+    }
     image.width(width as i32);
     image.height(height as i32);
     image.color_space().device_rgb();
@@ -72,7 +90,7 @@ mod tests {
             next += 1;
             Ref::new(next)
         };
-        let image = write_rgb_image(&mut pdf, &mut alloc, 1, 1, &[1, 2, 3]);
+        let image = write_rgb_image(&mut pdf, &mut alloc, (1, 1), &[1, 2, 3], None);
         let tile = write_image_tiling(
             &mut pdf,
             &mut alloc,

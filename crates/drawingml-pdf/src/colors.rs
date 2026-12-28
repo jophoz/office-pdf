@@ -4,11 +4,11 @@
 
 use drawingml::pattern;
 use drawingml::props::{
-    Color, EffectList, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix,
+    Color, Compound, EffectList, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix,
 };
 
 use crate::effects::{Effects, Glow, InnerShadow, Shadow};
-use crate::paint::{Paint, Stroke};
+use crate::paint::{Gradient, Paint, Stroke};
 
 /// The width PowerPoint gives an outline that names none.
 pub const DEFAULT_LINE_WIDTH: f32 = 0.75;
@@ -138,35 +138,44 @@ pub trait Scheme {
                 Some(Paint::Solid { rgb, alpha })
             }
             Fill::Gradient(g) => {
-                let mut stops: Vec<(f32, [u8; 3])> = g
+                let mut stops: Vec<(f32, [u8; 3], f32)> = g
                     .stops
                     .iter()
-                    .filter_map(|s| Some((s.position, self.resolve(&s.color, placeholder)?.0)))
+                    .filter_map(|s| {
+                        let (rgb, alpha) = self.resolve(&s.color, placeholder)?;
+                        Some((s.position, rgb, alpha))
+                    })
                     .collect();
                 stops.sort_by(|a, b| a.0.total_cmp(&b.0));
                 if stops.is_empty() {
                     return None;
                 }
-                Some(Paint::Gradient {
+                Some(Paint::Gradient(Gradient {
                     stops,
                     shape: g.shape.clone(),
-                })
+                    tile: g.tile,
+                    upright: !g.rot_with_shape,
+                }))
             }
             Fill::Picture(p) => Some(Paint::Picture(p.clone())),
-            // ponytail: the colours' transparency is left out; an unknown
-            // preset fills with the background colour.
+            // ponytail: an unknown preset fills with the background colour.
             Fill::Pattern { preset, fg, bg } => {
                 let color = |c: &Option<Color>, default| {
                     c.as_ref()
                         .and_then(|c| self.resolve(c, placeholder))
-                        .map_or(default, |c| c.0)
+                        .unwrap_or((default, 1.0))
                 };
-                let (fg, bg) = (color(fg, [0, 0, 0]), color(bg, [255, 255, 255]));
+                let ((fg, front), (bg, back)) = (color(fg, [0, 0, 0]), color(bg, [255, 255, 255]));
+                let level = |a: f32| [(a.clamp(0.0, 1.0) * 255.0).round() as u8; 3];
+                let alpha = (front < 1.0 || back < 1.0)
+                    .then(|| pattern::preset_pixels(preset, level(front), level(back)))
+                    .flatten()
+                    .map(|a| a.into_iter().step_by(3).collect());
                 Some(match pattern::preset_pixels(preset, fg, bg) {
-                    Some(cells) => Paint::Pattern(cells),
+                    Some(rgb) => Paint::Pattern { rgb, alpha },
                     None => Paint::Solid {
                         rgb: bg,
-                        alpha: 1.0,
+                        alpha: back,
                     },
                 })
             }
@@ -176,12 +185,12 @@ pub trait Scheme {
 
     /// An outline as drawn, with `placeholder` standing for `phClr`.
     fn line_stroke(&self, line: &Line, placeholder: Option<[u8; 3]>) -> Option<Stroke> {
-        let (rgb, alpha) = match self.paint(line.fill.as_ref()?, placeholder, None)? {
-            Paint::Solid { rgb, alpha } => (rgb, alpha),
-            // ponytail: a gradient outline drawn in its first colour.
-            Paint::Gradient { stops, .. } => (stops.first()?.1, 1.0),
-            // ponytail: a pattern outline drawn in its first cell's colour.
-            Paint::Pattern(cells) => ([cells[0], cells[1], cells[2]], 1.0),
+        // Where one colour has to do (arrowheads), the first one.
+        let paint = self.paint(line.fill.as_ref()?, placeholder, None)?;
+        let (rgb, alpha, ink) = match &paint {
+            Paint::Solid { rgb, alpha } => (*rgb, *alpha, None),
+            Paint::Gradient(g) => (g.stops.first()?.1, 1.0, Some(Box::new(paint))),
+            Paint::Pattern { rgb, .. } => ([rgb[0], rgb[1], rgb[2]], 1.0, Some(Box::new(paint))),
             Paint::Picture(_) => return None,
         };
         let open_end = |e: Option<drawingml::props::LineEnd>| e.filter(|e| e.kind != EndKind::None);
@@ -196,6 +205,8 @@ pub trait Scheme {
             join: line.join.unwrap_or(LineJoin::Round),
             head: open_end(line.head),
             tail: open_end(line.tail),
+            ink,
+            compound: line.compound.unwrap_or(Compound::Single),
         })
     }
 }

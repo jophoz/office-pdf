@@ -284,9 +284,7 @@ impl Painter<'_> {
             .doc
             .with_parts(|pdf, alloc| write_gray(pdf, alloc, w as u32, h as u32, alpha));
         let state = self.doc.soft_mask(image, matrix);
-        let name = format!("Gm{}", state.get());
-        self.content.set_state(Name(name.as_bytes()));
-        self.states.push((name, state));
+        self.set_mask(state);
     }
 
     /// The name and place of the picture of an inner shadow over `pieces`.

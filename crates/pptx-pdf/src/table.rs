@@ -290,8 +290,7 @@ mod tests {
             dash: Vec::new(),
             cap: LineCap::Flat,
             join: LineJoin::Round,
-            head: None,
-            tail: None,
+            ..Stroke::default()
         })
     }
 

@@ -1774,9 +1774,12 @@ fn draw_special(painter: &mut Painter, fonts: &Fonts, laid: &Laid, area: &RunAre
     };
     let draw = |painter: &mut Painter| {
         painter.content.save_state();
+        let fills = match &style.ink {
+            Some(ink) => painter.set_ink(ink.fill.as_ref(), &place, area_matrix),
+            None => true,
+        };
         painter.content.transform(area.matrix);
         if let Some(ink) = &style.ink {
-            let fills = painter.set_ink(ink.fill.as_ref(), &place, area_matrix);
             if let Some(line) = &ink.line {
                 painter.set_line(line);
             }

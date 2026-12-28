@@ -226,6 +226,9 @@ pub struct Gradient {
     /// In document order; not necessarily sorted.
     pub stops: Vec<GradientStop>,
     pub shape: GradientShape,
+    /// `a:tileRect`: left, top, right and bottom insets as fractions of
+    /// the shape's box; a negative one reaches past it.
+    pub tile: [f32; 4],
     pub rot_with_shape: bool,
 }
 
@@ -272,6 +275,11 @@ impl Fill {
     }
 }
 
+/// A relative rectangle's left, top, right and bottom insets.
+fn insets(rect: Option<roxmltree::Node>) -> [f32; 4] {
+    ["l", "t", "r", "b"].map(|name| rect.and_then(|r| frac(r, name)).unwrap_or(0.0))
+}
+
 fn parse_gradient(node: roxmltree::Node) -> Gradient {
     let stops = dml(node, "gsLst")
         .into_iter()
@@ -284,11 +292,9 @@ fn parse_gradient(node: roxmltree::Node) -> Gradient {
         })
         .collect();
     let shape = if let Some(path) = dml(node, "path") {
-        let rect = dml(path, "fillToRect");
-        let inset = |name| rect.and_then(|r| frac(r, name)).unwrap_or(0.0);
         GradientShape::Path {
             kind: path.attribute("path").unwrap_or("circle").to_string(),
-            fill_to: [inset("l"), inset("t"), inset("r"), inset("b")],
+            fill_to: insets(dml(path, "fillToRect")),
         }
     } else {
         let lin = dml(node, "lin");
@@ -302,6 +308,7 @@ fn parse_gradient(node: roxmltree::Node) -> Gradient {
     Gradient {
         stops,
         shape,
+        tile: insets(dml(node, "tileRect")),
         rot_with_shape: flag(node, "rotWithShape").unwrap_or(true),
     }
 }
@@ -339,6 +346,16 @@ pub enum EndSize {
     Small,
     Medium,
     Large,
+}
+
+/// `a:ln @cmpd`: the parallel lines an outline is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compound {
+    Single,
+    Double,
+    ThickThin,
+    ThinThick,
+    Triple,
 }
 
 /// `a:headEnd` / `a:tailEnd`.
@@ -384,6 +401,7 @@ pub struct Line {
     pub dash: Option<Vec<f32>>,
     pub cap: Option<LineCap>,
     pub join: Option<LineJoin>,
+    pub compound: Option<Compound>,
     pub head: Option<LineEnd>,
     pub tail: Option<LineEnd>,
 }
@@ -420,6 +438,14 @@ impl Line {
                 _ => None,
             },
             join,
+            compound: match ln.attribute("cmpd") {
+                Some("sng") => Some(Compound::Single),
+                Some("dbl") => Some(Compound::Double),
+                Some("thickThin") => Some(Compound::ThickThin),
+                Some("thinThick") => Some(Compound::ThinThick),
+                Some("tri") => Some(Compound::Triple),
+                _ => None,
+            },
             head: dml(ln, "headEnd").map(LineEnd::parse),
             tail: dml(ln, "tailEnd").map(LineEnd::parse),
         }
@@ -434,6 +460,7 @@ impl Line {
             dash: self.dash.clone().or_else(|| base.dash.clone()),
             cap: self.cap.or(base.cap),
             join: self.join.or(base.join),
+            compound: self.compound.or(base.compound),
             head: self.head.or(base.head),
             tail: self.tail.or(base.tail),
         }

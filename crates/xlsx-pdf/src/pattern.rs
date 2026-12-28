@@ -66,7 +66,7 @@ impl Tile {
         alloc: &mut dyn FnMut() -> Ref,
         page_height: f32,
     ) -> Option<Ref> {
-        let image = write_rgb_image(pdf, alloc, 8, 8, &self.rgb());
+        let image = write_rgb_image(pdf, alloc, (8, 8), &self.rgb(), None);
         // The tile spans 0..TILE up from its corner at the page's top.
         write_image_tiling(
             pdf,

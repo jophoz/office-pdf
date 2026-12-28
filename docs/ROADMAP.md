@@ -135,11 +135,10 @@ de gradiente.
   slide, grupos sem cisalhamento, preenchimentos par-ímpar com as faces
   sombreadas das predefinições, gradientes lineares (`pdf_out::shading`),
   traços, pontas de seta e imagens com contorno por fora, como medido em
-  docs/MEASUREMENTS.md "Formas". Caso `pptx/probe-shapes` (0,9991). Fica
-  para depois: gradientes de caminho (`a:path`, hoje lineares de cima para
-  baixo), opacidade das paradas, `rotWithShape="0"`, padrões (`pattFill`:
-  feitos no P5), contorno com gradiente (a primeira cor), contorno
-  composto (`cmpd`), 3D, o entalhe da `stealth` com largura diferente do
+  docs/MEASUREMENTS.md "Formas". Caso `pptx/probe-shapes` (0,9991). Os
+  gradientes de caminho e com opacidade, `rotWithShape="0"`, o contorno com
+  gradiente ou padrão e o composto (`cmpd`) seguem `pptx/probe-gradients`
+  (MEASUREMENTS "Gradientes e contornos"). Fica para depois: 3D, o entalhe da `stealth` com largura diferente do
   comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
   centésimos) e a reamostragem das imagens (hoje sem).
 - [x] **P3 Herança de texto e placeholders**: `drawingml::text` lê o
@@ -301,7 +300,7 @@ de gradiente.
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
   sintético e de dois itálicos seguidos em fontes diferentes (não
   medidos; MEASUREMENTS, "Itálico no Excel");
-  gradientes saem com a média das paradas; no texto oblíquo, o paralelogramo com bordas mais grossas que a fina e o resto de 0,2 a 0,7 pt dos ângulos negativos, o
+  no texto oblíquo, o paralelogramo com bordas mais grossas que a fina e o resto de 0,2 a 0,7 pt dos ângulos negativos, o
   texto oblíquo com quebra que vem de uma célula da página anterior, o
   alinhamento centrado na horizontal com vertical embaixo ou em cima e o
   à esquerda ou à direita no meio (não medidos); o texto empilhado

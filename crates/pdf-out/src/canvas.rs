@@ -418,6 +418,14 @@ impl Content {
         self
     }
 
+    /// The outline drawn with a pattern. A recording keeps the plain colour.
+    pub fn set_stroke_pattern(&mut self, name: Name) -> &mut Self {
+        self.inner
+            .set_stroke_color_space(ColorSpaceOperand::Pattern);
+        self.inner.set_stroke_pattern([], name);
+        self
+    }
+
     // Paths
 
     pub fn move_to(&mut self, x: f32, y: f32) -> &mut Self {

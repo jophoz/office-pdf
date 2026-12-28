@@ -647,7 +647,7 @@ impl<'c> Ctx<'_, 'c> {
     fn solid(paint: &Option<Paint>) -> Option<[u8; 3]> {
         match paint {
             Some(Paint::Solid { rgb, .. }) => Some(*rgb),
-            Some(Paint::Gradient { stops, .. }) => stops.first().map(|s| s.1),
+            Some(Paint::Gradient(g)) => g.stops.first().map(|s| s.1),
             _ => None,
         }
     }
@@ -790,8 +790,7 @@ impl<'c> Ctx<'_, 'c> {
                 dash: Vec::new(),
                 cap: LineCap::Round,
                 join: LineJoin::Round,
-                head: None,
-                tail: None,
+                ..Stroke::default()
             })
         });
         let wants_marker = match plot.kind {
@@ -820,8 +819,7 @@ impl<'c> Ctx<'_, 'c> {
                         dash: Vec::new(),
                         cap: LineCap::Flat,
                         join: LineJoin::Round,
-                        head: None,
-                        tail: None,
+                        ..Stroke::default()
                     })),
                 })
             })
@@ -857,8 +855,7 @@ impl<'c> Ctx<'_, 'c> {
                             dash: Vec::new(),
                             cap: LineCap::Round,
                             join: LineJoin::Round,
-                            head: None,
-                            tail: None,
+                            ..Stroke::default()
                         })
                     }),
                     name: line.name.clone().unwrap_or_else(|| {
@@ -1119,8 +1116,7 @@ fn default_line(ctx: &Ctx) -> Option<Stroke> {
         dash: Vec::new(),
         cap: LineCap::Flat,
         join: LineJoin::Round,
-        head: None,
-        tail: None,
+        ..Stroke::default()
     })
 }
 
