@@ -1,8 +1,8 @@
 # office-pdf
 
-Conversores de DOCX, XLSX e PPTX para PDF em Rust. O DOCX é o
-[docxide-pdf](https://github.com/sverrejb/docxide-pdf), trazido inteiro por
-git subtree para `crates/docx-pdf`. XLSX e PPTX são próprios, sobre uma base
+Conversores de DOCX, XLSX e PPTX para PDF em Rust. O DOCX
+(`crates/docx-pdf`) nasceu do [docxide-pdf](https://github.com/sverrejb/docxide-pdf)
+e hoje é mantido aqui, sem acompanhar o projeto original. XLSX e PPTX são próprios, sobre uma base
 compartilhada de pacote OPC, DrawingML, fontes e escrita de PDF, que também foi
 copiada do docxide-pdf: veja [VENDORED.md](VENDORED.md). O motivo e o plano
 estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
@@ -12,7 +12,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 | Crate | O que faz | Estado |
 |---|---|---|
 | `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor dos três formatos; CLI `office-pdf entrada [saída.pdf]`; a planilha sai na hora local | novo, 6 testes |
-| `docx-pdf` | O docxide-pdf (DOCX → PDF no estilo do export do Word), por git subtree; workspace próprio, veja o [CLAUDE.md](CLAUDE.md) | upstream |
+| `docx-pdf` | DOCX → PDF no estilo do export do Word, a partir do docxide-pdf; workspace próprio, veja o [CLAUDE.md](CLAUDE.md) | feito |
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos | pronto, 6 testes |
 | `office-fonts` | Descoberta de fontes instaladas e das fontes de nuvem do Office (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF; `eot`: fontes embutidas no PPTX (Embedded OpenType com MicroType Express) decodificadas em TrueType | copiado do docxide + `eot` e `metrics` próprios, 32 testes |
 | `pdf-out` | `Content` (stream de conteúdo que também grava uma lista de exibição), `display` (IR de saída por página), object streams, `DocumentWriter` (páginas, recursos, metadados), `shading` (gradientes axiais e radiais), `tiling` (padrões de ladrilho de uma imagem) | copiado do docxide + montador próprio, 12 testes |

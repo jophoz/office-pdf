@@ -24,16 +24,14 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   vira erro, limite de páginas e prazo cooperativo no desenho) e testes de
   mutação das fixtures (`crates/xlsx-pdf/tests/robustness.rs`,
   `OFFICE_PDF_FUZZ_ROUNDS`). Na entrada única (`office_pdf::convert`), um
-  pânico do docxide vira `Error::Panic`, e `crates/office-pdf/tests/robustness.rs`
-  danifica uma amostra dos casos do docxide (`OFFICE_PDF_FUZZ_CASES`) e
-  lista os pânicos dele (`OFFICE_PDF_FUZZ_TRACE=<arquivo>` guarda o
-  documento em conversão, para achar um travamento). Em 1028 conversões
-  danificadas, nenhum pânico, mas um travamento: `w:spacing
-  w:lineRule="exact"` com `w:line` de -20000 twips ou menos (-1000 pt) faz
-  o docxide não terminar (de -100 passa; `parse_line_spacing` não limita o
-  valor). Reproduz trocando `w:line="240"` por `w:line="-20000"` no
-  `document.xml` do caso `hf-table-band-even-page`. Corrigir no upstream e
-  trazer com `subtree pull`. O PPTX tem a mesma fronteira
+  pânico do DOCX vira `Error::Panic`, e `crates/office-pdf/tests/robustness.rs`
+  danifica uma amostra dos casos dele (`OFFICE_PDF_FUZZ_CASES`) e falha se
+  houver pânico (`OFFICE_PDF_FUZZ_TRACE=<arquivo>` guarda o documento em
+  conversão). O DOCX tem limites próprios desde 2026-12-28
+  (`crates/docx-pdf/src/limits.rs`): números absurdos, bomba zip, milhões de
+  elementos, aninhamento e prazo de 60 s. Antes, 68 de 1335 documentos
+  danificados davam pânico, aborto, travamento ou mais de 3 GB; depois, nenhum
+  nas últimas 2300 (com sementes novas), com os 1377 casos de teste idênticos byte a byte. O PPTX tem a mesma fronteira
   (`pptx_pdf::error`, com o prazo conferido antes de cada forma) e o mesmo
   teste de mutação (`crates/pptx-pdf/tests/robustness.rs`, que mira também
   gráficos, diagramas, `tableStyles` e tema), mais casos dirigidos: imagens
@@ -46,8 +44,9 @@ seção 5. Só aparece aqui o que está aberto; o que for concluído sai da list
   saem como o marcador 1×1, também no XLSX) e um estouro de `u32` na
   numeração automática (`startAt` lido em 1–32767, como o esquema). Um
   gráfico no limite de leitura leva cerca de 2 s (uma forma: o prazo não o
-  interrompe no meio). Falta: prazo durante a leitura, prazo para o DOCX
-  (o docxide não tem), fuzz guiado por cobertura (cargo-fuzz, em Linux).
+  interrompe no meio). Falta: prazo durante a leitura no XLSX e no
+  PPTX, teto de elementos por parte neles (30 milhões de elementos em 150 KB
+  levam 2,2 GB), fuzz guiado por cobertura (cargo-fuzz, em Linux).
   Um estouro de pilha ou falta de memória aborta o processo e não vira
   erro: em produção, converta num processo à parte, com teto de memória.
 
@@ -289,12 +288,11 @@ de gradiente.
 
 ## Pendências pequenas
 
-- DOCX (`crates/docx-pdf`, subtree): o binário leva duas cópias do código
+- DOCX (`crates/docx-pdf`): o binário leva duas cópias do código
   de fontes (`docx-pdf/src/fonts` e `office-fonts`), com índices de cache
-  separados. Unificar exige editar o subtree e torna cada `subtree pull`
-  conflituoso: só vale se o upstream extrair as fontes num crate próprio.
+  separados. Unificar ficou possível: o crate não acompanha mais o docxide.
   Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
-  de `crates/docx-pdf`, como no upstream).
+  de `crates/docx-pdf`).
 - `xlsx_pdf::render`, a medir ou fazer: o pixel a
   mais ou a menos de parte das linhas quebradas, centralizadas ou à direita
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico

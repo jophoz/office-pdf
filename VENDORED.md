@@ -9,13 +9,20 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
   `git diff 6e305e96..<novo> -- <arquivos de origem abaixo>`, aplique as
   mudanças aqui e atualize o commit desta página.
 
-## `crates/docx-pdf`: o docxide-pdf inteiro (git subtree)
+## `crates/docx-pdf`: nasceu do docxide-pdf inteiro
 
 - **Origem:** `sverrejb/docxide-pdf` `main`, commit `a4f7f499` (versão 0.23.3
   e mais commits), 2026-12-23, com o histórico (`git log -- crates/docx-pdf`).
-- **Atualizar:** `git subtree pull --prefix=crates/docx-pdf docxide-upstream main`
-  e trocar o commit acima.
-- **Modificações locais:** nenhuma.
+- **Desde 2026-12-28 não acompanha mais o projeto original**: as correções são
+  feitas aqui. A licença (`crates/docx-pdf/LICENSE`) e os créditos ficam.
+- **Arquivos modificados** (o histórico tem os detalhes):
+
+| Arquivos em `crates/docx-pdf/src` | Modificações |
+|---|---|
+| `limits.rs` | novo: limites de bytes, elementos, profundidade, prazo e pixels de efeito; a conversão roda numa thread com pilha de 256 MB |
+| `lib.rs`, `error.rs` | `ConvertOptions::timeout` (60 s por padrão) e `Error::Timeout` |
+| `docx/xml.rs` e os leitores de `docx/` (`alt_chunk`, `chartex`, `charts`, `images`, `mod`, `runs`, `sections`, `smartart`, `styles`, `svg`, `tables`, `textbox`, `vml_object`) | números por `num`, finitos e limitados; tetos de comprimento, colunas, pontos de gráfico e tamanho das partes; `w:line` negativo lido como o Word lê |
+| `pdf/{canvas,charts,color,images,layout,mod,page_builder,paragraph,table_layout}.rs` | espessura de linha nunca negativa; tetos de memória em efeitos, PNG e linhas ao lado de flutuantes; gradiente com menos de duas paradas; prazo conferido |
 
 ## Arquivos copiados para as crates compartilhadas
 
