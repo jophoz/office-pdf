@@ -36,7 +36,7 @@ pub mod text;
 pub mod theme;
 pub mod xml;
 
-pub use image_embed::{ImageEmbedder, draw_image};
+pub use image_embed::{ImageEmbedder, draw_image, opacity_mask};
 pub use model::{CustomGeometry, CustomPathDef, ShapeGeometry};
 pub use picture::{Picture, Tile};
 pub use theme::Theme;

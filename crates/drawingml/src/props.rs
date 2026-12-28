@@ -502,6 +502,83 @@ impl Xfrm {
     }
 }
 
+// -------------------------------------------------------------- effects
+
+/// `a:outerShdw`: lengths in points, angles in degrees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OuterShadow {
+    pub color: Color,
+    pub blur: f64,
+    pub distance: f64,
+    /// Clockwise from the right.
+    pub direction: f64,
+    /// `sx`, `sy`.
+    pub scale: (f64, f64),
+    /// `kx`, `ky`.
+    pub skew: (f64, f64),
+    /// `algn`: the point of the box the scale and skew keep, as fractions
+    /// of its width and height from the top left.
+    pub align: (f64, f64),
+    /// `rotWithShape`: the offset and transform turn and flip with it.
+    pub with_shape: bool,
+}
+
+/// `a:glow`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glow {
+    pub color: Color,
+    pub radius: f64,
+}
+
+/// What of an `a:effectLst` is drawn. An empty list is a statement too: it
+/// takes away the theme's effects.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffectList {
+    pub shadow: Option<OuterShadow>,
+    pub glow: Option<Glow>,
+}
+
+impl EffectList {
+    /// The `a:effectLst` under `parent` (`spPr`, `grpSpPr`, `a:effectStyle`).
+    pub fn parse_in(parent: roxmltree::Node) -> Option<Self> {
+        let list = dml(parent, "effectLst")?;
+        let points = |n, name| num(n, name).unwrap_or(0.0).max(0.0) / f64::from(EMU_PER_PT);
+        let degrees = |n, name| num(n, name).unwrap_or(0.0) / 60_000.0;
+        let ratio = |n, name| num(n, name).map_or(1.0, |v| v / 100_000.0);
+        Some(Self {
+            shadow: dml(list, "outerShdw").and_then(|n| {
+                let (x, y) = match n.attribute("algn").unwrap_or("b") {
+                    "tl" => (0.0, 0.0),
+                    "t" => (0.5, 0.0),
+                    "tr" => (1.0, 0.0),
+                    "l" => (0.0, 0.5),
+                    "ctr" => (0.5, 0.5),
+                    "r" => (1.0, 0.5),
+                    "bl" => (0.0, 1.0),
+                    "br" => (1.0, 1.0),
+                    _ => (0.5, 1.0),
+                };
+                Some(OuterShadow {
+                    color: Color::parse_in(n)?,
+                    blur: points(n, "blurRad"),
+                    distance: points(n, "dist"),
+                    direction: degrees(n, "dir"),
+                    scale: (ratio(n, "sx"), ratio(n, "sy")),
+                    skew: (degrees(n, "kx"), degrees(n, "ky")),
+                    align: (x, y),
+                    with_shape: flag(n, "rotWithShape").unwrap_or(true),
+                })
+            }),
+            glow: dml(list, "glow").and_then(|n| {
+                Some(Glow {
+                    color: Color::parse_in(n)?,
+                    radius: points(n, "rad"),
+                })
+            }),
+        })
+    }
+}
+
 // ---------------------------------------------------------------- style
 
 /// A style matrix reference (`a:lnRef`, `a:fillRef`, `a:effectRef`): an
@@ -555,6 +632,8 @@ pub struct StyleMatrix {
     pub fills: Vec<Fill>,
     pub lines: Vec<Line>,
     pub background_fills: Vec<Fill>,
+    /// One per `a:effectStyle`, empty for those without an `a:effectLst`.
+    pub effects: Vec<EffectList>,
 }
 
 impl StyleMatrix {
@@ -586,6 +665,11 @@ impl StyleMatrix {
                 .map(|ln| Line::parse(ln, &mut no_pictures))
                 .collect(),
             background_fills: fills("bgFillStyleLst", &mut no_pictures),
+            effects: dml(scheme, "effectStyleLst")
+                .into_iter()
+                .flat_map(|l| dml_children(l, "effectStyle"))
+                .map(|s| EffectList::parse_in(s).unwrap_or_default())
+                .collect(),
         }
     }
 
@@ -597,6 +681,13 @@ impl StyleMatrix {
             1..=999 => self.fills.get(index as usize - 1),
             _ => self.background_fills.get(index as usize - 1001),
         }
+    }
+
+    /// The effects an `effectRef` index picks (from 1); 0 is none.
+    pub fn effect(&self, index: u32) -> Option<&EffectList> {
+        (index as usize)
+            .checked_sub(1)
+            .and_then(|i| self.effects.get(i))
     }
 
     /// The outline an `lnRef` index picks (from 1); 0 is none.
@@ -726,6 +817,26 @@ mod tests {
         assert_eq!(x.rotation, 340.0);
         assert!(x.flip_v && !x.flip_h);
         assert_eq!(x.child, Some([0.0, 0.0, 5.0, 5.0]));
+    }
+
+    #[test]
+    fn effects() {
+        let list = with(
+            &format!(
+                r#"<p {A}><a:effectLst><a:glow rad="63500"><a:srgbClr val="FF0000"/></a:glow><a:outerShdw blurRad="127000" dist="12700" dir="5400000" sy="50000" kx="1200000" algn="bl" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst></p>"#
+            ),
+            |n| EffectList::parse_in(n).unwrap(),
+        );
+        assert_eq!(list.glow.as_ref().map(|g| g.radius), Some(5.0));
+        let s = list.shadow.unwrap();
+        assert_eq!((s.blur, s.distance, s.direction), (10.0, 1.0, 90.0));
+        assert_eq!((s.scale, s.skew), ((1.0, 0.5), (20.0, 0.0)));
+        assert_eq!((s.align, s.with_shape), ((0.0, 1.0), false));
+        let empty = with(&format!("<p {A}><a:effectLst/></p>"), |n| {
+            EffectList::parse_in(n)
+        });
+        assert_eq!(empty, Some(EffectList::default()));
+        assert!(with(&format!("<p {A}/>"), EffectList::parse_in).is_none());
     }
 
     #[test]

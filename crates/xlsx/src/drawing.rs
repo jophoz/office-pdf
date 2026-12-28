@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek};
 
 use drawingml::chart::ChartSpace;
-use drawingml::props::{Fill, Line, ShapeStyle, Xfrm};
+use drawingml::props::{EffectList, Fill, Line, ShapeStyle, Xfrm};
 use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 use opc::Package;
@@ -58,6 +58,9 @@ pub struct SheetPicture {
     pub name: String,
     pub anchor: Anchor,
     pub picture: Picture,
+    /// Its own `a:effectLst`, else the theme's by `effectRef`.
+    pub effects: Option<EffectList>,
+    pub style: Option<ShapeStyle>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +79,7 @@ pub struct ShapeProps {
     pub fill: Option<Fill>,
     pub line: Option<Line>,
     pub style: Option<ShapeStyle>,
+    pub effects: Option<EffectList>,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +100,7 @@ pub enum ShapeKind {
     /// `xdr:grpSp`: its fill is what `a:grpFill` children take.
     Group {
         fill: Option<Fill>,
+        effects: Option<EffectList>,
         children: Vec<DrawnShape>,
     },
 }
@@ -264,6 +269,8 @@ pub fn read_pictures<R: Read + Seek>(
                 .to_string(),
             anchor,
             picture: picture.with_blip_props(fill),
+            effects: child(pic, "spPr").and_then(EffectList::parse_in),
+            style: child(pic, "style").map(ShapeStyle::parse),
         });
     }
     Ok(out)
@@ -383,6 +390,7 @@ fn read_shape(
         }
         ShapeKind::Group {
             fill: pr.and_then(|p| Fill::parse_in(p, pictures)),
+            effects: pr.and_then(EffectList::parse_in),
             children: node
                 .children()
                 .filter(|n| n.is_element())
@@ -396,6 +404,7 @@ fn read_shape(
             line: pr
                 .and_then(|p| child(p, "ln"))
                 .map(|ln| Line::parse(ln, pictures)),
+            effects: pr.and_then(EffectList::parse_in),
             style: child(node, "style").map(ShapeStyle::parse),
         };
         match name {

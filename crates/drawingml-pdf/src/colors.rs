@@ -3,8 +3,11 @@
 //! theme, a workbook's theme).
 
 use drawingml::pattern;
-use drawingml::props::{Color, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix};
+use drawingml::props::{
+    Color, EffectList, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix,
+};
 
+use crate::effects::{Effects, Glow, Shadow};
 use crate::paint::{Paint, Stroke};
 
 /// The width PowerPoint gives an outline that names none.
@@ -73,6 +76,39 @@ pub trait Scheme {
             (None, None) => return None,
         };
         self.line_stroke(&line, placeholder)
+    }
+
+    /// A shape's shadow and glow: its own `a:effectLst`, else the theme
+    /// effects its style's `effectRef` picks.
+    fn shape_effects(
+        &self,
+        own: Option<&EffectList>,
+        style: Option<&ShapeStyle>,
+        matrix: &StyleMatrix,
+    ) -> Effects {
+        let reference = style.and_then(|s| s.effect.as_ref());
+        let placeholder = self.reference_color(reference.and_then(|r| r.color.as_ref()));
+        let Some(list) = own.or_else(|| matrix.effect(reference?.index)) else {
+            return Effects::default();
+        };
+        Effects {
+            shadow: list.shadow.as_ref().and_then(|s| {
+                let (rgb, alpha) = self.resolve(&s.color, placeholder)?;
+                Some(Shadow {
+                    rgb,
+                    alpha,
+                    shape: s.clone(),
+                })
+            }),
+            glow: list.glow.as_ref().and_then(|g| {
+                let (rgb, alpha) = self.resolve(&g.color, placeholder)?;
+                Some(Glow {
+                    rgb,
+                    alpha,
+                    radius: g.radius,
+                })
+            }),
+        }
     }
 
     fn paint(

@@ -8,16 +8,16 @@
 
 use std::collections::HashSet;
 
-use drawingml::Theme;
 use drawingml::props::{Color, Fill};
 use drawingml::text::{TextChain, font_ref_list};
+use drawingml::{ShapeGeometry, Theme};
 use drawingml_pdf::colors::Scheme;
 use drawingml_pdf::paint::Painter;
 use drawingml_pdf::place::{GroupTransform, Placement};
 use drawingml_pdf::text;
 use office_fonts::FontIndex;
 use xlsx::Workbook;
-use xlsx::drawing::{DrawnShape, ShapeKind};
+use xlsx::drawing::{DrawnShape, ShapeKind, SheetPicture};
 
 use crate::chart::WorkbookScheme;
 
@@ -61,7 +61,9 @@ pub(crate) fn walk<'s>(
     visit: &mut dyn FnMut(&'s DrawnShape, &Placement, Option<&'s Fill>),
 ) {
     match &shape.kind {
-        ShapeKind::Group { fill, children } => {
+        ShapeKind::Group { fill, children, .. } => {
+            // First the group itself, for its effects.
+            visit(shape, &place, group_fill);
             let Some(xfrm) = &shape.xfrm else {
                 return;
             };
@@ -152,32 +154,79 @@ pub(crate) fn draw(
     }
     let scheme = WorkbookScheme(&wb.theme);
     let styles = &wb.theme_styles;
-    let geometry = match &shape.kind {
-        ShapeKind::Shape { props, .. } | ShapeKind::Connector { props } => {
-            let geometry = props.geometry.clone().unwrap_or_default();
-            let fill = scheme.shape_fill(
-                props.fill.as_ref(),
-                props.style.as_ref(),
-                styles,
-                group_fill,
-            );
-            let stroke = scheme.shape_stroke(props.line.as_ref(), props.style.as_ref(), styles);
-            painter.shape(place, &geometry, fill.as_ref(), stroke.as_ref());
-            geometry
-        }
-        ShapeKind::Picture { props, picture } => {
-            let geometry = props.geometry.clone().unwrap_or_default();
-            let stroke = scheme.shape_stroke(props.line.as_ref(), props.style.as_ref(), styles);
-            match picture {
-                Some(p) => painter.picture(place, p, &geometry, stroke.as_ref()),
-                None => painter.shape(place, &geometry, None, stroke.as_ref()),
-            }
+    let (props, picture) = match &shape.kind {
+        ShapeKind::Shape { props, .. } | ShapeKind::Connector { props } => (props, None),
+        ShapeKind::Picture { props, picture } => (props, picture.as_deref()),
+        ShapeKind::Group { effects, .. } => {
+            let effects = scheme.shape_effects(effects.as_ref(), None, styles);
+            painter.effects(&effects, place, fonts, |painter| {
+                // Its members, which draw on their own afterwards.
+                walk(shape, *place, group_fill, &mut |member, place, fill| {
+                    if !matches!(member.kind, ShapeKind::Group { .. }) {
+                        draw(painter, fonts, wb, index, member, place, fill);
+                    }
+                });
+            });
             return;
         }
-        ShapeKind::Group { .. } => return,
     };
-    if let Some(t) = shape_text(shape, &wb.theme, index) {
-        let height = painter.page_height;
-        text::draw(&mut painter.content, fonts, &t, place, &geometry, height);
+    let geometry = props.geometry.clone().unwrap_or_default();
+    let fill = scheme.shape_fill(
+        props.fill.as_ref(),
+        props.style.as_ref(),
+        styles,
+        group_fill,
+    );
+    let stroke = scheme.shape_stroke(props.line.as_ref(), props.style.as_ref(), styles);
+    let paint = |painter: &mut Painter| match (&shape.kind, picture) {
+        (ShapeKind::Picture { .. }, Some(p)) => {
+            painter.picture(place, p, &geometry, stroke.as_ref());
+        }
+        (ShapeKind::Picture { .. }, None) => {
+            painter.shape(place, &geometry, None, stroke.as_ref());
+        }
+        _ => painter.shape(place, &geometry, fill.as_ref(), stroke.as_ref()),
+    };
+    let text = shape_text(shape, &wb.theme, index);
+    let draw_text = |painter: &mut Painter| {
+        if let Some(t) = &text {
+            let height = painter.page_height;
+            text::draw(&mut painter.content, fonts, t, place, &geometry, height);
+        }
+    };
+    let effects = scheme.shape_effects(props.effects.as_ref(), props.style.as_ref(), styles);
+    painter.effects(&effects, place, fonts, paint);
+    if text.is_some() {
+        painter.effects(&effects.of_text(), place, fonts, draw_text);
     }
+    paint(painter);
+    draw_text(painter);
+}
+
+/// The shadow and glow of a picture of its own anchor, printed in the box
+/// `(x, y, w, h)` (y down).
+pub(crate) fn picture_effects(
+    painter: &mut Painter,
+    fonts: &text::Fonts,
+    wb: &Workbook,
+    picture: &SheetPicture,
+    (x, y, w, h): (f32, f32, f32, f32),
+) {
+    let place = Placement {
+        x: f64::from(x),
+        y: f64::from(y),
+        w: f64::from(w),
+        h: f64::from(h),
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+    };
+    let effects = WorkbookScheme(&wb.theme).shape_effects(
+        picture.effects.as_ref(),
+        picture.style.as_ref(),
+        &wb.theme_styles,
+    );
+    painter.effects(&effects, &place, fonts, |painter| {
+        painter.picture(&place, &picture.picture, &ShapeGeometry::default(), None);
+    });
 }

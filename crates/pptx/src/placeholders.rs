@@ -127,6 +127,9 @@ impl Presentation {
             if own.style.is_none() {
                 own.style = base.style.clone();
             }
+            if own.effects.is_none() {
+                own.effects = base.effects.clone();
+            }
         }
         out
     }

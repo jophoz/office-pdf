@@ -28,6 +28,7 @@ use pdf_out::tiling::{write_image_tiling, write_rgb_image};
 use pdf_writer::types::{ColorSpaceOperand, LineCapStyle, LineJoinStyle};
 use pdf_writer::{Name, Ref};
 
+use crate::effects::{Opacity, PICTURE_PREFIX};
 use crate::place::Placement;
 
 /// The smallest tile side drawn as a tiling pattern, in points.
@@ -72,6 +73,31 @@ pub struct Painter<'a> {
     /// Gradient and tiling patterns this page names.
     pub patterns: Vec<(String, Ref)>,
     pub page_height: f64,
+    /// Printed points a unit of the content's space takes: what the
+    /// resolution of blurred effects follows.
+    pub scale: f64,
+    /// While an effect records what casts it: the opacity of each picture
+    /// drawn ([`crate::effects`]).
+    pub(crate) silhouette: Option<Vec<Opacity>>,
+}
+
+impl<'a> Painter<'a> {
+    pub fn new(
+        content: Content,
+        doc: &'a mut DocumentWriter,
+        images: &'a mut ImageEmbedder,
+        page_height: f64,
+    ) -> Self {
+        Self {
+            content,
+            doc,
+            images,
+            patterns: Vec::new(),
+            page_height,
+            scale: 1.0,
+            silhouette: None,
+        }
+    }
 }
 
 fn opacity(alpha: f32) -> Option<u8> {
@@ -263,6 +289,16 @@ impl Painter<'_> {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        if let Some(pictures) = &mut self.silhouette {
+            let name = format!("{PICTURE_PREFIX}{}", pictures.len());
+            // A tiled picture covers its frame whole.
+            pictures.push(match picture.tile {
+                Some(_) => None,
+                None => drawingml::opacity_mask(picture),
+            });
+            self.place_picture(eval, rectangular, &name, (w, h));
+            return;
+        }
         if let Some(tile) = &picture.tile {
             let (tw, th) = picture.tile_size(tile);
             // Tiles too small to see (a hostile scale or resolution) would
@@ -275,6 +311,16 @@ impl Painter<'_> {
         let name = self
             .doc
             .with_parts(|pdf, alloc| images.embed(pdf, alloc, picture, (w, h)));
+        self.place_picture(eval, rectangular, &name, (w, h));
+    }
+
+    fn place_picture(
+        &mut self,
+        eval: &EvaluatedShape,
+        rectangular: bool,
+        name: &str,
+        (w, h): (f32, f32),
+    ) {
         self.content.save_state();
         if !rectangular {
             for path in eval.paths.iter().filter(|p| p.fill != PathFill::None) {
@@ -283,7 +329,7 @@ impl Painter<'_> {
             self.content.clip_even_odd();
             self.content.end_path();
         }
-        draw_image(&mut self.content, &name, [0.0, 0.0, w, h]);
+        draw_image(&mut self.content, name, [0.0, 0.0, w, h]);
         self.content.restore_state();
     }
 
@@ -397,6 +443,15 @@ impl Painter<'_> {
         if filled.is_empty() {
             return;
         }
+        // Only the opacity counts in a silhouette.
+        let opaque = Paint::Solid {
+            rgb: [0; 3],
+            alpha: 1.0,
+        };
+        let paint = match paint {
+            Paint::Gradient { .. } | Paint::Pattern(_) if self.silhouette.is_some() => &opaque,
+            _ => paint,
+        };
         match paint {
             Paint::Solid { rgb, alpha } => {
                 self.content.save_state();

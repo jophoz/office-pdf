@@ -10,7 +10,7 @@
 //! [`read_diagram`]); for a chart, its chart part ([`drawingml::chart`]).
 
 use drawingml::chart::ChartSpace;
-use drawingml::props::{Fill, Line, PictureSource, ShapeStyle, Xfrm};
+use drawingml::props::{EffectList, Fill, Line, PictureSource, ShapeStyle, Xfrm};
 use drawingml::text::TextBody;
 use drawingml::{Picture, ShapeGeometry, geometry_xml};
 
@@ -44,6 +44,7 @@ pub struct ShapeProps {
     pub fill: Option<Fill>,
     pub line: Option<Line>,
     pub style: Option<ShapeStyle>,
+    pub effects: Option<EffectList>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +62,7 @@ pub enum ShapeKind {
     /// `p:grpSp`: its fill is what `a:grpFill` children take.
     Group {
         fill: Option<Fill>,
+        effects: Option<EffectList>,
         children: Vec<Shape>,
     },
     /// `p:graphicFrame`: the `a:graphicData @uri` (table, chart, diagram)
@@ -182,6 +184,7 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
             }
             ShapeKind::Group {
                 fill: pr.and_then(|p| Fill::parse_in(p, pictures)),
+                effects: pr.and_then(EffectList::parse_in),
                 children: read_children(node, pictures, depth + 1),
             }
         }
@@ -213,6 +216,7 @@ fn read_shape(node: El, pictures: &mut PictureSource, depth: usize) -> Option<Sh
                 line: pr
                     .and_then(|p| child(p, "ln"))
                     .map(|ln| Line::parse(ln, pictures)),
+                effects: pr.and_then(EffectList::parse_in),
                 style: child(node, "style").map(ShapeStyle::parse),
             };
             match name {

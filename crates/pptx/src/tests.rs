@@ -324,7 +324,7 @@ fn shape_tree() {
     assert_eq!(deep.len(), 32);
     assert!(deep.iter().all(|s| s.id != 99));
 
-    let ShapeKind::Group { fill, children } = &shapes[0].kind else {
+    let ShapeKind::Group { fill, children, .. } = &shapes[0].kind else {
         panic!("not a group")
     };
     assert!(matches!(fill, Some(Fill::Solid(_))));

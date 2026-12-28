@@ -1535,6 +1535,44 @@ texto, com os mesmos desvios do texto em forma (tamanho 11 contra 11,04,
 linha de base a 0,05 pt). A tabela do `corpus-features` (slide 7) dá
 0,9997.
 
+## Sombra e brilho
+
+Casos `pptx/probe-effects` e `xlsx/probe-effects`, e um arquivo de rascunho
+com 34 raios de 0,5 a 100 pt de cada efeito. O PowerPoint e o Excel exportam
+igual.
+
+- **Ordem**: a sombra, o brilho e a forma por cima. A sombra é a da forma já
+  com o brilho. Um grupo com efeito faz uma sombra só, a dos membros juntos.
+- **Sombra sem desfoque** (`blurRad="0"`): em vetor, a forma na cor da
+  sombra. As outras são imagens de uma cor com máscara (`/SMask`).
+- **Desfoque**: gaussiana de σ = `blurRad`/3. A 4 pt e 100 ppi a borda vai
+  de 1, 7, 22, 52, 100 a 155, 203, 233, 248, 254.
+- **Brilho**: a forma cresce `rad`/2, em pixels inteiros (a fração cai), e
+  desfoca por `rad`/2.
+- **Resolução**: 200 ppi / k, com k = teto(desfoque em pixels de 200 ppi / 8):
+  até 2,88 pt sai a 200, 4 pt a 100, 10 pt a 50, 30 pt a 18,2. No brilho
+  conta `rad`/2. Exata nos raios medidos até 60 pt; acima, o k lido da imagem
+  fica até 1 abaixo. No Excel conta o tamanho impresso: 10 pt numa planilha
+  a 60 % são 6 pt, 66,7 ppi.
+- A silhueta sai 0,4 pixel (0,3 a 0,5, em qualquer resolução) mais curta à
+  direita e embaixo, sem afinar os traços. Não sabemos de onde vem.
+- **Opacidade**: a da cor vezes a da forma (preenchimento a 50 % com sombra a
+  40 %: 20 %). Contam só o preenchimento, o contorno, as pontas de seta e a
+  transparência do PNG; a imagem recortada pela transparência faz a sombra
+  do que se vê.
+- **Texto**: faz sombra própria, também sob uma forma preenchida (por baixo
+  dela). Não faz brilho.
+- **Posição**: `sx`/`sy` e `kx`/`ky` valem em torno do ponto `algn` e não
+  mudam o desfoque; `kx` positivo inclina o topo para a esquerda pela altura
+  inteira, antes do `sy`. Com `rotWithShape="1"`, a direção gira e espelha
+  com a forma; com 0, não.
+- **Tema**: `effectRef` escolhe o `a:effectStyle`, com a cor da referência no
+  `phClr`. Um `a:effectLst` vazio na forma tira o do tema.
+- **Desvio**: as áreas das máscaras diferem até 2 % nas formas cheias e
+  até 5 % em traços finos e texto. No tracejado, o PowerPoint distribui os
+  traços da sombra de outro jeito. O `probe-effects` traz também a sombra
+  interna, a borda suave e o reflexo, que não desenhamos.
+
 ## SmartArt
 
 Caso `pptx/probe-smartart` (Calibri; lista em blocos, processo, ciclo,

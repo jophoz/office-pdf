@@ -24,6 +24,7 @@ log = "0.4"
 unicode-linebreak = "0.1.5"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "tiff"] }
 png = "0.18"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 opc = { path = "crates/opc" }

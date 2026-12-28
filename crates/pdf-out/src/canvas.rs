@@ -235,6 +235,15 @@ impl Content {
         }
     }
 
+    /// A stream that records what it draws ([`Self::take_recording`]) with
+    /// or without a session.
+    pub fn recorded() -> Self {
+        Content {
+            rec: Some(Box::new(Recorder::new())),
+            ..Self::new()
+        }
+    }
+
     pub fn finish(self) -> Buf {
         self.inner.finish()
     }

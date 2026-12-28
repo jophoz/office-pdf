@@ -1263,13 +1263,13 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                         // Back to y up, with y_up = -y_grid: a placement in
                         // grid space on a page 0 pt tall.
                         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
-                        let mut painter = Painter {
-                            content: std::mem::replace(&mut content, Content::new()),
-                            doc: &mut doc,
-                            images: &mut embedder,
-                            patterns: Vec::new(),
-                            page_height: 0.0,
-                        };
+                        let mut painter = Painter::new(
+                            std::mem::replace(&mut content, Content::new()),
+                            &mut doc,
+                            &mut embedder,
+                            0.0,
+                        );
+                        painter.scale = f64::from(layout.scale);
                         let host = ChartText {
                             fonts: &fonts,
                             theme: &wb.theme,
@@ -1295,6 +1295,15 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                                     );
                                 }
                                 Frame::Picture(k) => {
+                                    if let Some(p) = wb.sheets[*i].pictures.get(k) {
+                                        crate::shapes::picture_effects(
+                                            &mut painter,
+                                            &shape_fonts,
+                                            wb,
+                                            p,
+                                            drawer.picture_box(frame),
+                                        );
+                                    }
                                     // Back to grid space, y down.
                                     let content = &mut painter.content;
                                     content.save_state();
@@ -1811,6 +1820,11 @@ impl PageDrawer<'_> {
 
     /// A picture over the cells in its box (grid space), in `draw`'s
     /// space; it stops at the page's cells.
+    /// Where a picture framed by `(x, y, w, h)` prints.
+    fn picture_box(&self, (x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+        (x, y, w / self.stretch.0, h / self.stretch.1)
+    }
+
     fn draw_picture(&self, content: &mut Content, name: &str, (x, y, w, h): (f32, f32, f32, f32)) {
         let r = self.block.range;
         let (width, height) = (self.x(r.last.col + 1), self.y(r.last.row + 1));
@@ -1820,7 +1834,7 @@ impl PageDrawer<'_> {
         content.end_path();
         // Excel prints the picture in whole pixels: only its place
         // stretches with the page (`probe-images`: 627 px wide, 75.24 pt).
-        let (w, h) = (w / self.stretch.0, h / self.stretch.1);
+        let (x, y, w, h) = self.picture_box((x, y, w, h));
         // Grid space is y down: the image's top row goes at `y`.
         content.transform([w, 0.0, 0.0, -h, x, y + h]);
         content.x_object(Name(name.as_bytes()));

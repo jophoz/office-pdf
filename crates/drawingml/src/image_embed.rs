@@ -212,7 +212,7 @@ impl ImageEmbedder {
     }
 
     /// The `Im{n}` resource name of an XObject, assigned on first use.
-    fn name(&mut self, xobj_ref: Ref) -> String {
+    pub fn name(&mut self, xobj_ref: Ref) -> String {
         if let Some(name) = self.names.get(&xobj_ref) {
             return name.clone();
         }
@@ -537,6 +537,73 @@ fn crop_matrix([l, t, r, b]: [f32; 4]) -> [f32; 6] {
     let sy = 1.0 / (1.0 - t - b);
     [sx, 0.0, 0.0, sy, -l * sx, -b * sy]
 }
+
+/// How opaque each part of `pic`'s frame is, crop and opacity applied: width,
+/// height and one byte a pixel, rows top down, at most [`MAX_MASK_SIDE`] a
+/// side; None when it is opaque all over.
+///
+/// ponytail: a vector picture (EMF, SVG) gives an empty mask, so it casts no
+/// shadow; its form would have to be rasterised.
+pub fn opacity_mask(pic: &Picture) -> Option<(u32, u32, Vec<u8>)> {
+    let opacity = pic.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    let whole = |v: f32| Some((1, 1, vec![(v * 255.0).round() as u8]));
+    let crop = pic.src_rect.unwrap_or([0.0; 4]);
+    let padded = crop.iter().any(|&v| v < 0.0);
+    let decoded = match pic.format {
+        ImageFormat::Emf | ImageFormat::Svg => return whole(0.0),
+        _ if u64::from(pic.pixel_width) * u64::from(pic.pixel_height) > MAX_PIXELS => {
+            return whole(0.0);
+        }
+        ImageFormat::Png => {
+            let reader = image::ImageReader::with_format(
+                std::io::Cursor::new(pic.data.as_slice()),
+                image::ImageFormat::Png,
+            );
+            reader.decode().ok().or_else(|| decode_png_raw(&pic.data))
+        }
+        ImageFormat::Jpeg | ImageFormat::Bmp => None,
+    }
+    .filter(|d| d.color().has_alpha());
+    if decoded.is_none() && !padded {
+        return if opacity < 1.0 { whole(opacity) } else { None };
+    }
+    let alpha = decoded.map(|d| {
+        let d = if d.width().max(d.height()) > MAX_MASK_SIDE {
+            d.thumbnail(MAX_MASK_SIDE, MAX_MASK_SIDE)
+        } else {
+            d
+        };
+        d.into_rgba8()
+    });
+    let (sw, sh) = alpha
+        .as_ref()
+        .map_or((MAX_MASK_SIDE, MAX_MASK_SIDE), |a| a.dimensions());
+    let [l, t, r, b] = crop;
+    let side =
+        |n: u32, visible: f32| ((n as f32 * visible).round().max(1.0) as u32).min(MAX_MASK_SIDE);
+    let (w, h) = (side(sw, 1.0 - l - r), side(sh, 1.0 - t - b));
+    let mut out = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let v = t + (y as f32 + 0.5) / h as f32 * (1.0 - t - b);
+        for x in 0..w {
+            let u = l + (x as f32 + 0.5) / w as f32 * (1.0 - l - r);
+            let inside = (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v);
+            let a = match &alpha {
+                _ if !inside => 0,
+                Some(a) => {
+                    let (px, py) = ((u * sw as f32) as u32, (v * sh as f32) as u32);
+                    a.get_pixel(px.min(sw - 1), py.min(sh - 1))[3]
+                }
+                None => 255,
+            };
+            out.push((f32::from(a) * opacity).round() as u8);
+        }
+    }
+    Some((w, h, out))
+}
+
+/// The largest side of an [`opacity_mask`], in pixels.
+const MAX_MASK_SIDE: u32 = 1024;
 
 /// The most bytes a decoded picture may take: the `image` crate's default
 /// allocation limit, which its own readers already apply.

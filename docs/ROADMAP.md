@@ -139,8 +139,7 @@ de gradiente.
   para depois: gradientes de caminho (`a:path`, hoje lineares de cima para
   baixo), opacidade das paradas, `rotWithShape="0"`, padrões (`pattFill`:
   feitos no P5), contorno com gradiente (a primeira cor), contorno
-  composto (`cmpd`), efeitos (`effectRef`/`effectLst`: sombra, brilho,
-  reflexo), 3D, o entalhe da `stealth` com largura diferente do
+  composto (`cmpd`), 3D, o entalhe da `stealth` com largura diferente do
   comprimento, a opacidade em 8 bits como o PowerPoint (gravamos
   centésimos) e a reamostragem das imagens (hoje sem).
 - [x] **P3 Herança de texto e placeholders**: `drawingml::text` lê o
@@ -379,8 +378,14 @@ de gradiente.
 - Imagens no PowerPoint: a exportação reduziu a ~200 ppi num único tamanho
   medido; medir mais tamanhos antes de fixar o `target_ppi` do conversor PPTX.
   O Excel não reamostra (`ImageEmbedder::new(None)`).
-- Imagens ainda sem efeitos (sombra, glow, borda suave, reflexo):
-  pós-MVP no REUSE_ANALYSIS. EMF, WMF e SVG saem em vetor
+- Efeitos: a sombra externa e o brilho saem em formas, linhas, imagens,
+  texto e grupos (`drawingml_pdf::effects`, MEASUREMENTS "Sombra e brilho").
+  Faltam a sombra interna, a borda suave e o reflexo (já na referência do
+  `pptx/probe-effects`, slide 4); `prstShdw`, `effectDag`, os efeitos do
+  texto (`a:rPr`), das tabelas e dos gráficos; a sombra de EMF, WMF e SVG
+  (hoje nenhuma) e de texto em fonte embutida no arquivo. A medir: `algn`
+  com escala numa forma girada e efeitos dentro de um grupo com efeito.
+- EMF, WMF e SVG saem em vetor
   (`drawingml::metafile`, MEASUREMENTS "Metafiles"); a medir: EMF com
   bitmaps, recorte e mapeamentos além do anisotrópico, e o texto do SVG.
 

@@ -14,3 +14,6 @@ xlsx.workspace = true
 office-fonts.workspace = true
 text-layout.workspace = true
 log.workspace = true
+miniz_oxide.workspace = true
+tiny-skia.workspace = true
+ttf-parser.workspace = true

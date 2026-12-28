@@ -32,6 +32,7 @@ use crate::paint::{Paint, Painter, Stroke};
 use crate::place::{GroupTransform, Placement};
 use crate::{chart, table, text};
 use drawingml_pdf::colors::Scheme;
+use drawingml_pdf::effects::Effects;
 
 /// Colour resolution for one slide.
 pub(crate) struct Colors<'a> {
@@ -102,6 +103,21 @@ impl Colors<'_> {
     fn stroke(&self, props: &ShapeProps) -> Option<Stroke> {
         self.shape_stroke(props.line.as_ref(), props.style.as_ref(), self.styles)
     }
+
+    /// The shape's shadow and glow.
+    fn effects(&self, shape: &Shape) -> Effects {
+        match &shape.kind {
+            ShapeKind::Shape { props }
+            | ShapeKind::Connector { props }
+            | ShapeKind::Picture { props, .. } => {
+                self.shape_effects(props.effects.as_ref(), props.style.as_ref(), self.styles)
+            }
+            ShapeKind::Group { effects, .. } => {
+                self.shape_effects(effects.as_ref(), None, self.styles)
+            }
+            ShapeKind::GraphicFrame { .. } => Effects::default(),
+        }
+    }
 }
 
 /// Which trees a slide shows, bottom first.
@@ -167,7 +183,9 @@ fn walk(
         let place = placed(xfrm);
         let group_fill = group.and_then(|(_, f)| f);
         match &shape.kind {
-            ShapeKind::Group { fill, children } => {
+            ShapeKind::Group { fill, children, .. } => {
+                // First the group itself, for its effects.
+                visit(shape, &place, group_fill, None);
                 let t = GroupTransform::new(place, xfrm);
                 let inner = fill.as_ref().or(group_fill);
                 walk(children, Some((&t, inner)), resolve, visit);
@@ -279,6 +297,98 @@ fn shape_chart<'s>(colors: &Colors, shape: &'s Shape) -> Option<chart::Prepared<
     Some(chart::prepare(c, colors))
 }
 
+/// What drawing a slide's shapes takes.
+struct OnSlide<'a> {
+    p: &'a Presentation,
+    slide: &'a Slide,
+    number: usize,
+    colors: &'a Colors<'a>,
+    fonts: &'a text::Fonts,
+    index: &'a FontIndex,
+}
+
+impl OnSlide<'_> {
+    /// Draw one shape with its effects and text; for a group, the effects
+    /// of its members taken together, which then draw on their own.
+    fn draw(
+        &self,
+        painter: &mut Painter,
+        shape: &Shape,
+        place: &Placement,
+        group_fill: Option<&Fill>,
+        text_place: Option<&Placement>,
+    ) {
+        let (colors, fonts) = (self.colors, self.fonts);
+        if place.is_drawable()
+            && let Some(t) = shape_table(self.p, self.slide, self.number, colors, self.index, shape)
+        {
+            table::draw(painter, colors, fonts, &t, place);
+            return;
+        }
+        if let Some(c) = shape_chart(colors, shape) {
+            let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
+            let env = text::Env {
+                theme: colors.theme,
+                color: &color,
+                slide_number: self.number,
+                fonts: self.index,
+            };
+            let host = text::ChartText { env: &env, fonts };
+            chart::draw(painter, &host, &c, place);
+            return;
+        }
+        if let ShapeKind::Group { fill, children, .. } = &shape.kind {
+            let effects = colors.effects(shape);
+            let Some(xfrm) = shape.xfrm.as_ref().filter(|_| !effects.is_empty()) else {
+                return;
+            };
+            let t = GroupTransform::new(*place, xfrm);
+            let inner = fill.as_ref().or(group_fill);
+            painter.effects(&effects, place, fonts, |painter| {
+                walk(
+                    children,
+                    Some((&t, inner)),
+                    None,
+                    &mut |shape, place, fill, text_place| {
+                        self.draw(painter, shape, place, fill, text_place);
+                    },
+                );
+            });
+            return;
+        }
+        // A diagram's text fills its text box, not its geometry's text
+        // rectangle.
+        let (text_place, geometry) = match text_place {
+            Some(t) => (t, ShapeGeometry::default()),
+            None => (place, geometry_of(shape)),
+        };
+        let text = shape_text(self.p, self.slide, self.number, colors, self.index, shape)
+            .filter(|_| text_place.is_drawable());
+        let draw_text = |painter: &mut Painter| {
+            if let Some(t) = &text {
+                let height = painter.page_height;
+                text::draw(
+                    &mut painter.content,
+                    fonts,
+                    t,
+                    text_place,
+                    &geometry,
+                    height,
+                );
+            }
+        };
+        let effects = colors.effects(shape);
+        painter.effects(&effects, place, fonts, |painter| {
+            paint_shape(painter, colors, shape, place, group_fill);
+        });
+        if text.is_some() {
+            painter.effects(&effects.of_text(), place, fonts, draw_text);
+        }
+        paint_shape(painter, colors, shape, place, group_fill);
+        draw_text(painter);
+    }
+}
+
 fn geometry_of(shape: &Shape) -> ShapeGeometry {
     match &shape.kind {
         ShapeKind::Shape { props }
@@ -368,13 +478,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             theme: &theme,
             styles: &styles,
         };
-        let mut painter = Painter {
-            content: Content::new(),
-            doc: &mut doc,
-            images: &mut images,
-            patterns: Vec::new(),
-            page_height: f64::from(height),
-        };
+        let mut painter = Painter::new(Content::new(), &mut doc, &mut images, f64::from(height));
         if let Some(paint) = p.background(slide).and_then(|b| colors.background(b)) {
             let page = Placement {
                 x: 0.0,
@@ -387,51 +491,20 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
             };
             painter.shape(&page, &ShapeGeometry::default(), Some(&paint), None);
         }
+        let on_slide = OnSlide {
+            p,
+            slide,
+            number,
+            colors: &colors,
+            fonts: &fonts,
+            index,
+        };
         walk_slide(p, slide, &mut |shape, place, group_fill, text_place| {
             if late || deadline.check().is_err() {
                 late = true;
                 return;
             }
-            if place.is_drawable()
-                && let Some(t) = shape_table(p, slide, number, &colors, index, shape)
-            {
-                table::draw(&mut painter, &colors, &fonts, &t, place);
-                return;
-            }
-            if let Some(c) = shape_chart(&colors, shape) {
-                let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
-                let env = text::Env {
-                    theme: colors.theme,
-                    color: &color,
-                    slide_number: number,
-                    fonts: index,
-                };
-                let host = text::ChartText {
-                    env: &env,
-                    fonts: &fonts,
-                };
-                chart::draw(&mut painter, &host, &c, place);
-                return;
-            }
-            paint_shape(&mut painter, &colors, shape, place, group_fill);
-            // A diagram's text fills its text box, not its geometry's
-            // text rectangle.
-            let (text_place, geometry) = match text_place {
-                Some(t) => (t, ShapeGeometry::default()),
-                None => (place, geometry_of(shape)),
-            };
-            if text_place.is_drawable()
-                && let Some(t) = shape_text(p, slide, number, &colors, index, shape)
-            {
-                text::draw(
-                    &mut painter.content,
-                    &fonts,
-                    &t,
-                    text_place,
-                    &geometry,
-                    f64::from(height),
-                );
-            }
+            on_slide.draw(&mut painter, shape, place, group_fill, text_place);
         });
         if late {
             return Err(Error::Timeout);
@@ -489,6 +562,7 @@ mod tests {
         let props = ShapeProps {
             geometry: None,
             fill: None,
+            effects: None,
             line: Some(Line {
                 width: Some(6.0),
                 ..Line::default()

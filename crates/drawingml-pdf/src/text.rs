@@ -707,6 +707,8 @@ pub struct Fonts {
     hdmx: HashMap<String, HintedAdvances>,
     /// Excel: a size the font's `hdmx` lacks.
     unhinted: HashMap<char, u8>,
+    /// Font files read for glyph outlines ([`Self::with_face`]).
+    files: std::cell::RefCell<HashMap<std::path::PathBuf, Option<std::rc::Rc<Vec<u8>>>>>,
 }
 
 impl Fonts {
@@ -797,6 +799,7 @@ impl Fonts {
             app,
             hdmx,
             unhinted: HashMap::new(),
+            files: Default::default(),
         };
         for (key, entry) in faces {
             let line = FaceLine::of(&entry);
@@ -811,6 +814,31 @@ impl Fonts {
         match self.get(key) {
             Some((primary, _)) => text_layout::rescue_pieces(text, primary, &self.rescue),
             None => vec![(text, None)],
+        }
+    }
+
+    /// Runs `f` on the font of resource name `name` and its face; not at
+    /// all for a font without a file (embedded in the document, or missing).
+    pub(crate) fn with_face(&self, name: &str, f: impl FnOnce(&FontEntry, &ttf_parser::Face)) {
+        let mut entries =
+            (self.entries.iter().map(|(e, _)| e)).chain(self.rescue.iter().map(|(e, _)| e));
+        let Some(entry) = entries.find(|e| e.pdf_name == name) else {
+            return;
+        };
+        let Some(path) = &entry.font_path else {
+            return;
+        };
+        let data = self
+            .files
+            .borrow_mut()
+            .entry(path.clone())
+            .or_insert_with(|| std::fs::read(path).ok().map(std::rc::Rc::new))
+            .clone();
+        if let Some(face) = data
+            .as_ref()
+            .and_then(|d| ttf_parser::Face::parse(d, entry.face_index).ok())
+        {
+            f(entry, &face);
         }
     }
 
