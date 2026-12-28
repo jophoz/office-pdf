@@ -1,6 +1,6 @@
 //! Um ponto de entrada para os três formatos: [`detect`] identifica o pacote
 //! e [`convert`] chama o conversor dele. DOCX vai para o docxide-pdf
-//! (`crates/docx-pdf`, git subtree do upstream), XLSX para o `xlsx-pdf` e PPTX
+//! (`crates/docx-pdf`), XLSX para o `xlsx-pdf` e PPTX
 //! para o `pptx-pdf`.
 //!
 //! As fontes vêm de `OFFICE_PDF_FONTS` e `OFFICE_PDF_NO_FONT_CACHE` nos três

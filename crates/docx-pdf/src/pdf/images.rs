@@ -356,7 +356,12 @@ fn decode_png_raw(data: &[u8]) -> Option<image::DynamicImage> {
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
     let (w, h) = (reader.info().width, reader.info().height);
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let mut buf = vec![
+        0u8;
+        reader
+            .output_buffer_size()
+            .filter(|&n| n <= crate::limits::MAX_PIXEL_BYTES)?
+    ];
     let _ = reader.next_frame(&mut buf);
     Some(match reader.output_color_type().0 {
         png::ColorType::Rgba => DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, buf)?),
@@ -415,7 +420,12 @@ fn palette_png(data: &[u8]) -> Option<PaletteImage> {
     let palette = info.palette.as_deref()?.to_vec();
     let bits = info.bit_depth as u8;
     let (width, height) = (info.width, info.height);
-    let mut rows = vec![0u8; reader.output_buffer_size()?];
+    let mut rows = vec![
+        0u8;
+        reader
+            .output_buffer_size()
+            .filter(|&n| n <= crate::limits::MAX_PIXEL_BYTES)?
+    ];
     reader.next_frame(&mut rows).ok()?;
     Some(PaletteImage {
         palette,

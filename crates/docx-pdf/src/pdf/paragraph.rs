@@ -153,6 +153,13 @@ fn render_para_textbox(
     shapes.push((tb.z_index, shape_content));
 }
 
+/// The lines whose geometry a float `height` tall may change.
+fn lines_beside(height: f32, line_h: f32) -> usize {
+    const MOST: f32 = 10_000.0;
+    // `min` also takes the NaN of a line without height.
+    (height / line_h).ceil().min(MOST).max(45.0) as usize + 5
+}
+
 /// Render a single paragraph block. Returns `true` if the block was skipped
 /// (the caller should `continue` the block loop).
 #[allow(clippy::too_many_arguments)]
@@ -755,8 +762,7 @@ pub(super) fn render_paragraph_block(
                     .iter()
                     .map(|z| z.bottom_y)
                     .fold(f32::INFINITY, f32::min);
-                let max_lines =
-                    ((((eff_top - lowest_bottom) / line_h).ceil() as usize) + 5).max(50);
+                let max_lines = lines_beside(eff_top - lowest_bottom, line_h);
                 let mut geom = Vec::with_capacity(max_lines);
                 let mut dual: Vec<DualRegion> = Vec::with_capacity(max_lines);
                 let mut two_regions = false;
@@ -855,8 +861,7 @@ pub(super) fn render_paragraph_block(
             let is_both_sides = fz.wrap_text == WrapText::BothSides;
             let full_w = (col_w - para.indent_left - para.indent_right).max(1.0);
             let col_right = col_x + col_w;
-            let max_lines = ((eff_top - fz.bottom_y) / line_h).ceil() as usize + 5;
-            let max_lines = max_lines.max(50);
+            let max_lines = lines_beside(eff_top - fz.bottom_y, line_h);
             let mut geom = Vec::with_capacity(max_lines);
             let mut dual = if is_both_sides {
                 Some(Vec::with_capacity(max_lines))

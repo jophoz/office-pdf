@@ -40,6 +40,9 @@ fn collect_indexed_pts<T: Clone>(
     let pts: Vec<(usize, T)> = chart_children(cache_node, "pt")
         .filter_map(|pt| {
             let idx = pt.attribute("idx")?.parse::<usize>().ok()?;
+            if idx >= super::MAX_CHART_POINTS {
+                return None;
+            }
             let v = extract(pt)?;
             Some((idx, v))
         })
@@ -64,7 +67,7 @@ fn parse_num_cache(parent: roxmltree::Node, child_name: &str) -> (Vec<f32>, Opti
         .map(str::to_string)
         .filter(|s| s != "General");
     let values = collect_indexed_pts(num_cache, 0.0, |pt| {
-        chart_child(pt, "v")?.text()?.parse::<f32>().ok()
+        super::num(chart_child(pt, "v")?.text()?)
     });
     (values, format_code)
 }
@@ -131,7 +134,7 @@ fn parse_series(
         sp_pr
             .and_then(|s| dml_child(s, "ln"))
             .and_then(|ln| ln.attribute("w"))
-            .and_then(|w| w.parse::<f32>().ok())
+            .and_then(super::num)
             .map(|emu| emu / 12700.0)
     };
 
@@ -310,7 +313,7 @@ fn parse_view_3d(
     let view = chart_child(chart_node, "view3D");
     let num = |node: Option<roxmltree::Node>, name, default| {
         node.and_then(|n| chart_attr(n, name))
-            .and_then(|v| v.trim_end_matches('%').parse::<f32>().ok())
+            .and_then(|v| super::num(v.trim_end_matches('%')))
             .unwrap_or(default)
     };
     View3D {
@@ -350,7 +353,7 @@ fn detect_chart_type<'a>(
             _ => BarGrouping::Clustered,
         };
         let gap_width_pct = chart_attr(n, "gapWidth")
-            .and_then(|v| v.parse::<f32>().ok())
+            .and_then(super::num)
             .unwrap_or(150.0);
         return Some((
             n,
@@ -366,7 +369,7 @@ fn detect_chart_type<'a>(
 
     if let Some(n) = chart_child(plot_area, "doughnutChart") {
         let hole_size_pct = chart_attr(n, "holeSize")
-            .and_then(|v| v.parse::<f32>().ok())
+            .and_then(super::num)
             .unwrap_or(50.0);
         return Some((n, ChartType::Doughnut { hole_size_pct }, default_gap));
     }

@@ -2452,6 +2452,7 @@ pub(super) fn build_paragraph_lines(
     per_line_dual: Option<&[DualRegion]>,
     cjk: CjkLayout,
 ) -> Vec<TextLine> {
+    crate::limits::check_time();
     let runs = &*prepare_runs(runs, seen_fonts, max_width);
     let mut lines: Vec<TextLine> = Vec::new();
     // Indices of lines that kept a word by squeezing their spaces.
@@ -4010,6 +4011,7 @@ pub(super) fn build_tabbed_line(
     compat_mode: u32,
     cjk: CjkLayout,
 ) -> Vec<TextLine> {
+    crate::limits::check_time();
     let runs = &*prepare_runs(runs, seen_fonts, max_width);
     // Split runs into segments at tab markers, tracking original run indices.
     // The fourth tuple element is the `<w:tab/>` run itself (when present) so the

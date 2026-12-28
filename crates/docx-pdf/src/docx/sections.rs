@@ -25,7 +25,7 @@ pub(super) fn grid_char_delta(sect_node: roxmltree::Node) -> f32 {
         return 0.0;
     }
     grid.attribute((WML_NS, "charSpace"))
-        .and_then(|v| v.parse::<f32>().ok())
+        .and_then(super::num)
         .map_or(0.0, |v| v / 4096.0)
 }
 
@@ -129,7 +129,8 @@ pub(super) fn parse_section_properties<R: Read + Seek>(
         let num: u32 = cols_node
             .attribute((WML_NS, "num"))
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
+            // Word takes 1 to 45.
+            .map_or(1, |n: u32| n.min(45));
         let equal_width = cols_node
             .attribute((WML_NS, "equalWidth"))
             .map(parse_on_off)

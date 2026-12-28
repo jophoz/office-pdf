@@ -674,6 +674,7 @@ pub(super) fn compute_row_layouts(
                             || (anchor_shift > 0.0 && offset.is_some())
                     };
                     for (block_idx, block) in cell.content.iter().enumerate() {
+                        crate::limits::check_time();
                         match block {
                             Block::Paragraph(para) => {
                                 // An HTML rule (o:hr) alone in a hideMark cell keeps a

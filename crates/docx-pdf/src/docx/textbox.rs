@@ -587,7 +587,7 @@ pub(super) fn parse_connector_shape_node(
                 let val = gd
                     .attribute("fmla")
                     .and_then(|f| f.strip_prefix("val "))
-                    .and_then(|v| v.parse::<f32>().ok())
+                    .and_then(super::num)
                     .unwrap_or(0.0)
                     / 60000.0;
                 match name {

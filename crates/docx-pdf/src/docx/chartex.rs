@@ -30,12 +30,15 @@ fn level_points(lvl: roxmltree::Node) -> Vec<String> {
         .attribute("ptCount")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let mut out = vec![String::new(); n];
+    let mut out = vec![String::new(); n.min(super::MAX_CHART_POINTS)];
     for pt in cx_all(lvl, "pt") {
         let idx: usize = pt
             .attribute("idx")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        if idx >= super::MAX_CHART_POINTS {
+            continue;
+        }
         if idx >= out.len() {
             out.resize(idx + 1, String::new());
         }
@@ -89,7 +92,7 @@ fn histogram(values: &[f32], binning: roxmltree::Node) -> (Vec<String>, Vec<f32>
         .and_then(|v| v.parse::<usize>().ok());
     let size_attr = cx(binning, "binSize")
         .and_then(|c| c.attribute("val"))
-        .and_then(|v| v.parse::<f32>().ok());
+        .and_then(super::num);
     let width = match (count_attr, size_attr) {
         (Some(k), _) if k > 0 => (max - min) / k as f32,
         (_, Some(w)) if w > 0.0 => w,
@@ -101,7 +104,7 @@ fn histogram(values: &[f32], binning: roxmltree::Node) -> (Vec<String>, Vec<f32>
         }
     };
     let bins = if width > 0.0 {
-        (((max - min) / width).ceil() as usize).max(1)
+        (((max - min) / width).ceil() as usize).clamp(1, super::MAX_CHART_POINTS)
     } else {
         1
     };
@@ -151,7 +154,7 @@ fn style_text(style: Option<&str>, theme: &ThemeFonts) -> ChartExText {
         let child = |n: &str| el.and_then(|e| find_child(e, n, CHART_STYLE_NS));
         ChartText {
             size: child("defRPr")
-                .and_then(|r| r.attribute("sz")?.parse::<f32>().ok())
+                .and_then(|r| super::num(r.attribute("sz")?))
                 .map_or(size, |sz| (sz / 50.0).round() / 2.0),
             color: child("fontRef")
                 .and_then(|f| resolve_dml_color(f, theme))
@@ -199,7 +202,7 @@ pub(super) fn parse_chartex_space(
     let gap_width_pct = cx_all(plot, "axis")
         .find_map(|a| cx(a, "catScaling"))
         .and_then(|s| s.attribute("gapWidth"))
-        .and_then(|g| g.parse::<f32>().ok())
+        .and_then(super::num)
         .map_or(150.0, |g| g * 100.0);
 
     let leaves = data.levels.first().cloned().unwrap_or_default();

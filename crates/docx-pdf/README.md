@@ -2,6 +2,8 @@
 
 # docxide-pdf
 
+> This is office-pdf's copy of [docxide-pdf](https://github.com/sverrejb/docxide-pdf) (Apache-2.0, © Sverre Johann Bjørke and contributors), modified and maintained separately since 2026-12-28. What changed: `VENDORED.md` at the repository root.
+
 Library and CLI for converting DOCX files to PDF, matching Microsoft Word's output as closely as possible.
 
 [Try the demo!](https://docxide.fly.dev/)

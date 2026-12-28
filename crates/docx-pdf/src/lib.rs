@@ -22,6 +22,7 @@ mod error;
 mod fast_hash;
 mod fonts;
 mod geometry;
+mod limits;
 mod math;
 mod model;
 mod pdf;
@@ -65,6 +66,7 @@ pub struct ConvertOptions {
     compression: Compression,
     fonts: std::sync::Arc<fonts::memory::MemoryFonts>,
     system_fonts: bool,
+    timeout: Option<std::time::Duration>,
 }
 
 impl Default for ConvertOptions {
@@ -77,6 +79,7 @@ impl Default for ConvertOptions {
             debug_wrap: false,
             display_list: false,
             compression: Compression::Smallest,
+            timeout: Some(std::time::Duration::from_secs(60)),
             fonts: Default::default(),
             // A bare wasm instance has no font directories to scan.
             system_fonts: !cfg!(all(target_arch = "wasm32", target_os = "unknown")),
@@ -158,6 +161,14 @@ impl ConvertOptions {
         self
     }
 
+    /// Give up with [`Error::Timeout`] after this long (60 seconds by
+    /// default, as for spreadsheets and presentations); `None` never does.
+    /// Ignored on wasm.
+    pub fn timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
     pub(crate) fn font_setup(&self) -> fonts::FontSetup {
         fonts::FontSetup {
             dirs: self.font_dirs.clone(),
@@ -185,7 +196,13 @@ pub struct Conversion {
 
 /// Converts DOCX bytes. File I/O is the caller's:
 /// `std::fs::write("out.pdf", &convert(&std::fs::read("in.docx")?, &options)?.pdf)`.
+///
+/// Damaged input returns an [`Error`]; a bug may still panic.
 pub fn convert(docx: &[u8], options: &ConvertOptions) -> Result<Conversion, Error> {
+    limits::run(options.timeout, || convert_here(docx, options)).unwrap_or(Err(Error::Timeout))
+}
+
+fn convert_here(docx: &[u8], options: &ConvertOptions) -> Result<Conversion, Error> {
     // ponytail: bookmarks and missing fonts are thread-locals drained here, so a
     // conversion nested inside another on one thread would mix them; nothing nests.
     take_bookmark_positions();

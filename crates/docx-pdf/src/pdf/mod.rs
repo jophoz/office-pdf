@@ -460,12 +460,29 @@ impl GradientSpec {
         angle_deg: f32,
         [x, y, w, h]: [f32; 4],
     ) -> String {
+        // A ramp needs two ends: a damaged gradient may bring one stop or none.
+        let ends;
+        let opacity = opacity.map(<[f32]>::to_vec);
+        let (stops, opacity) = match stops {
+            [] => {
+                ends = [([255; 3], 0.0), ([255; 3], 1.0)];
+                (&ends[..], None)
+            }
+            [(colour, _)] => {
+                ends = [(*colour, 0.0), (*colour, 1.0)];
+                (
+                    &ends[..],
+                    opacity.map(|o| vec![o.first().copied().unwrap_or(1.0); 2]),
+                )
+            }
+            _ => (stops, opacity),
+        };
         let pattern_name = format!("Grd{}", specs.len());
         specs.push(Self {
             pattern_name: pattern_name.clone(),
             stops: stops.to_vec(),
             eased,
-            opacity: opacity.map(<[f32]>::to_vec),
+            opacity,
             angle_deg,
             radial: false,
             x,
@@ -1405,6 +1422,7 @@ fn render_pass(
             let mut open_flow_frame: Option<FlowFrame> = None;
             let mut last_block_consumption = None;
             for (block_idx, block) in section.blocks.iter().enumerate() {
+                crate::limits::check_time();
                 let previous_block_consumption = last_block_consumption.take();
                 let block_start = (state.pb.page_count(), state.pb.slot_top);
                 let block_frame = lifted_frame(block);

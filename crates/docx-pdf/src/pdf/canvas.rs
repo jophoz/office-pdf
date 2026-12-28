@@ -291,6 +291,12 @@ impl Content {
     }
 
     pub(crate) fn set_line_width(&mut self, width: f32) -> &mut Self {
+        // A PDF line width is not negative; pdf-writer panics on one.
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
         self.inner.set_line_width(width);
         self.record(|r| r.state.line.width = width);
         self

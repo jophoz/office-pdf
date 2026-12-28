@@ -535,6 +535,7 @@ impl PageBuilder {
     }
 
     pub(super) fn flush_page(&mut self, sect_idx: usize) {
+        crate::limits::check_time();
         // A frame's clip ends with its page.
         self.end_frame_clip();
         self.all_contents.push(std::mem::replace(

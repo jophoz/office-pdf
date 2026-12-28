@@ -113,10 +113,10 @@ fn is_vml_frame_fill(node: roxmltree::Node) -> bool {
 pub(super) fn vml_fraction(v: &str) -> Option<f32> {
     let v = v.trim();
     if let Some(fixed) = v.strip_suffix('f') {
-        return fixed.parse::<f32>().ok().map(|f| f / 65536.0);
+        return super::num(fixed).map(|f| f / 65536.0);
     }
     if let Some(pct) = v.strip_suffix('%') {
-        return pct.parse::<f32>().ok().map(|p| p / 100.0);
+        return super::num(pct).map(|p| p / 100.0);
     }
     v.parse().ok()
 }

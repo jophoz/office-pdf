@@ -182,14 +182,15 @@ pub(super) fn generate_shadow_mask(
 ) -> (Vec<u8>, u32, u32) {
     let total_w = width_pt + 2.0 * blur_radius;
     let total_h = height_pt + 2.0 * blur_radius;
-    let px_w = (total_w * SHADOW_SCALE).ceil().max(1.0) as u32;
-    let px_h = (total_h * SHADOW_SCALE).ceil().max(1.0) as u32;
+    let scale = crate::limits::raster_scale(total_w, total_h, SHADOW_SCALE);
+    let px_w = (total_w * scale).ceil().max(1.0) as u32;
+    let px_h = (total_h * scale).ceil().max(1.0) as u32;
 
     let mut buf = vec![0u8; (px_w * px_h) as usize];
 
     // Fill interior rectangle (the shadow body before blur)
-    let pad_x = (blur_radius * SHADOW_SCALE).round() as u32;
-    let pad_y = (blur_radius * SHADOW_SCALE).round() as u32;
+    let pad_x = (blur_radius * scale).round() as u32;
+    let pad_y = (blur_radius * scale).round() as u32;
     let inner_val = (alpha * 255.0).round().min(255.0) as u8;
     let inner_w = px_w.saturating_sub(2 * pad_x) as usize;
     let inner_h = px_h.saturating_sub(2 * pad_y);
@@ -199,7 +200,7 @@ pub(super) fn generate_shadow_mask(
     }
 
     // 3-pass box blur approximates Gaussian blur
-    let box_r = ((blur_radius * SHADOW_SCALE) / 3.0).ceil().max(0.0) as usize;
+    let box_r = ((blur_radius * scale) / 3.0).ceil().max(0.0) as usize;
     box_blur_3pass(&mut buf, px_w, px_h, box_r);
 
     (buf, px_w, px_h)
@@ -358,12 +359,13 @@ pub(super) fn generate_inner_shadow_mask(
     blur_radius: f32,
     alpha: f32,
 ) -> (Vec<u8>, u32, u32) {
-    let px_w = (width_pt * SHADOW_SCALE).ceil().max(1.0) as u32;
-    let px_h = (height_pt * SHADOW_SCALE).ceil().max(1.0) as u32;
+    let scale = crate::limits::raster_scale(width_pt, height_pt, SHADOW_SCALE);
+    let px_w = (width_pt * scale).ceil().max(1.0) as u32;
+    let px_h = (height_pt * scale).ceil().max(1.0) as u32;
 
     let mut buf = vec![0u8; (px_w * px_h) as usize];
     let inner_val = (alpha * 255.0).round().min(255.0) as u8;
-    let border_px = (blur_radius * SHADOW_SCALE).round().max(1.0) as u32;
+    let border_px = (blur_radius * scale).round().max(1.0) as u32;
 
     // Fill entire buffer with alpha (opaque border)
     buf.fill(inner_val);
@@ -376,7 +378,7 @@ pub(super) fn generate_inner_shadow_mask(
     }
 
     // 3-pass box blur to soften the edge inward
-    let box_r = ((blur_radius * SHADOW_SCALE) / 3.0).ceil().max(0.0) as usize;
+    let box_r = ((blur_radius * scale) / 3.0).ceil().max(0.0) as usize;
     box_blur_3pass(&mut buf, px_w, px_h, box_r);
 
     (buf, px_w, px_h)
@@ -398,6 +400,7 @@ impl Grid {
     /// The box from (`left`, `bottom`) of `w` × `h` points at about `scale`
     /// pixels per point, the pixels stretched to fit it exactly.
     fn new(left: f32, bottom: f32, w: f32, h: f32, scale: f32) -> Self {
+        let scale = crate::limits::raster_scale(w, h, scale);
         let px_w = (w * scale).ceil().max(1.0) as usize;
         let px_h = (h * scale).ceil().max(1.0) as usize;
         Grid {

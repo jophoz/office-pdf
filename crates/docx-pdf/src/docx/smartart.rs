@@ -278,7 +278,7 @@ fn parse_dsp_text(sp: roxmltree::Node, theme: &ThemeFonts) -> DspTextProps {
             let rpr = dml(r, "rPr");
             let font_size = rpr
                 .and_then(|rp| rp.attribute("sz"))
-                .and_then(|v| v.parse::<f32>().ok())
+                .and_then(super::num)
                 .map(|sz| sz / 100.0)
                 .unwrap_or(default_font_size);
             if default_font_size == 0.0 && font_size > 0.0 {

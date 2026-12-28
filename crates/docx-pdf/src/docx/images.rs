@@ -21,7 +21,7 @@ use super::{
 };
 
 fn parse_emu_text(text: &str) -> f32 {
-    emu_to_pts(text.parse::<f32>().unwrap_or(0.0))
+    emu_to_pts(super::num(text).unwrap_or(0.0))
 }
 
 fn wpd_child_text<'a>(parent: Option<roxmltree::Node<'a, 'a>>, name: &str) -> Option<&'a str> {

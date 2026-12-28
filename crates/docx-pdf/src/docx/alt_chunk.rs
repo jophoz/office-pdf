@@ -17,7 +17,7 @@ pub(super) fn parse_alt_chunk<R: Read + Seek>(
         return vec![];
     };
     let zip_path = target.trim_start_matches('/');
-    let raw = match super::read_zip_text(zip, zip_path) {
+    let raw = match super::read_zip_raw_text(zip, zip_path) {
         Some(s) => s,
         None => return vec![],
     };
@@ -32,6 +32,9 @@ pub(super) fn parse_alt_chunk<R: Read + Seek>(
     };
 
     let fixed = fix_xhtml_void_tags(&html);
+    if crate::limits::too_complex(&fixed) {
+        return vec![];
+    }
     let Ok(doc) = roxmltree::Document::parse(&fixed) else {
         return vec![];
     };
@@ -190,7 +193,7 @@ fn parse_css_length_pt(val: &str) -> Option<f32> {
         .into_iter()
         .find_map(|(unit, scale)| val.strip_suffix(unit).map(|n| (n, scale)))
         .unwrap_or((val, 1.0));
-    num.trim().parse::<f32>().ok().map(|n| n * scale)
+    super::num(num.trim()).map(|n| n * scale)
 }
 
 fn parse_font_weight_bold(val: &str) -> bool {
@@ -590,7 +593,7 @@ fn is_table_cell(n: &roxmltree::Node) -> bool {
 fn cell_colspan(td: &roxmltree::Node) -> usize {
     td.attribute("colspan")
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1)
+        .map_or(1, |n| n.min(super::MAX_TABLE_COLUMNS))
 }
 
 fn convert_table(

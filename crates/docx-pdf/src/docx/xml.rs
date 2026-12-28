@@ -96,12 +96,33 @@ pub(super) fn mc_selected_branch<'a>(
         })
 }
 
+/// A number of the file, bounded: `inf`, `NaN` and values no unit gives a
+/// use to would turn into endless layouts and allocations.
+pub(super) fn num(v: &str) -> Option<f32> {
+    const MAX: f32 = 1.0e13;
+    let n = v.parse::<f32>().ok()?;
+    n.is_finite().then(|| n.clamp(-MAX, MAX))
+}
+
+/// Points of a chart series; one past it is left out. Its place alone would
+/// allocate every point before it.
+pub(super) const MAX_CHART_POINTS: usize = 1 << 16;
+
+/// Columns of a table: HTML's ceiling for `colspan`; Word stops at 63.
+pub(super) const MAX_TABLE_COLUMNS: usize = 1_000;
+
+/// The longest length kept, in points: a PDF page has at most 14,400 a side,
+/// and Word's own measures end at 1,584.
+const MAX_TWIPS_PT: f32 = 14_400.0;
+/// Drawings also count in units of their own (`a:chOff`), hence the room.
+const MAX_EMU_PT: f32 = 1.0e6;
+
 pub(super) fn twips_to_pts(twips: f32) -> f32 {
-    twips / 20.0
+    (twips / 20.0).clamp(-MAX_TWIPS_PT, MAX_TWIPS_PT)
 }
 
 pub(super) fn emu_to_pts(emu: f32) -> f32 {
-    emu / 12700.0
+    (emu / 12700.0).clamp(-MAX_EMU_PT, MAX_EMU_PT)
 }
 
 /// A numeric attribute; `None` when absent or unparsable.
@@ -109,7 +130,7 @@ pub(super) fn f32_attr<'n, 'm>(
     node: roxmltree::Node,
     attr: impl Into<roxmltree::ExpandedName<'n, 'm>>,
 ) -> Option<f32> {
-    node.attribute(attr).and_then(|v| v.parse::<f32>().ok())
+    node.attribute(attr).and_then(num)
 }
 
 /// An EMU attribute in points; `None` when absent.
@@ -165,7 +186,7 @@ pub(super) fn parse_pt(s: &str) -> Option<f32> {
     .into_iter()
     .find_map(|(unit, k)| s.strip_suffix(unit).map(|n| (n, k)))
     .unwrap_or((s, 1.0));
-    num.trim().parse::<f32>().ok().map(|v| v * per_unit)
+    self::num(num).map(|v| (v * per_unit).clamp(-MAX_EMU_PT, MAX_EMU_PT))
 }
 
 /// Find a child element by name and namespace.
@@ -328,10 +349,7 @@ pub(super) fn math_run_text(r: roxmltree::Node, markup: bool) -> String {
 /// with `w:left="10mm"` lost its margins to the 1in default.
 pub(super) fn twips_attr(node: roxmltree::Node, attr: &str) -> Option<f32> {
     let v = node.attribute((WML_NS, attr))?;
-    v.parse::<f32>()
-        .ok()
-        .map(twips_to_pts)
-        .or_else(|| universal_measure_pt(v))
+    num(v).map(twips_to_pts).or_else(|| universal_measure_pt(v))
 }
 
 fn universal_measure_pt(v: &str) -> Option<f32> {
@@ -343,9 +361,9 @@ fn universal_measure_pt(v: &str) -> Option<f32> {
         ("pc", 12.0),
         ("pi", 12.0),
     ];
-    per_unit
-        .iter()
-        .find_map(|(unit, k)| Some(v.strip_suffix(unit)?.parse::<f32>().ok()? * k))
+    per_unit.iter().find_map(|(unit, k)| {
+        Some((num(v.strip_suffix(unit)?)? * k).clamp(-MAX_TWIPS_PT, MAX_TWIPS_PT))
+    })
 }
 
 /// The text of a `w:t` or `w:delText` as Word reads it: without

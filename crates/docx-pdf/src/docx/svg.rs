@@ -63,6 +63,9 @@ pub(crate) fn parse(data: &[u8]) -> Option<SvgDrawing> {
     let text = std::str::from_utf8(data)
         .ok()?
         .trim_start_matches('\u{feff}');
+    if crate::limits::too_complex(text) {
+        return None;
+    }
     let doc = Document::parse(text).ok()?;
     let root = doc.root_element();
     if !root.has_tag_name((SVG_NS, "svg")) {

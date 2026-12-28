@@ -3,14 +3,13 @@
 //! seed, so a failure reproduces. `OFFICE_PDF_FUZZ_ROUNDS` sets the rounds
 //! per document and `OFFICE_PDF_FUZZ_CASES` how many documents (spread over
 //! the sorted list) are damaged; `OFFICE_PDF_FUZZ_TRACE=<file>` keeps the
-//! document being converted there and names it on stderr (to catch a hang). Panics inside the docxide (`Error::Panic`)
-//! are listed on stderr, not failed on: they are upstream bugs, fixed in
-//! the docxide and brought in with `git subtree pull`.
+//! document being converted there and names it on stderr (to catch a hang). A caught panic
+//! (`Error::Panic`) fails the test too, and so does running out of time.
 
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 
-use office_pdf::{Error, convert};
+use office_pdf::{Error, convert, docxide_pdf};
 
 const HOSTILE: &[&str] = &[
     "",
@@ -155,26 +154,20 @@ fn damaged_documents_never_unwind() {
             }
             let bytes = pack(&damaged);
             let case = path.parent().unwrap().file_name().unwrap();
-            // The docxide has no deadline: with a trace file, the document
-            // being converted is kept there, so a hang can be reproduced.
+            // With a trace file, the document being converted is kept there,
+            // so a crash can be reproduced.
             if let Some(trace) = std::env::var_os("OFFICE_PDF_FUZZ_TRACE") {
                 std::fs::write(&trace, &bytes).unwrap();
                 eprintln!("{case:?} round {round} {names:?}");
             }
-            // Reaching the match at all is the test: an unwinding panic
-            // would fail it.
-            if let Err(Error::Panic(m)) = convert(bytes) {
-                panics.push(format!("{case:?} round {round} {names:?}: {m}"));
+            if let Err(e @ (Error::Panic(_) | Error::Docx(docxide_pdf::Error::Timeout))) =
+                convert(bytes)
+            {
+                panics.push(format!("{case:?} round {round} {names:?}: {e}"));
             }
         }
     }
-    if !panics.is_empty() {
-        eprintln!(
-            "docxide panics caught ({}):\n{}",
-            panics.len(),
-            panics.join("\n")
-        );
-    }
+    assert!(panics.is_empty(), "{}", panics.join("\n"));
 }
 
 #[test]

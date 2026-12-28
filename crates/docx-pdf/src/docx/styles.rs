@@ -482,12 +482,13 @@ pub(super) fn parse_alignment(val: &str) -> Alignment {
 /// A half-point child value (`w:sz`, `w:kern`) in points.
 pub(super) fn half_points(rpr: roxmltree::Node, name: &str) -> Option<f32> {
     wml_attr(rpr, name)
-        .and_then(|v| v.parse::<f32>().ok())
-        .map(|hp| hp / 2.0)
+        .and_then(super::num)
+        // Word's largest font size is 1638pt; `w:position` may be negative.
+        .map(|hp| (hp / 2.0).clamp(-1638.0, 1638.0))
 }
 
 pub(super) fn parse_font_size(rpr: roxmltree::Node) -> Option<f32> {
-    half_points(rpr, "sz")
+    half_points(rpr, "sz").map(|pt| pt.max(0.0))
 }
 
 fn parse_kern(rpr: roxmltree::Node) -> Option<f32> {
@@ -562,16 +563,26 @@ pub(super) fn parse_char_spacing(rpr: roxmltree::Node) -> Option<f32> {
     wml(rpr, "spacing").and_then(|n| twips_attr(n, "val"))
 }
 
+/// The most lines an automatic line spacing takes: Word's 1,584pt in 12pt lines.
+const MAX_AUTO_LINES: f32 = 132.0;
+
 /// `w:spacing @line/@lineRule`, or None when `@line` is absent.
 pub(super) fn parse_line_spacing(spacing_node: roxmltree::Node) -> Option<LineSpacing> {
-    let line_val = spacing_node
-        .attribute((WML_NS, "line"))?
-        .parse::<f32>()
-        .ok()?;
-    Some(match spacing_node.attribute((WML_NS, "lineRule")) {
+    let line_val = super::num(spacing_node.attribute((WML_NS, "line"))?)?;
+    // Word (desktop, 2026-12-28 probe of -240 to -20000 under each rule) reads
+    // a negative line as that exact height, and one marked `exact` as at least.
+    let rule = spacing_node.attribute((WML_NS, "lineRule"));
+    if line_val < 0.0 {
+        let height = twips_to_pts(-line_val);
+        return Some(match rule {
+            Some("exact") => LineSpacing::AtLeast(height),
+            _ => LineSpacing::Exact(height),
+        });
+    }
+    Some(match rule {
         Some("exact") => LineSpacing::Exact(twips_to_pts(line_val)),
         Some("atLeast") => LineSpacing::AtLeast(twips_to_pts(line_val)),
-        _ => LineSpacing::Auto(line_val / 240.0),
+        _ => LineSpacing::Auto((line_val / 240.0).min(MAX_AUTO_LINES)),
     })
 }
 

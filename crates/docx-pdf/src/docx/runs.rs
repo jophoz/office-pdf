@@ -2192,7 +2192,7 @@ fn parse_vml_horizontal_rule(pict_node: roxmltree::Node) -> Option<HorizontalRul
 
     let hrpct = shape
         .attribute((OFFICE_NS, "hrpct"))
-        .and_then(|v| v.parse::<f32>().ok())
+        .and_then(super::num)
         .map(|v| v / 10.0);
     let width_pct = hrpct.unwrap_or(100.0);
 

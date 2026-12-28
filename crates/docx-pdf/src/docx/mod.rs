@@ -37,6 +37,7 @@ use std::collections::HashMap;
 use std::io::Read;
 
 use crate::error::Error;
+use crate::limits;
 use crate::model::{
     Block, BorderStyle, CellBorder, Document, DropCap, FrameProperties, HRelativeFrom,
     HorizontalPosition, LineSpacing, ParagraphBorder, ParagraphBorders, Section, SectionBreakType,
@@ -279,7 +280,7 @@ pub(super) fn shd_color(shd: roxmltree::Node) -> Option<[u8; 3]> {
         Some("solid") => 1.0,
         Some(v) => v
             .strip_prefix("pct")
-            .and_then(|p| p.parse::<f32>().ok())
+            .and_then(num)
             .map_or(0.0, |p| (p / 100.0).clamp(0.0, 1.0)),
         None => 0.0,
     };
@@ -353,6 +354,11 @@ pub(super) fn is_move(revision: roxmltree::Node) -> bool {
     matches!(revision.tag_name().name(), "moveFrom" | "moveTo")
 }
 
+/// A border's `w:sz`, in eighths of a point, in points.
+fn border_width(eighths: f32) -> f32 {
+    twips_to_pts(eighths.max(0.0) * 2.5)
+}
+
 pub(super) fn parse_one_border(node: roxmltree::Node) -> Option<ParagraphBorder> {
     let val = node.attribute((WML_NS, "val")).unwrap_or("none");
     if val == "none" || val == "nil" {
@@ -360,12 +366,12 @@ pub(super) fn parse_one_border(node: roxmltree::Node) -> Option<ParagraphBorder>
     }
     let width_pt = node
         .attribute((WML_NS, "sz"))
-        .and_then(|v| v.parse::<f32>().ok())
-        .map(|v| v / 8.0)
+        .and_then(num)
+        .map(border_width)
         .unwrap_or(0.5);
     let space_pt = node
         .attribute((WML_NS, "space"))
-        .and_then(|v| v.parse::<f32>().ok())
+        .and_then(num)
         .unwrap_or(0.0);
     let color = node
         .attribute((WML_NS, "color"))
@@ -461,8 +467,8 @@ pub(super) fn parse_cell_border(parent: roxmltree::Node, name: &str) -> CellBord
     }
     let width = n
         .attribute((WML_NS, "sz"))
-        .and_then(|v| v.parse::<f32>().ok())
-        .map(|v| v / 8.0)
+        .and_then(num)
+        .map(border_width)
         .unwrap_or(0.5);
     let color = n.attribute((WML_NS, "color")).and_then(parse_hex_color);
     CellBorder::visible(color, width, border_style(val))
@@ -529,11 +535,7 @@ pub(super) fn parse_frame_props(
     if attrs.keys().all(|k| k == "wrap") {
         return None;
     }
-    let twips = |name| {
-        attr(name)
-            .and_then(|v| v.parse::<f32>().ok())
-            .map_or(0.0, twips_to_pts)
-    };
+    let twips = |name| attr(name).and_then(num).map_or(0.0, twips_to_pts);
     let h_anchor = match attr("hAnchor").unwrap_or("text") {
         "margin" => HRelativeFrom::Margin,
         "page" => HRelativeFrom::Page,
@@ -724,9 +726,7 @@ const AUTO_SPACING: f32 = 14.0;
 
 /// A `w:spacing` `beforeLines`/`afterLines` value, in hundredths of a line.
 pub(in crate::docx) fn spacing_lines(spacing: roxmltree::Node, attr: &str) -> Option<f32> {
-    spacing
-        .attribute((WML_NS, attr))
-        .and_then(|v| v.parse::<f32>().ok())
+    spacing.attribute((WML_NS, attr)).and_then(num)
 }
 
 /// Paragraph spacing before and after, in points. `*Lines` (hundredths of
@@ -800,7 +800,7 @@ pub(super) fn extract_indent_chars(ind: roxmltree::Node) -> IndentChars {
         attrs
             .iter()
             .find_map(|a| ind.attribute((WML_NS, *a)))
-            .and_then(|v| v.parse::<f32>().ok())
+            .and_then(num)
             .map(|hundredths| hundredths / 100.0)
     };
     IndentChars {
@@ -963,9 +963,20 @@ pub(super) fn read_zip_text<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Option<String> {
-    let mut content = String::new();
-    zip.by_name(name).ok()?.read_to_string(&mut content).ok()?;
+    let content = read_zip_raw_text(zip, name)?;
+    if limits::too_complex(&content) {
+        log::warn!("{name}: too many elements, or too deep: left out");
+        return None;
+    }
     Some(join_split_run_properties(strict_to_transitional(content)))
+}
+
+/// A text part that need not be XML (an HTML `w:altChunk`).
+pub(super) fn read_zip_raw_text<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Option<String> {
+    String::from_utf8(read_zip_bytes(zip, name)?).ok()
 }
 
 /// Word reads a run's properties split over two adjacent `w:rPr` elements as
@@ -1001,9 +1012,17 @@ pub(super) fn read_zip_bytes<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Option<Vec<u8>> {
+    let part = zip.by_name(name).ok()?;
+    // `parse_bytes` added up the declared sizes; a part that goes past its
+    // own is damaged or lies.
+    let size = part.size();
+    if size > limits::MAX_PART_BYTES {
+        log::warn!("{name}: {size} bytes decompressed: left out");
+        return None;
+    }
     let mut data = Vec::new();
-    zip.by_name(name).ok()?.read_to_end(&mut data).ok()?;
-    Some(data)
+    part.take(size + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= size).then_some(data)
 }
 
 /// Zip path of a relationship target: absolute (`/word/media/x.png`) as is,
@@ -1081,6 +1100,14 @@ pub fn parse_bytes(bytes: &[u8], view: crate::RevisionView) -> Result<Document, 
     let cursor = std::io::Cursor::new(bytes);
     let mut zip = zip::ZipArchive::new(cursor)
         .map_err(|_| Error::InvalidDocx("data is not a valid ZIP/DOCX archive".into()))?;
+    let total = (0..zip.len())
+        .filter_map(|i| Some(zip.by_index_raw(i).ok()?.size()))
+        .fold(0u64, u64::saturating_add);
+    if total > limits::MAX_PACKAGE_BYTES {
+        return Err(Error::InvalidDocx(format!(
+            "it decompresses to {total} bytes"
+        )));
+    }
 
     parse_zip(&mut zip, view)
 }
@@ -1236,6 +1263,7 @@ fn parse_zip<R: Read + std::io::Seek>(
     let mut prev_list_num_id: Option<String> = None;
 
     for node in collect_block_nodes(body, markup) {
+        limits::check_time();
         if node.tag_name().namespace() != Some(WML_NS) {
             continue;
         }

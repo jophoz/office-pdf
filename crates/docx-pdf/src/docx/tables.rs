@@ -231,9 +231,9 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
         .and_then(|n| n.attribute((WML_NS, "w")))
         .and_then(|raw| {
             if let Some(stripped) = raw.strip_suffix('%') {
-                stripped.trim().parse::<f32>().ok().map(|p| p / 100.0)
+                super::num(stripped.trim()).map(|p| p / 100.0)
             } else {
-                raw.parse::<f32>().ok().map(|v| v / 5000.0)
+                super::num(raw).map(|v| v / 5000.0)
             }
         })
         .filter(|p| *p > 0.0);
@@ -437,8 +437,8 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
                 let span = tc_pr
                     .and_then(|pr| wml_attr(pr, "gridSpan"))
                     .and_then(|v| v.parse::<u16>().ok())
-                    .unwrap_or(1)
-                    .max(1) as usize;
+                    .map_or(1, usize::from)
+                    .clamp(1, super::MAX_TABLE_COLUMNS);
                 for _ in 0..span {
                     row_widths.push(w / span as f32);
                 }
@@ -477,7 +477,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
         let grid_before = tr_pr
             .and_then(|pr| wml_attr(pr, "gridBefore"))
             .and_then(|v| v.parse::<u16>().ok())
-            .map_or(0, usize::from);
+            .map_or(0, |n| usize::from(n).min(super::MAX_TABLE_COLUMNS));
 
         // Per-row table property exceptions (§17.4.60): merge with base table
         // borders — specified exception borders override, unspecified inherit.
@@ -506,7 +506,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
             let cell_width_pct = tc_w
                 .filter(|w| w.attribute((WML_NS, "type")) == Some("pct"))
                 .and_then(|w| w.attribute((WML_NS, "w")))
-                .and_then(|v| v.trim_end_matches('%').parse::<f32>().ok())
+                .and_then(|v| super::num(v.trim_end_matches('%')))
                 .map(|v| v / 5000.0);
 
             // Per OOXML §17.4.17, absent gridSpan defaults to 1.
@@ -516,7 +516,7 @@ pub(in crate::docx) fn parse_table_node<R: Read + Seek>(
             let grid_span = tc_pr
                 .and_then(|pr| wml_attr(pr, "gridSpan"))
                 .and_then(|v| v.parse::<u16>().ok())
-                .unwrap_or(1);
+                .map_or(1, |n| n.min(super::MAX_TABLE_COLUMNS as u16));
 
             let v_merge = tc_pr
                 .and_then(|pr| wml(pr, "vMerge"))
