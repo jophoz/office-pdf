@@ -46,5 +46,11 @@ opt-level = 2
 # full debug info made target/debug grow past 10 GB.
 debug = false
 
+# These go over pixels: the blurs of effects and the comparison's metrics.
+[profile.dev.package.drawingml-pdf]
+opt-level = 2
+[profile.dev.package.visual-test]
+opt-level = 2
+
 [profile.dev]
 debug = "line-tables-only"

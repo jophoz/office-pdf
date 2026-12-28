@@ -367,6 +367,13 @@ impl Content {
         self
     }
 
+    /// `gs` with a graphics state of the page's resources, by name. A
+    /// recording leaves it out.
+    pub fn set_state(&mut self, name: Name) -> &mut Self {
+        self.inner.set_parameters(name);
+        self
+    }
+
     // Colour
 
     pub fn set_fill_rgb(&mut self, r: f32, g: f32, b: f32) -> &mut Self {

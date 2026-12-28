@@ -1,22 +1,32 @@
-//! Shadows and glows (`a:outerShdw`, `a:glow`) as PowerPoint's PDF export
-//! draws them (docs/MEASUREMENTS.md, "Sombra e brilho"):
+//! Shadows, glows, soft edges and reflections (`a:effectLst`) as the PDF
+//! exports of PowerPoint and Excel draw them (docs/MEASUREMENTS.md, "Sombra
+//! e brilho"):
 //!
-//! - they lie under what casts them, the shadow below the glow, and take its
-//!   opacity; a shadow is cast by the shape with its glow;
-//! - the blur is a Gaussian of a third of `blurRad`; a glow is the shape
-//!   grown by half of `rad` and blurred by the other half;
+//! - they lie under what casts them (the reflection lowest, then the shadow
+//!   and the glow) and take its opacity; a shadow is cast by the shape with
+//!   its glow and its soft edge, a reflection shows it all, text included;
+//! - an inner shadow goes over the fill, under the outline;
+//! - a blur is a Gaussian of a third of its radius; a glow is the shape
+//!   grown by half of `rad` and blurred by the other half, a soft edge the
+//!   shape shrunk by `rad` and blurred by as much;
 //! - a blurred one is a picture of one colour with a soft mask, its
 //!   resolution 200 ppi divided by [`divisor`]; a sharp shadow is a path.
 //!
 //! What casts them is drawn once more by the same code into a recorded
 //! content stream, whose fills, outlines, glyphs and pictures become the
-//! silhouette rasterised here.
+//! silhouette rasterised here. The export turns a shape with a soft edge and
+//! a reflection into pictures; here both stay vector, a form under a soft
+//! mask.
+//!
+//! ponytail: a reflection's own blur is left out (Office's presets use half
+//! a point), and it fades downwards whatever its `fadeDir`.
 
 use std::collections::HashMap;
 
-use drawingml::props::OuterShadow;
+use drawingml::props::{Cast, Reflection};
 use pdf_out::canvas::{Content, IDENTITY, Rec, RecPaint, RecText, TjItem, concat, translate};
 use pdf_out::display::{self, Matrix, Segment, TextMode};
+use pdf_out::document::PageResources;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 use tiny_skia::{FillRule, Mask, Path, PathBuilder, Pixmap, PixmapPaint, Transform};
 
@@ -32,20 +42,31 @@ const SHORT: f64 = 0.4;
 /// The most pixels one effect takes; a larger one is drawn coarser.
 const MAX_PIXELS: f64 = 4.0e6;
 
-/// A colour, its opacity and the geometry of a shadow.
+/// A resolved outer shadow.
 #[derive(Clone, Debug)]
 pub struct Shadow {
     pub rgb: [u8; 3],
     pub alpha: f32,
-    pub shape: OuterShadow,
+    /// In points, as every length here.
+    pub blur: f64,
+    pub cast: Cast,
 }
 
 #[derive(Clone, Debug)]
 pub struct Glow {
     pub rgb: [u8; 3],
     pub alpha: f32,
-    /// In points.
     pub radius: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct InnerShadow {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+    pub blur: f64,
+    pub distance: f64,
+    /// Clockwise from the right, in degrees.
+    pub direction: f64,
 }
 
 /// A shape's resolved effects.
@@ -53,19 +74,28 @@ pub struct Glow {
 pub struct Effects {
     pub shadow: Option<Shadow>,
     pub glow: Option<Glow>,
+    pub inner: Option<InnerShadow>,
+    pub soft_edge: Option<f64>,
+    pub reflection: Option<Reflection>,
 }
 
 impl Effects {
     pub fn is_empty(&self) -> bool {
-        self.shadow.is_none() && self.glow.is_none()
+        self.shadow.is_none()
+            && self.glow.is_none()
+            && self.inner.is_none()
+            && self.soft_edge.is_none()
+            && self.reflection.is_none()
     }
 
-    /// The effects a shape's text takes: PowerPoint gives it no glow.
-    pub fn of_text(&self) -> Self {
-        Self {
-            shadow: self.shadow.clone(),
-            glow: None,
+    /// The effects of a group: it has no inner shadow, and a soft edge
+    /// leaves the reflection out.
+    pub fn of_group(mut self) -> Self {
+        self.inner = None;
+        if self.soft_edge.is_some() {
+            self.reflection = None;
         }
+        self
     }
 }
 
@@ -79,20 +109,95 @@ fn divisor(blur: f64) -> f64 {
     (blur * FINEST / 8.0).ceil().max(1.0)
 }
 
+/// What a form of the page drew, set aside: the page's own content and
+/// resources.
+struct Page {
+    content: Content,
+    patterns: Vec<(String, Ref)>,
+    states: Vec<(String, Ref)>,
+    base: Matrix,
+}
+
 impl Painter<'_> {
-    /// Draw the shadow and glow of what `draw` draws, whose box is `place`.
-    /// `draw` paints a silhouette that does not reach the page; the caller
-    /// draws the thing itself afterwards.
-    pub fn effects(
+    /// Draw a shape whose box is `place` with its effects: `draw` paints
+    /// it, `text` its text, which casts a shadow of its own and shows in
+    /// the reflection but takes no glow, soft edge or inner shadow. Both
+    /// may run several times.
+    pub fn with_effects(
         &mut self,
         effects: &Effects,
         place: &Placement,
         fonts: &Fonts,
-        draw: impl FnOnce(&mut Self),
+        draw: &dyn Fn(&mut Self),
+        text: Option<&dyn Fn(&mut Self)>,
     ) {
+        let both = |painter: &mut Self| {
+            draw(painter);
+            if let Some(text) = text {
+                text(painter);
+            }
+        };
         if effects.is_empty() || !place.is_drawable() || self.silhouette.is_some() {
+            both(self);
             return;
         }
+        let shape = self.silhouette_of(fonts, draw);
+        let letters = text.map_or(Vec::new(), |t| self.silhouette_of(fonts, t));
+        let Some(reflection) = &effects.reflection else {
+            self.decorated(effects, place, fonts, &shape, &letters, draw, text);
+            return;
+        };
+        let page = self.open_form();
+        self.decorated(effects, place, fonts, &shape, &letters, draw, text);
+        let form = self.close_form(page, fonts);
+        self.reflect(reflection, effects, place, &shape, &letters, &form);
+        self.content.x_object(Name(form.as_bytes()));
+    }
+
+    /// All but the reflection.
+    #[allow(clippy::too_many_arguments)]
+    fn decorated(
+        &mut self,
+        effects: &Effects,
+        place: &Placement,
+        fonts: &Fonts,
+        shape: &[Piece],
+        letters: &[Piece],
+        draw: &dyn Fn(&mut Self),
+        text: Option<&dyn Fn(&mut Self)>,
+    ) {
+        if let Some(shadow) = &effects.shadow {
+            let glow = effects.glow.as_ref();
+            self.shadow(shadow, glow, effects.soft_edge, place, shape);
+            self.shadow(shadow, None, None, place, letters);
+        }
+        if let Some(glow) = &effects.glow {
+            let blur = glow.radius / 2.0;
+            let resolution = self.resolution(divisor(blur * self.scale));
+            let raster = Raster::new(shape, IDENTITY, glow.radius, resolution, SHORT);
+            if let Some(mut raster) = raster {
+                raster.glow(glow.radius);
+                self.put(&raster, glow.rgb, glow.alpha);
+            }
+        }
+        if let Some(inner) = &effects.inner {
+            self.fill_only = true;
+            let filled = self.silhouette_of(fonts, draw);
+            self.fill_only = false;
+            self.inner = self.inner_shadow(inner, place, &filled);
+        }
+        match effects.soft_edge {
+            Some(radius) => self.soften(radius, fonts, shape, draw),
+            None => draw(self),
+        }
+        self.inner = None;
+        if let Some(text) = text {
+            text(self);
+        }
+    }
+
+    /// What `draw` draws, without it reaching the page.
+    fn silhouette_of(&mut self, fonts: &Fonts, draw: &dyn Fn(&mut Self)) -> Vec<Piece> {
         let page = std::mem::replace(&mut self.content, Content::recorded());
         self.silhouette = Some(Vec::new());
         draw(self);
@@ -105,40 +210,177 @@ impl Painter<'_> {
             pens: HashMap::new(),
         };
         reader.read(&content.take_recording(), IDENTITY, &[]);
-        let pieces = reader.pieces;
-        if pieces.is_empty() {
+        reader.pieces
+    }
+
+    /// Draw into a form until [`Self::close_form`].
+    fn open_form(&mut self) -> Page {
+        Page {
+            content: std::mem::replace(&mut self.content, Content::new()),
+            patterns: std::mem::take(&mut self.patterns),
+            states: std::mem::take(&mut self.states),
+            base: std::mem::replace(&mut self.base, IDENTITY),
+        }
+    }
+
+    /// The resource name of the form drawn since `page` was set aside.
+    fn close_form(&mut self, page: Page, fonts: &Fonts) -> String {
+        let content = std::mem::replace(&mut self.content, page.content);
+        let resources = PageResources {
+            fonts: fonts.resources(),
+            xobjects: self.images.xobjects().to_vec(),
+            patterns: std::mem::replace(&mut self.patterns, page.patterns),
+            states: std::mem::replace(&mut self.states, page.states),
+        };
+        self.base = page.base;
+        // Wide enough for whatever a page shows.
+        const FAR: f32 = 30_000.0;
+        let form = self
+            .doc
+            .add_form([-FAR, -FAR, FAR, FAR], content, &resources);
+        self.images.name(form)
+    }
+
+    /// Mask what is drawn until the state is restored with `alpha`, `w`
+    /// pixels wide, its unit square placed by `matrix`.
+    fn mask(&mut self, w: usize, alpha: &[u8], matrix: Matrix) {
+        let h = alpha.len() / w.max(1);
+        let image = self
+            .doc
+            .with_parts(|pdf, alloc| write_gray(pdf, alloc, w as u32, h as u32, alpha));
+        let state = self.doc.soft_mask(image, matrix);
+        let name = format!("Gm{}", state.get());
+        self.content.set_state(Name(name.as_bytes()));
+        self.states.push((name, state));
+    }
+
+    /// The name and place of the picture of an inner shadow over `pieces`.
+    fn inner_shadow(
+        &mut self,
+        inner: &InnerShadow,
+        place: &Placement,
+        pieces: &[Piece],
+    ) -> Option<(String, Matrix)> {
+        let mut fine = Raster::new(pieces, IDENTITY, 0.0, self.resolution(1.0), 0.0)?;
+        let k = divisor(inner.blur * self.scale);
+        let mut coarse = Raster::new(pieces, IDENTITY, inner.blur, self.resolution(k), 0.0)?;
+        coarse.blur(inner.blur);
+        // The hole moves against the direction, which turns with the shape.
+        let [a, b, c, d, ..] = place.matrix(self.page_height).map(f64::from);
+        let (sin, cos) = inner.direction.to_radians().sin_cos();
+        let (x, y) = (inner.distance * cos, -inner.distance * sin);
+        let (dx, dy) = (a * x + c * y, b * x + d * y);
+        fine.combine(&coarse, (dx, dy), |shape, hole| shape * (1.0 - hole));
+        let image = self.image(&fine, inner.rgb, inner.alpha)?;
+        Some((image, fine.matrix()))
+    }
+
+    /// Draw `draw` with its edge softened by `radius`.
+    fn soften(&mut self, radius: f64, fonts: &Fonts, pieces: &[Piece], draw: &dyn Fn(&mut Self)) {
+        let k = divisor(radius * self.scale);
+        let Some(mut coarse) = Raster::new(pieces, IDENTITY, radius, self.resolution(k), 0.0)
+        else {
+            return;
+        };
+        let Some(mut fine) = Raster::new(pieces, IDENTITY, 0.0, self.resolution(1.0), 0.0) else {
+            return;
+        };
+        // The mask multiplies what is drawn: a see-through shape counts as
+        // opaque in it.
+        let most = coarse.alpha.iter().fold(0.0f32, |m, a| m.max(*a));
+        if most <= 0.0 {
             return;
         }
-        if let Some(shadow) = &effects.shadow {
-            self.shadow(shadow, effects.glow.as_ref(), place, &pieces);
-        }
-        if let Some(glow) = &effects.glow {
-            let blur = glow.radius / 2.0;
-            let resolution = self.resolution(divisor(blur * self.scale));
-            let raster = Raster::new(&pieces, IDENTITY, glow.radius, resolution);
-            if let Some(mut raster) = raster {
-                raster.glow(glow.radius);
-                self.put(&raster, glow.rgb, glow.alpha);
+        coarse.alpha.iter_mut().for_each(|a| *a /= most);
+        coarse.soften(radius);
+        fine.combine(&coarse, (0.0, 0.0), |_, soft| soft);
+        let page = self.open_form();
+        // An inner shadow placed before belongs in the form.
+        draw(self);
+        let form = self.close_form(page, fonts);
+        self.content.save_state();
+        self.mask(fine.w, &fine.bytes(1.0), fine.matrix());
+        self.content.x_object(Name(form.as_bytes()));
+        self.content.restore_state();
+    }
+
+    /// Draw `form` reflected.
+    fn reflect(
+        &mut self,
+        reflection: &Reflection,
+        effects: &Effects,
+        place: &Placement,
+        shape: &[Piece],
+        letters: &[Piece],
+        form: &str,
+    ) {
+        let cast = &reflection.cast;
+        let frame = Frame::new(cast.with_shape, place, self.page_height, shape);
+        let matrix = frame.cast(cast);
+        // It fades over the whole of what it shows, in the frame's axes.
+        let mut all = frame.bounds;
+        let local = invert(frame.axes);
+        let mut include = |pieces: &[Piece], m: Matrix, margin: f64| {
+            if let Some([l, b, r, t]) = bounds(pieces, concat(m, local)) {
+                all = [
+                    all[0].min(l - margin),
+                    all[1].min(b - margin),
+                    all[2].max(r + margin),
+                    all[3].max(t + margin),
+                ];
             }
+        };
+        include(letters, IDENTITY, 0.0);
+        let glow = effects.glow.as_ref().map_or(0.0, |g| g.radius);
+        include(shape, IDENTITY, glow);
+        if let Some(s) = &effects.shadow {
+            let m = Frame::new(s.cast.with_shape, place, self.page_height, shape).cast(&s.cast);
+            include(shape, m, glow + s.blur);
+            include(letters, m, s.blur);
         }
+        let [l, b, r, t] = all;
+        let height = t - b;
+        if !matrix.iter().all(|v| v.is_finite()) || height <= 0.0 || !height.is_finite() {
+            return;
+        }
+        let half = cast.distance / 2.0;
+        const STEPS: usize = 512;
+        let ramp: Vec<u8> = (0..STEPS)
+            .map(|i| {
+                let y = height * (1.0 - (i as f64 + 0.5) / STEPS as f64);
+                (fade(reflection, (y + half) / (height + half)) * 255.0).round() as u8
+            })
+            .collect();
+        self.content.save_state();
+        self.content.transform(matrix);
+        let unit = [(r - l) as f32, 0.0, 0.0, height as f32, l as f32, b as f32];
+        self.mask(1, &ramp, concat(unit, frame.axes));
+        self.content.x_object(Name(form.as_bytes()));
+        self.content.restore_state();
     }
 
     fn shadow(
         &mut self,
         shadow: &Shadow,
         glow: Option<&Glow>,
+        soft_edge: Option<f64>,
         place: &Placement,
         pieces: &[Piece],
     ) {
-        let matrix = shadow_matrix(&shadow.shape, place, self.page_height);
-        if !matrix.iter().all(|v| v.is_finite()) || shadow.alpha <= 0.0 {
+        if pieces.is_empty() || shadow.alpha <= 0.0 {
             return;
         }
-        let blur = shadow.shape.blur;
+        let matrix =
+            Frame::new(shadow.cast.with_shape, place, self.page_height, pieces).cast(&shadow.cast);
+        if !matrix.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let blur = shadow.blur;
         // Where a sharp shadow's pieces overlap, one opacity would show
         // twice: those are drawn as a picture too.
         let plain = blur <= 0.0
             && glow.is_none()
+            && soft_edge.is_none()
             && pieces.iter().all(|p| p.clips.is_empty())
             && pieces.iter().all(|p| matches!(p.ink, Ink::Path(..)))
             && (pieces.len() == 1 || pieces.iter().all(|p| p.alpha * shadow.alpha >= 1.0));
@@ -146,23 +388,28 @@ impl Painter<'_> {
             self.sharp(shadow, matrix, pieces);
             return;
         }
-        let (radius, coarse) = match glow {
-            Some(g) => (
-                g.radius,
-                (divisor(g.radius / 2.0 * self.scale) / 2.0).ceil(),
-            ),
-            None => (0.0, 1.0),
-        };
-        let resolution = self.resolution(divisor(blur * self.scale).max(coarse));
-        let raster = Raster::new(pieces, matrix, blur + radius, resolution);
+        // Coarse enough for the radii of what the shape itself takes.
+        let radius = glow.map_or(0.0, |g| g.radius);
+        let coarse = |r: f64| (divisor(r * self.scale) / 2.0).ceil();
+        let k = divisor(blur * self.scale)
+            .max(coarse(radius / 2.0))
+            .max(coarse(soft_edge.unwrap_or(0.0)));
+        let margin = blur + radius.max(soft_edge.unwrap_or(0.0));
+        let raster = Raster::new(pieces, matrix, margin, self.resolution(k), SHORT);
         let Some(mut raster) = raster else {
             return;
         };
-        if let Some(glow) = glow {
-            let shape = raster.alpha.clone();
-            raster.glow(radius);
-            for (g, s) in raster.alpha.iter_mut().zip(&shape) {
-                *g = s + *g * glow.alpha * (1.0 - s);
+        let glowing = glow.map(|g| {
+            let mut around = raster.clone();
+            around.glow(radius);
+            (around.alpha, g.alpha)
+        });
+        if let Some(soft) = soft_edge {
+            raster.soften(soft);
+        }
+        if let Some((around, opacity)) = glowing {
+            for (s, g) in raster.alpha.iter_mut().zip(&around) {
+                *s += *g * opacity * (1.0 - *s);
             }
         }
         raster.blur(blur);
@@ -200,32 +447,32 @@ impl Painter<'_> {
 
     /// Draw a raster in one colour.
     fn put(&mut self, raster: &Raster, rgb: [u8; 3], alpha: f32) {
-        let mask: Vec<u8> = raster
-            .alpha
-            .iter()
-            .map(|a| (a * alpha * 255.0).round().clamp(0.0, 255.0) as u8)
-            .collect();
-        if mask.iter().all(|&a| a == 0) {
+        let Some(name) = self.image(raster, rgb, alpha) else {
             return;
+        };
+        self.content.save_state();
+        self.content.transform(raster.matrix());
+        self.content.x_object(Name(name.as_bytes()));
+        self.content.restore_state();
+    }
+
+    /// The resource name of a raster in one colour; None when it shows
+    /// nothing.
+    fn image(&mut self, raster: &Raster, rgb: [u8; 3], alpha: f32) -> Option<String> {
+        let mask = raster.bytes(alpha);
+        if mask.iter().all(|&a| a == 0) {
+            return None;
         }
         let (w, h) = (raster.w as u32, raster.h as u32);
         let image = self
             .doc
             .with_parts(|pdf, alloc| write_masked(pdf, alloc, w, h, rgb, &mask));
-        let name = self.images.name(image);
-        let side = 1.0 / raster.scale;
-        self.content.save_state();
-        self.content.transform([
-            (raster.w as f64 * side) as f32,
-            0.0,
-            0.0,
-            (raster.h as f64 * side) as f32,
-            raster.x as f32,
-            raster.y as f32,
-        ]);
-        self.content.x_object(Name(name.as_bytes()));
-        self.content.restore_state();
+        Some(self.images.name(image))
     }
+}
+
+fn deflate(bytes: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6)
 }
 
 /// An image of one colour with a soft mask (a byte a pixel, rows top down).
@@ -237,67 +484,118 @@ fn write_masked(
     rgb: [u8; 3],
     mask: &[u8],
 ) -> Ref {
-    let (image, soft) = (alloc(), alloc());
-    let deflate = |bytes: &[u8]| miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
-    let (colour, opacity) = (deflate(&rgb.repeat(mask.len())), deflate(mask));
+    let soft = write_gray(pdf, alloc, w, h, mask);
+    let image = alloc();
+    let colour = deflate(&rgb.repeat(mask.len()));
     let mut x = pdf.image_xobject(image, &colour);
     x.filter(Filter::FlateDecode);
     x.width(w as i32).height(h as i32).bits_per_component(8);
     x.color_space().device_rgb();
     x.s_mask(soft);
-    drop(x);
-    let mut x = pdf.image_xobject(soft, &opacity);
+    image
+}
+
+fn write_gray(pdf: &mut Pdf, alloc: &mut dyn FnMut() -> Ref, w: u32, h: u32, gray: &[u8]) -> Ref {
+    let image = alloc();
+    let bytes = deflate(gray);
+    let mut x = pdf.image_xobject(image, &bytes);
     x.filter(Filter::FlateDecode);
     x.width(w as i32).height(h as i32).bits_per_component(8);
     x.color_space().device_gray();
     image
 }
 
-/// Where a shadow puts each point of the page (y up): scaled and skewed
-/// about its alignment point, then offset, in the shape's own box with
-/// `rotWithShape`, else in the box around the turned shape.
-fn shadow_matrix(s: &OuterShadow, place: &Placement, page_height: f64) -> Matrix {
-    let own = place.matrix(page_height);
-    let (w, h, frame) = if s.with_shape {
-        (place.w, place.h, own)
+/// How opaque a reflection is at `u` of the height from the bottom of what
+/// it shows.
+fn fade(r: &Reflection, u: f64) -> f64 {
+    let ((p0, a0), (p1, a1)) = (r.start, r.end);
+    if u <= p0 {
+        a0
+    } else if u >= p1 {
+        a1
     } else {
-        let corner = |x: f64, y: f64| {
-            let [a, b, c, d, e, f] = own.map(f64::from);
-            (a * x + c * y + e, b * x + d * y + f)
+        a0 + (a1 - a0) * (u - p0) / (p1 - p0)
+    }
+}
+
+/// The box a shadow or reflection is cast about, in its own axes (y up):
+/// the shape's with `rotWithShape`, else the page's.
+struct Frame {
+    axes: Matrix,
+    /// Left, bottom, right and top of the shape's box and outline.
+    bounds: [f64; 4],
+}
+
+impl Frame {
+    fn new(with_shape: bool, place: &Placement, page_height: f64, pieces: &[Piece]) -> Self {
+        let own = place.matrix(page_height);
+        let (axes, to_axes) = if with_shape {
+            (own, IDENTITY)
+        } else {
+            (IDENTITY, own)
         };
-        let corners = [
-            corner(0.0, 0.0),
-            corner(place.w, 0.0),
-            corner(0.0, place.h),
-            corner(place.w, place.h),
-        ];
-        let (mut lo, mut hi) = (corners[0], corners[0]);
-        for (x, y) in corners {
-            lo = (lo.0.min(x), lo.1.min(y));
-            hi = (hi.0.max(x), hi.1.max(y));
+        let [a, b, c, d, e, f] = to_axes.map(f64::from);
+        let mut all: Option<[f64; 4]> = bounds(pieces, invert(axes));
+        for (x, y) in [
+            (0.0, 0.0),
+            (place.w, 0.0),
+            (0.0, place.h),
+            (place.w, place.h),
+        ] {
+            let (x, y) = (a * x + c * y + e, b * x + d * y + f);
+            let [l, b, r, t] = all.unwrap_or([x, y, x, y]);
+            all = Some([l.min(x), b.min(y), r.max(x), t.max(y)]);
         }
-        (
-            hi.0 - lo.0,
-            hi.1 - lo.1,
-            translate(lo.0 as f32, lo.1 as f32),
-        )
-    };
-    let (px, py) = ((s.align.0 * w) as f32, ((1.0 - s.align.1) * h) as f32);
-    let (sin, cos) = s.direction.to_radians().sin_cos();
-    let warp = [
-        s.scale.0 as f32,
-        -s.skew.1.to_radians().tan() as f32,
-        -s.skew.0.to_radians().tan() as f32,
-        s.scale.1 as f32,
-        0.0,
-        0.0,
-    ];
-    let offset = translate(
-        px + (s.distance * cos) as f32,
-        py - (s.distance * sin) as f32,
-    );
-    let local = concat(concat(translate(-px, -py), warp), offset);
-    concat(concat(invert(frame), local), frame)
+        Self {
+            axes,
+            bounds: all.unwrap_or_default(),
+        }
+    }
+
+    /// Where `cast` puts each point of the page (y up): scaled and skewed
+    /// about its alignment point, then offset.
+    fn cast(&self, cast: &Cast) -> Matrix {
+        let [l, b, r, t] = self.bounds;
+        let px = (l + cast.align.0 * (r - l)) as f32;
+        let py = (t - cast.align.1 * (t - b)) as f32;
+        let (sin, cos) = cast.direction.to_radians().sin_cos();
+        let warp = [
+            cast.scale.0 as f32,
+            -cast.skew.1.to_radians().tan() as f32,
+            -cast.skew.0.to_radians().tan() as f32,
+            cast.scale.1 as f32,
+            0.0,
+            0.0,
+        ];
+        let offset = translate(
+            px + (cast.distance * cos) as f32,
+            py - (cast.distance * sin) as f32,
+        );
+        let local = concat(concat(translate(-px, -py), warp), offset);
+        concat(concat(invert(self.axes), local), self.axes)
+    }
+}
+
+/// The box around `pieces` through `matrix`; None without any.
+fn bounds(pieces: &[Piece], matrix: Matrix) -> Option<[f64; 4]> {
+    let mut all: Option<[f64; 4]> = None;
+    for piece in pieces {
+        let b = match &piece.ink {
+            Ink::Path(p, _) => p.clone().transform(skia(matrix)),
+            Ink::Picture(_, m) => tiny_skia::Rect::from_ltrb(0.0, 0.0, 1.0, 1.0)
+                .and_then(|r| PathBuilder::from_rect(r).transform(skia(concat(*m, matrix)))),
+        }?
+        .bounds();
+        let b = [b.left(), b.top(), b.right(), b.bottom()].map(f64::from);
+        let o = all.unwrap_or(b);
+        all = Some([
+            o[0].min(b[0]),
+            o[1].min(b[1]),
+            o[2].max(b[2]),
+            o[3].max(b[3]),
+        ]);
+    }
+    all
 }
 
 /// The inverse of a placement's matrix (a rotation with flips, so never
@@ -602,6 +900,7 @@ pub(crate) const PICTURE_PREFIX: &str = "Silhouette";
 // ---------------------------------------------------------------- raster
 
 /// Opacities from 0 to 1, rows top down.
+#[derive(Clone)]
 struct Raster {
     w: usize,
     h: usize,
@@ -615,31 +914,15 @@ struct Raster {
 
 impl Raster {
     /// `pieces` through `matrix`, with `margin` points around them, at
-    /// `scale` pixels a unit.
-    fn new(pieces: &[Piece], matrix: Matrix, margin: f64, mut scale: f64) -> Option<Self> {
-        let to_page = skia(matrix);
-        let mut bounds: Option<[f64; 4]> = None;
-        for piece in pieces {
-            let b = match &piece.ink {
-                Ink::Path(p, _) => p.clone().transform(to_page)?.bounds(),
-                Ink::Picture(_, m) => {
-                    PathBuilder::from_rect(tiny_skia::Rect::from_ltrb(0.0, 0.0, 1.0, 1.0)?)
-                        .transform(skia(concat(*m, matrix)))?
-                        .bounds()
-                }
-            };
-            let b = [b.left(), b.top(), b.right(), b.bottom()].map(f64::from);
-            bounds = Some(match bounds {
-                None => b,
-                Some(o) => [
-                    o[0].min(b[0]),
-                    o[1].min(b[1]),
-                    o[2].max(b[2]),
-                    o[3].max(b[3]),
-                ],
-            });
-        }
-        let content = bounds?;
+    /// `scale` pixels a unit, drawn `short` pixels less wide and high.
+    fn new(
+        pieces: &[Piece],
+        matrix: Matrix,
+        margin: f64,
+        mut scale: f64,
+        short: f64,
+    ) -> Option<Self> {
+        let content = bounds(pieces, matrix)?;
         let [l, b, r, t] = content;
         let (l, b, r, t) = (l - margin, b - margin, r + margin, t + margin);
         if ![l, b, r, t].iter().all(|v| v.is_finite()) {
@@ -667,26 +950,32 @@ impl Raster {
             y: top - h as f64 / scale,
             alpha: Vec::new(),
         };
-        out.alpha = out.draw(pieces, matrix, content)?;
+        out.alpha = out.draw(pieces, matrix, content, short)?;
         Some(out)
     }
 
     /// The silhouette of `pieces`, whose bounds through `matrix` are `l`,
     /// `b`, `r` and `t`.
-    fn draw(&self, pieces: &[Piece], matrix: Matrix, [l, b, r, t]: [f64; 4]) -> Option<Vec<f32>> {
+    fn draw(
+        &self,
+        pieces: &[Piece],
+        matrix: Matrix,
+        [l, b, r, t]: [f64; 4],
+        short: f64,
+    ) -> Option<Vec<f32>> {
         let (w, h) = (self.w as u32, self.h as u32);
         let s = self.scale as f32;
         // The export's silhouettes end SHORT pixels early on the right and
         // at the bottom, thin lines keeping their width: scaled, not cut.
-        let short = |side: f64| {
+        let shrink = |side: f64| {
             let pixels = side * self.scale;
             if pixels > 1.0 {
-                1.0 - SHORT / pixels
+                1.0 - short / pixels
             } else {
                 1.0
             }
         };
-        let (kx, ky) = (short(r - l), short(t - b));
+        let (kx, ky) = (shrink(r - l), shrink(t - b));
         let top = self.y + self.h as f64 / self.scale;
         let to_pixels = concat(
             matrix,
@@ -746,6 +1035,62 @@ impl Raster {
                 .map(|p| f32::from(p[3]) / 255.0)
                 .collect(),
         )
+    }
+
+    /// Where the unit square of its picture goes.
+    fn matrix(&self) -> Matrix {
+        [
+            (self.w as f64 / self.scale) as f32,
+            0.0,
+            0.0,
+            (self.h as f64 / self.scale) as f32,
+            self.x as f32,
+            self.y as f32,
+        ]
+    }
+
+    fn bytes(&self, opacity: f32) -> Vec<u8> {
+        self.alpha
+            .iter()
+            .map(|a| (a * opacity * 255.0).round().clamp(0.0, 255.0) as u8)
+            .collect()
+    }
+
+    /// Replace each pixel by `f` of it and of `other`, moved by `offset`
+    /// points and interpolated, where that pixel lies (0 outside it).
+    fn combine(&mut self, other: &Self, offset: (f64, f64), f: impl Fn(f32, f32) -> f32) {
+        let top = |r: &Self| r.y + r.h as f64 / r.scale;
+        let ratio = other.scale / self.scale;
+        // Of pixel centres, in the other's pixels.
+        let x0 = (self.x + offset.0 - other.x) * other.scale + 0.5 * ratio - 0.5;
+        let y0 = (top(other) - top(self) - offset.1) * other.scale + 0.5 * ratio - 0.5;
+        let at = |x: i64, y: i64| -> f32 {
+            if x < 0 || y < 0 || x >= other.w as i64 || y >= other.h as i64 {
+                0.0
+            } else {
+                other.alpha[y as usize * other.w + x as usize]
+            }
+        };
+        for (y, row) in self.alpha.chunks_exact_mut(self.w).enumerate() {
+            let v = y0 + y as f64 * ratio;
+            let (iy, fy) = (v.floor() as i64, v.fract().rem_euclid(1.0) as f32);
+            for (x, a) in row.iter_mut().enumerate() {
+                let u = x0 + x as f64 * ratio;
+                let (ix, fx) = (u.floor() as i64, u.fract().rem_euclid(1.0) as f32);
+                let upper = at(ix, iy) * (1.0 - fx) + at(ix + 1, iy) * fx;
+                let lower = at(ix, iy + 1) * (1.0 - fx) + at(ix + 1, iy + 1) * fx;
+                *a = f(*a, upper * (1.0 - fy) + lower * fy);
+            }
+        }
+    }
+
+    /// Shrink by `radius` points, in whole pixels, and blur by as much.
+    fn soften(&mut self, radius: f64) {
+        let shrink = (radius * self.scale) as usize;
+        self.alpha.iter_mut().for_each(|a| *a = 1.0 - *a);
+        self.alpha = dilate(&self.alpha, self.w, shrink);
+        self.alpha.iter_mut().for_each(|a| *a = 1.0 - *a);
+        self.blur(radius);
     }
 
     /// Turn the silhouette into its glow of `radius` points.
@@ -830,12 +1175,9 @@ fn dilate(alpha: &[f32], w: usize, radius: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use drawingml::props::Color;
 
-    fn shadow() -> OuterShadow {
-        OuterShadow {
-            color: Color::rgb([0; 3]),
-            blur: 0.0,
+    fn cast() -> Cast {
+        Cast {
             distance: 0.0,
             direction: 0.0,
             scale: (1.0, 1.0),
@@ -843,6 +1185,10 @@ mod tests {
             align: (0.5, 0.5),
             with_shape: false,
         }
+    }
+
+    fn matrix(cast: &Cast, rotation: f64) -> Matrix {
+        Frame::new(cast.with_shape, &place(rotation), 540.0, &[]).cast(cast)
     }
 
     fn place(rotation: f64) -> Placement {
@@ -879,34 +1225,42 @@ mod tests {
     #[test]
     fn offsets_turn_with_the_shape_when_asked() {
         // probe-effects, slide 1: 10 pt at 45 degrees on a box turned 30.
-        let mut s = OuterShadow {
+        let mut s = Cast {
             distance: 10.0,
             direction: 45.0,
-            ..shadow()
+            ..cast()
         };
-        near(
-            at(shadow_matrix(&s, &place(30.0), 540.0), 0.0, 0.0),
-            (7.07, -7.07),
-        );
+        near(at(matrix(&s, 30.0), 0.0, 0.0), (7.07, -7.07));
         s.with_shape = true;
-        near(
-            at(shadow_matrix(&s, &place(30.0), 540.0), 0.0, 0.0),
-            (2.59, -9.66),
-        );
+        near(at(matrix(&s, 30.0), 0.0, 0.0), (2.59, -9.66));
     }
 
     #[test]
     fn a_skewed_shadow_keeps_its_corner() {
-        let s = OuterShadow {
+        let s = Cast {
             scale: (1.0, 0.5),
             skew: (20.0, 0.0),
             align: (0.0, 1.0),
-            ..shadow()
+            ..cast()
         };
-        let m = shadow_matrix(&s, &place(0.0), 540.0);
+        let m = matrix(&s, 0.0);
         near(at(m, 50.0, 410.0), (50.0, 410.0));
         // The top-left corner leans left by the whole height's tangent.
         near(at(m, 50.0, 500.0), (50.0 - 32.76, 455.0));
+    }
+
+    #[test]
+    fn reflections_fade_over_the_height_and_half_the_distance() {
+        let r = Reflection {
+            blur: 0.0,
+            start: (0.3, 1.0),
+            end: (0.6, 0.0),
+            cast: cast(),
+        };
+        assert_eq!(
+            [0.2, 0.45, 0.8].map(|u| (fade(&r, u) * 100.0).round()),
+            [100.0, 50.0, 0.0]
+        );
     }
 
     /// The edge of a blurred shape, against the masks PowerPoint writes.
@@ -935,6 +1289,12 @@ mod tests {
         let mut r = raster(100.0 / 72.0, step(20));
         r.blur(4.0);
         for (got, want) in row(&r, 17).iter().zip([22, 52, 100, 155, 203, 233]) {
+            assert!((got - want).abs() <= 1, "{got} {want}");
+        }
+        // A 2.5 pt soft edge at 200 ppi: 1 6 16 35 65 105 150 190 220.
+        let mut r = raster(200.0 / 72.0, step(20));
+        r.soften(2.5);
+        for (got, want) in row(&r, 23).iter().zip([35, 65, 105, 150, 190, 220]) {
             assert!((got - want).abs() <= 1, "{got} {want}");
         }
         // A 10 pt glow at 100 ppi, 6 pixels out: 35 65 105 150 190 220.

@@ -504,11 +504,10 @@ impl Xfrm {
 
 // -------------------------------------------------------------- effects
 
-/// `a:outerShdw`: lengths in points, angles in degrees.
+/// Where an outer shadow or a reflection lands: lengths in points, angles
+/// in degrees.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OuterShadow {
-    pub color: Color,
-    pub blur: f64,
+pub struct Cast {
     pub distance: f64,
     /// Clockwise from the right.
     pub direction: f64,
@@ -523,11 +522,74 @@ pub struct OuterShadow {
     pub with_shape: bool,
 }
 
+impl Cast {
+    fn parse(n: roxmltree::Node) -> Self {
+        let ratio = |name| num(n, name).map_or(1.0, |v| v / 100_000.0);
+        let align = match n.attribute("algn").unwrap_or("b") {
+            "tl" => (0.0, 0.0),
+            "t" => (0.5, 0.0),
+            "tr" => (1.0, 0.0),
+            "l" => (0.0, 0.5),
+            "ctr" => (0.5, 0.5),
+            "r" => (1.0, 0.5),
+            "bl" => (0.0, 1.0),
+            "br" => (1.0, 1.0),
+            _ => (0.5, 1.0),
+        };
+        Self {
+            distance: points(n, "dist"),
+            direction: degrees(n, "dir"),
+            scale: (ratio("sx"), ratio("sy")),
+            skew: (degrees(n, "kx"), degrees(n, "ky")),
+            align,
+            with_shape: flag(n, "rotWithShape").unwrap_or(true),
+        }
+    }
+}
+
+/// A length of an effect, never negative, in points.
+fn points(n: roxmltree::Node, name: &str) -> f64 {
+    num(n, name).unwrap_or(0.0).max(0.0) / f64::from(EMU_PER_PT)
+}
+
+fn degrees(n: roxmltree::Node, name: &str) -> f64 {
+    num(n, name).unwrap_or(0.0) / 60_000.0
+}
+
+/// `a:outerShdw`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OuterShadow {
+    pub color: Color,
+    pub blur: f64,
+    pub cast: Cast,
+}
+
+/// `a:innerShdw`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InnerShadow {
+    pub color: Color,
+    pub blur: f64,
+    pub distance: f64,
+    /// Clockwise from the right.
+    pub direction: f64,
+}
+
 /// `a:glow`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glow {
     pub color: Color,
     pub radius: f64,
+}
+
+/// `a:reflection`: opaque by `start.1` up to `start.0` of the height from
+/// the bottom, then fading to `end.1` at `end.0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reflection {
+    pub blur: f64,
+    /// Position and opacity, from 0 to 1.
+    pub start: (f64, f64),
+    pub end: (f64, f64),
+    pub cast: Cast,
 }
 
 /// What of an `a:effectLst` is drawn. An empty list is a statement too: it
@@ -536,37 +598,22 @@ pub struct Glow {
 pub struct EffectList {
     pub shadow: Option<OuterShadow>,
     pub glow: Option<Glow>,
+    pub inner: Option<InnerShadow>,
+    /// `a:softEdge`: its radius.
+    pub soft_edge: Option<f64>,
+    pub reflection: Option<Reflection>,
 }
 
 impl EffectList {
     /// The `a:effectLst` under `parent` (`spPr`, `grpSpPr`, `a:effectStyle`).
     pub fn parse_in(parent: roxmltree::Node) -> Option<Self> {
         let list = dml(parent, "effectLst")?;
-        let points = |n, name| num(n, name).unwrap_or(0.0).max(0.0) / f64::from(EMU_PER_PT);
-        let degrees = |n, name| num(n, name).unwrap_or(0.0) / 60_000.0;
-        let ratio = |n, name| num(n, name).map_or(1.0, |v| v / 100_000.0);
         Some(Self {
             shadow: dml(list, "outerShdw").and_then(|n| {
-                let (x, y) = match n.attribute("algn").unwrap_or("b") {
-                    "tl" => (0.0, 0.0),
-                    "t" => (0.5, 0.0),
-                    "tr" => (1.0, 0.0),
-                    "l" => (0.0, 0.5),
-                    "ctr" => (0.5, 0.5),
-                    "r" => (1.0, 0.5),
-                    "bl" => (0.0, 1.0),
-                    "br" => (1.0, 1.0),
-                    _ => (0.5, 1.0),
-                };
                 Some(OuterShadow {
                     color: Color::parse_in(n)?,
                     blur: points(n, "blurRad"),
-                    distance: points(n, "dist"),
-                    direction: degrees(n, "dir"),
-                    scale: (ratio(n, "sx"), ratio(n, "sy")),
-                    skew: (degrees(n, "kx"), degrees(n, "ky")),
-                    align: (x, y),
-                    with_shape: flag(n, "rotWithShape").unwrap_or(true),
+                    cast: Cast::parse(n),
                 })
             }),
             glow: dml(list, "glow").and_then(|n| {
@@ -574,6 +621,27 @@ impl EffectList {
                     color: Color::parse_in(n)?,
                     radius: points(n, "rad"),
                 })
+            }),
+            inner: dml(list, "innerShdw").and_then(|n| {
+                Some(InnerShadow {
+                    color: Color::parse_in(n)?,
+                    blur: points(n, "blurRad"),
+                    distance: points(n, "dist"),
+                    direction: degrees(n, "dir"),
+                })
+            }),
+            soft_edge: dml(list, "softEdge")
+                .map(|n| points(n, "rad"))
+                .filter(|r| *r > 0.0),
+            reflection: dml(list, "reflection").map(|n| {
+                let part =
+                    |name, default| frac(n, name).map_or(default, |v| f64::from(v).clamp(0.0, 1.0));
+                Reflection {
+                    blur: points(n, "blurRad"),
+                    start: (part("stPos", 0.0), part("stA", 1.0)),
+                    end: (part("endPos", 1.0), part("endA", 0.0)),
+                    cast: Cast::parse(n),
+                }
             }),
         })
     }
@@ -829,9 +897,21 @@ mod tests {
         );
         assert_eq!(list.glow.as_ref().map(|g| g.radius), Some(5.0));
         let s = list.shadow.unwrap();
-        assert_eq!((s.blur, s.distance, s.direction), (10.0, 1.0, 90.0));
-        assert_eq!((s.scale, s.skew), ((1.0, 0.5), (20.0, 0.0)));
-        assert_eq!((s.align, s.with_shape), ((0.0, 1.0), false));
+        let c = s.cast;
+        assert_eq!((s.blur, c.distance, c.direction), (10.0, 1.0, 90.0));
+        assert_eq!((c.scale, c.skew), ((1.0, 0.5), (20.0, 0.0)));
+        assert_eq!((c.align, c.with_shape), ((0.0, 1.0), false));
+        let list = with(
+            &format!(
+                r#"<p {A}><a:effectLst><a:innerShdw blurRad="25400" dir="5400000"><a:srgbClr val="000000"/></a:innerShdw><a:reflection stA="50000" endPos="55000" dist="12700" sy="-100000" algn="bl" rotWithShape="0"/><a:softEdge rad="12700"/></a:effectLst></p>"#
+            ),
+            |n| EffectList::parse_in(n).unwrap(),
+        );
+        assert_eq!(list.soft_edge, Some(1.0));
+        let i = list.inner.unwrap();
+        assert_eq!((i.blur, i.distance, i.direction), (2.0, 0.0, 90.0));
+        let r = list.reflection.unwrap();
+        assert_eq!((r.start, r.end.1, r.cast.scale.1), ((0.0, 0.5), 0.0, -1.0));
         let empty = with(&format!("<p {A}><a:effectLst/></p>"), |n| {
             EffectList::parse_in(n)
         });

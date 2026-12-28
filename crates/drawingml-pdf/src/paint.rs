@@ -76,6 +76,16 @@ pub struct Painter<'a> {
     /// Printed points a unit of the content's space takes: what the
     /// resolution of blurred effects follows.
     pub scale: f64,
+    /// The content's space to the page's default one, where patterns live;
+    /// the identity in a slide's content and in a form.
+    pub base: [f32; 6],
+    /// Graphics states this page names (soft masks).
+    pub states: Vec<(String, Ref)>,
+    /// An inner shadow waiting for the fill it goes over, before the
+    /// outline: an image's name and place.
+    pub(crate) inner: Option<(String, [f32; 6])>,
+    /// Leave outlines out (a silhouette of the fill alone).
+    pub(crate) fill_only: bool,
     /// While an effect records what casts it: the opacity of each picture
     /// drawn ([`crate::effects`]).
     pub(crate) silhouette: Option<Vec<Opacity>>,
@@ -95,6 +105,10 @@ impl<'a> Painter<'a> {
             patterns: Vec::new(),
             page_height,
             scale: 1.0,
+            base: pdf_out::canvas::IDENTITY,
+            states: Vec::new(),
+            inner: None,
+            fill_only: false,
             silhouette: None,
         }
     }
@@ -160,8 +174,9 @@ impl Painter<'_> {
         self.content.transform(matrix);
         if let Some(fill) = fill {
             self.fill(&eval, shape.preset.as_deref(), fill, place, matrix);
+            self.draw_inner(matrix);
         }
-        if let Some(stroke) = stroke {
+        if let Some(stroke) = stroke.filter(|_| !self.fill_only) {
             self.stroke(&eval, stroke);
         }
         self.content.restore_state();
@@ -232,14 +247,16 @@ impl Painter<'_> {
         }
         let eval = geometry(clip, place.w, place.h);
         self.content.save_state();
-        self.content.transform(place.matrix(self.page_height));
+        let matrix = place.matrix(self.page_height);
+        self.content.transform(matrix);
         self.draw_picture(
             &eval,
             clip.preset.as_deref() == Some("rect"),
             picture,
             place,
         );
-        if let Some(stroke) = stroke {
+        self.draw_inner(matrix);
+        if let Some(stroke) = stroke.filter(|_| !self.fill_only) {
             // A picture's outline lies wholly outside it: the export strokes
             // the frame grown by half the width on every side.
             let grow = f64::from(stroke.width.max(0.0));
@@ -257,6 +274,19 @@ impl Painter<'_> {
             self.content.restore_state();
         }
         self.content.restore_state();
+    }
+
+    /// Draw the waiting inner shadow; `matrix` is the shape's, in force.
+    fn draw_inner(&mut self, matrix: [f32; 6]) {
+        if let Some((name, place)) = self.inner.take() {
+            self.content.restore_state();
+            self.content.save_state();
+            self.content.transform(place);
+            self.content.x_object(Name(name.as_bytes()));
+            self.content.restore_state();
+            self.content.save_state();
+            self.content.transform(matrix);
+        }
     }
 
     /// Stroke a straight line between two points of the page (y up).
@@ -525,7 +555,7 @@ impl Painter<'_> {
                 cx + half * cos,
                 cy + half * sin,
             ],
-            matrix: concat(to_box, matrix),
+            matrix: concat(concat(to_box, matrix), self.base),
             function,
         };
         let pattern = self

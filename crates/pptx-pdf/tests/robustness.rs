@@ -5,6 +5,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pptx_pdf::{Error, Options, convert, render};
@@ -136,10 +137,10 @@ fn damaged_fixtures_never_panic() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(40);
     let options = options();
-    let mut failures = Vec::new();
-    let mut slowest = (Duration::ZERO, String::new());
-    for path in fixtures() {
-        let original = parts(&std::fs::read(&path).unwrap());
+    let damage = |path: &std::path::Path| {
+        let mut failures = Vec::new();
+        let mut slowest = (Duration::ZERO, String::new());
+        let original = parts(&std::fs::read(path).unwrap());
         // Slides, layouts and masters are where the shape code reads;
         // charts, diagrams, table styles and themes have readers of their
         // own.
@@ -189,9 +190,30 @@ fn damaged_fixtures_never_panic() {
                 failures.push(format!("{case:?} round {round} {names:?}: {m}"));
             }
         }
-    }
+        (slowest, failures)
+    };
+    // A few fixtures at a time.
+    let (paths, next) = (fixtures(), AtomicUsize::new(0));
+    let done: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut own = Vec::new();
+                    while let Some(p) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        own.push(damage(p));
+                    }
+                    own
+                })
+            })
+            .collect();
+        let join = |t: std::thread::ScopedJoinHandle<'_, Vec<_>>| t.join().unwrap();
+        threads.into_iter().flat_map(join).collect()
+    });
+    assert_eq!(done.len(), paths.len());
+    let slowest = done.iter().map(|(s, _)| s).max().unwrap();
+    let failures: Vec<&String> = done.iter().flat_map(|(_, f)| f).collect();
     eprintln!("slowest conversion: {:?} ({})", slowest.0, slowest.1);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
@@ -399,6 +421,32 @@ fn charts_past_every_range() {
         );
         format!("{}{}{}", &xml[..a], ser.repeat(256), &xml[b..])
     }));
+}
+
+#[test]
+fn effects_past_every_range() {
+    for value in ["2147483647", "-2147483648", "9e99", "NaN", "1"] {
+        survives(edited(
+            "probe-effects-more",
+            |n| n.contains("/slides/slide"),
+            |xml| {
+                [
+                    "blurRad", "dist", "dir", "rad", "stA", "endA", "stPos", "endPos", "sy", "kx",
+                ]
+                .iter()
+                .fold(xml, |xml, name| {
+                    let start = format!(" {name}=\"");
+                    let mut parts = xml.split(start.as_str());
+                    let mut out = parts.next().unwrap_or_default().to_string();
+                    for part in parts {
+                        let rest = part.split_once('"').map_or("", |(_, r)| r);
+                        out.push_str(&format!(" {name}=\"{value}\"{rest}"));
+                    }
+                    out
+                })
+            },
+        ));
+    }
 }
 
 #[test]

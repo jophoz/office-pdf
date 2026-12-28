@@ -1537,7 +1537,7 @@ linha de base a 0,05 pt). A tabela do `corpus-features` (slide 7) dá
 
 ## Sombra e brilho
 
-Casos `pptx/probe-effects` e `xlsx/probe-effects`, e um arquivo de rascunho
+Sombra externa e brilho: casos `pptx/probe-effects` e `xlsx/probe-effects`, e um arquivo de rascunho
 com 34 raios de 0,5 a 100 pt de cada efeito. O PowerPoint e o Excel exportam
 igual.
 
@@ -1570,8 +1570,41 @@ igual.
   `phClr`. Um `a:effectLst` vazio na forma tira o do tema.
 - **Desvio**: as áreas das máscaras diferem até 2 % nas formas cheias e
   até 5 % em traços finos e texto. No tracejado, o PowerPoint distribui os
-  traços da sombra de outro jeito. O `probe-effects` traz também a sombra
-  interna, a borda suave e o reflexo, que não desenhamos.
+  traços da sombra de outro jeito.
+
+Sombra interna, borda suave e reflexo: `pptx/probe-effects-more` e a
+planilha "Outros" do `xlsx/probe-effects`.
+
+- **Sombra interna**: vai sobre o preenchimento (ou a imagem) e sob o
+  contorno, em 200 ppi: cor × opacidade do preenchimento × (1 − a silhueta
+  do preenchimento deslocada e desfocada, σ = `blurRad`/3). A silhueta anda
+  no sentido oposto a `dir`: 45° escurece a direita e o pé. A direção gira e
+  espelha com a forma. Não sai em linha, em caixa de texto sem preenchimento
+  nem no `grpSpPr`.
+- **Borda suave**: multiplica preenchimento, contorno e sombra interna por
+  uma máscara: a silhueta encolhida em `rad` (em pixels inteiros da
+  resolução com k de `rad`), desfocada com σ = `rad`/3. O texto fica
+  nítido. Um raio que come a forma toda a apaga. No grupo, vale para os
+  membros juntos.
+- **Com os outros**: a sombra é a da forma já suavizada (mais o brilho); o
+  brilho não muda com a borda suave.
+- **Reflexo**: sai por baixo de tudo e mostra tudo (sombra, brilho, forma e
+  texto), pela mesma conta de posição da sombra. A caixa do ponto `algn`
+  inclui o contorno, não o brilho nem a sombra. O texto entra no reflexo
+  mesmo numa forma sem preenchimento, que usa a caixa da forma.
+- **Esmaecimento do reflexo**: linear de `stA` em `stPos` a `endA` em
+  `endPos`, em frações da altura h do que o reflexo mostra, a partir do pé;
+  a distância entra pela metade: a posição é (y + `dist`/2) / (h + `dist`/2).
+  Com h = 60 pt e `stA` 100 %, a primeira linha tem 245, 237, 234, 217 e 189
+  de 255 a 4, 8, 10, 20 e 40 pt; a conta dá 247, 239, 235, 219 e 191.
+- **Grupo**: com borda suave e reflexo, só a borda suave sai.
+- **Recorte no Excel**: as células impressas são as que os desenhos ocupam,
+  sem os efeitos, mas os efeitos passam delas (o recorte vai até o fim da
+  linha onde o efeito acaba, contando o reflexo inteiro).
+- **Diferenças nossas**: a forma suavizada e o reflexo continuam em vetor,
+  sob uma máscara (o Office os exporta como imagens de 200 ppi); o desfoque
+  do próprio reflexo (`blurRad`; 0,5 pt nos modelos prontos) não sai, nem
+  o `fadeDir`.
 
 ## SmartArt
 

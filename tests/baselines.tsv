@@ -4,7 +4,8 @@ pptx/probe-advance-grid	1	0.7736	0.8710
 pptx/probe-backgrounds	11	0.9973	0.9965
 pptx/probe-charts	9	0.9883	0.9944
 pptx/probe-east-asian-font	2	0.7353	0.8562
-pptx/probe-effects	4	0.9775	0.9874
+pptx/probe-effects	4	0.9919	0.9971
+pptx/probe-effects-more	7	0.9865	0.9916
 pptx/probe-embedded-fonts	2	0.9358	0.9492
 pptx/probe-fallback-line	4	0.8956	0.9509
 pptx/probe-glyph-fallback	2	0.6654	0.8153
@@ -30,7 +31,7 @@ xlsx/probe-charts	11	0.9819	0.9943
 xlsx/probe-conditional	4	0.9700	0.9985
 xlsx/probe-data-bars	2	0.9767	0.9831
 xlsx/probe-default-row	3	0.9498	0.9857
-xlsx/probe-effects	2	0.9694	0.9730
+xlsx/probe-effects	3	0.9860	0.9907
 xlsx/probe-fit-fill	4	0.9059	0.9560
 xlsx/probe-glyph-fallback	1	0.9098	0.9642
 xlsx/probe-grid	2	0.9500	0.9869
@@ -51,7 +52,7 @@ xlsx/probe-picture-pages	6	0.9947	0.9936
 xlsx/probe-print-gridlines	6	0.8959	0.9193
 xlsx/probe-print-scale	1	0.9796	0.9877
 xlsx/probe-row-segoe	2	0.9264	0.9799
-xlsx/probe-shapes	6	0.9861	0.9906
+xlsx/probe-shapes	6	0.9863	0.9910
 xlsx/probe-synthetic-styles	1	0.9502	0.9709
 xlsx/probe-tables	4	0.9717	0.9938
 xlsx/probe-text-inset	5	0.9243	0.9815

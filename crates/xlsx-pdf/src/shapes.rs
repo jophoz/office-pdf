@@ -53,17 +53,20 @@ pub(crate) fn shape_text(
 }
 
 /// Every drawn member of `shape` (itself, or a group's members), with its
-/// placement and the fill `a:grpFill` takes, bottom first.
+/// placement and the fill `a:grpFill` takes, bottom first. `visit` says
+/// whether a group's members are still to be visited.
 pub(crate) fn walk<'s>(
     shape: &'s DrawnShape,
     place: Placement,
     group_fill: Option<&'s Fill>,
-    visit: &mut dyn FnMut(&'s DrawnShape, &Placement, Option<&'s Fill>),
+    visit: &mut dyn FnMut(&'s DrawnShape, &Placement, Option<&'s Fill>) -> bool,
 ) {
     match &shape.kind {
         ShapeKind::Group { fill, children, .. } => {
             // First the group itself, for its effects.
-            visit(shape, &place, group_fill);
+            if !visit(shape, &place, group_fill) {
+                return;
+            }
             let Some(xfrm) = &shape.xfrm else {
                 return;
             };
@@ -76,7 +79,9 @@ pub(crate) fn walk<'s>(
                 walk(c, t.apply(&Placement::of(x)), inner, visit);
             }
         }
-        _ => visit(shape, &place, group_fill),
+        _ => {
+            visit(shape, &place, group_fill);
+        }
     }
 }
 
@@ -105,6 +110,7 @@ pub(crate) fn collect(
             if let Some(t) = shape_text(shape, &wb.theme, index) {
                 t.collect(keys, chars);
             }
+            true
         });
     }
 }
@@ -138,8 +144,9 @@ pub(crate) fn anchored(shape: &DrawnShape, (x, y, w, h): (f32, f32, f32, f32)) -
     }
 }
 
-/// Paint one shape and its text, in a space `page_height` points tall
-/// (the painter's).
+/// Paint one shape with its effects and text (a group with effects draws
+/// its members too), in a space `page_height` points tall
+/// (the painter's). Whether a group's members are still to be drawn.
 pub(crate) fn draw(
     painter: &mut Painter,
     fonts: &text::Fonts,
@@ -148,9 +155,9 @@ pub(crate) fn draw(
     shape: &DrawnShape,
     place: &Placement,
     group_fill: Option<&Fill>,
-) {
+) -> bool {
     if !place.is_drawable() {
-        return;
+        return true;
     }
     let scheme = WorkbookScheme(&wb.theme);
     let styles = &wb.theme_styles;
@@ -158,16 +165,20 @@ pub(crate) fn draw(
         ShapeKind::Shape { props, .. } | ShapeKind::Connector { props } => (props, None),
         ShapeKind::Picture { props, picture } => (props, picture.as_deref()),
         ShapeKind::Group { effects, .. } => {
-            let effects = scheme.shape_effects(effects.as_ref(), None, styles);
-            painter.effects(&effects, place, fonts, |painter| {
-                // Its members, which draw on their own afterwards.
+            let effects = scheme
+                .shape_effects(effects.as_ref(), None, styles)
+                .of_group();
+            if effects.is_empty() {
+                return true;
+            }
+            let draw = |painter: &mut Painter| {
                 walk(shape, *place, group_fill, &mut |member, place, fill| {
-                    if !matches!(member.kind, ShapeKind::Group { .. }) {
-                        draw(painter, fonts, wb, index, member, place, fill);
-                    }
+                    std::ptr::eq(member, shape)
+                        || draw(painter, fonts, wb, index, member, place, fill)
                 });
-            });
-            return;
+            };
+            painter.with_effects(&effects, place, fonts, &draw, None);
+            return false;
         }
     };
     let geometry = props.geometry.clone().unwrap_or_default();
@@ -195,23 +206,19 @@ pub(crate) fn draw(
         }
     };
     let effects = scheme.shape_effects(props.effects.as_ref(), props.style.as_ref(), styles);
-    painter.effects(&effects, place, fonts, paint);
-    if text.is_some() {
-        painter.effects(&effects.of_text(), place, fonts, draw_text);
-    }
-    paint(painter);
-    draw_text(painter);
+    painter.with_effects(&effects, place, fonts, &paint, Some(&draw_text));
+    false
 }
 
-/// The shadow and glow of a picture of its own anchor, printed in the box
-/// `(x, y, w, h)` (y down).
-pub(crate) fn picture_effects(
+/// Draw a picture of its own anchor that has effects, printed in the box
+/// `(x, y, w, h)` (y down); false, and nothing drawn, without any.
+pub(crate) fn draw_with_effects(
     painter: &mut Painter,
     fonts: &text::Fonts,
     wb: &Workbook,
     picture: &SheetPicture,
     (x, y, w, h): (f32, f32, f32, f32),
-) {
+) -> bool {
     let place = Placement {
         x: f64::from(x),
         y: f64::from(y),
@@ -226,7 +233,12 @@ pub(crate) fn picture_effects(
         picture.style.as_ref(),
         &wb.theme_styles,
     );
-    painter.effects(&effects, &place, fonts, |painter| {
+    if effects.is_empty() {
+        return false;
+    }
+    let draw = |painter: &mut Painter| {
         painter.picture(&place, &picture.picture, &ShapeGeometry::default(), None);
-    });
+    };
+    painter.with_effects(&effects, &place, fonts, &draw, None);
+    true
 }

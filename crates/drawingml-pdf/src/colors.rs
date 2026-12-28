@@ -7,7 +7,7 @@ use drawingml::props::{
     Color, EffectList, EndKind, Fill, Line, LineCap, LineJoin, ShapeStyle, StyleMatrix,
 };
 
-use crate::effects::{Effects, Glow, Shadow};
+use crate::effects::{Effects, Glow, InnerShadow, Shadow};
 use crate::paint::{Paint, Stroke};
 
 /// The width PowerPoint gives an outline that names none.
@@ -78,7 +78,7 @@ pub trait Scheme {
         self.line_stroke(&line, placeholder)
     }
 
-    /// A shape's shadow and glow: its own `a:effectLst`, else the theme
+    /// A shape's effects: its own `a:effectLst`, else the theme
     /// effects its style's `effectRef` picks.
     fn shape_effects(
         &self,
@@ -97,7 +97,8 @@ pub trait Scheme {
                 Some(Shadow {
                     rgb,
                     alpha,
-                    shape: s.clone(),
+                    blur: s.blur,
+                    cast: s.cast.clone(),
                 })
             }),
             glow: list.glow.as_ref().and_then(|g| {
@@ -108,6 +109,18 @@ pub trait Scheme {
                     radius: g.radius,
                 })
             }),
+            inner: list.inner.as_ref().and_then(|i| {
+                let (rgb, alpha) = self.resolve(&i.color, placeholder)?;
+                Some(InnerShadow {
+                    rgb,
+                    alpha,
+                    blur: i.blur,
+                    distance: i.distance,
+                    direction: i.direction,
+                })
+            }),
+            soft_edge: list.soft_edge,
+            reflection: list.reflection.clone(),
         }
     }
 

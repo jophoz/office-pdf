@@ -18,7 +18,7 @@
 #    picture, text box without a fill, glow with shadow, turned shape.
 # 4. Theme effects: effectRef 1, 2 and 3 with the third effect style given a
 #    shadow, an empty effectLst over effectRef 3, inner shadow, soft edge
-#    and reflection (not drawn yet), over a coloured background.
+#    and reflection (see probe-effects-more), over a coloured background.
 
 . "$PSScriptRoot\..\..\..\..\tools\office-export\common.ps1"
 

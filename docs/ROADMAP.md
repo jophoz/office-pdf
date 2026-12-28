@@ -378,10 +378,10 @@ de gradiente.
 - Imagens no PowerPoint: a exportação reduziu a ~200 ppi num único tamanho
   medido; medir mais tamanhos antes de fixar o `target_ppi` do conversor PPTX.
   O Excel não reamostra (`ImageEmbedder::new(None)`).
-- Efeitos: a sombra externa e o brilho saem em formas, linhas, imagens,
-  texto e grupos (`drawingml_pdf::effects`, MEASUREMENTS "Sombra e brilho").
-  Faltam a sombra interna, a borda suave e o reflexo (já na referência do
-  `pptx/probe-effects`, slide 4); `prstShdw`, `effectDag`, os efeitos do
+- Efeitos: sombra externa e interna, brilho, borda suave e reflexo saem em
+  formas, linhas, imagens, texto e grupos (`drawingml_pdf::effects`,
+  MEASUREMENTS "Sombra e brilho"). Faltam o desfoque e o `fadeDir` do
+  reflexo; `prstShdw`, `effectDag`, os efeitos do
   texto (`a:rPr`), das tabelas e dos gráficos; a sombra de EMF, WMF e SVG
   (hoje nenhuma) e de texto em fonte embutida no arquivo. A medir: `algn`
   com escala numa forma girada e efeitos dentro de um grupo com efeito.

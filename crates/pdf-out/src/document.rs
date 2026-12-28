@@ -41,6 +41,8 @@ pub struct PageResources {
     pub fonts: Vec<(String, Ref)>,
     pub xobjects: Vec<(String, Ref)>,
     pub patterns: Vec<(String, Ref)>,
+    /// Graphics states other than the opacities ([`DocumentWriter::soft_mask`]).
+    pub states: Vec<(String, Ref)>,
 }
 
 /// A PDF being written page by page.
@@ -124,6 +126,90 @@ impl DocumentWriter {
     ) {
         let page_ref = self.alloc();
         let content_ref = self.alloc();
+        let states = self.states(&content, &resources.states);
+
+        let mut page = self.pdf.page(page_ref);
+        page.media_box(Rect::new(0.0, 0.0, page_side(width), page_side(height)))
+            .parent(self.page_tree)
+            .contents(content_ref);
+        write_resources(&mut page.resources(), resources, &states);
+        page.finish();
+
+        let bytes = content.finish();
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
+        self.pdf
+            .stream(content_ref, &compressed)
+            .filter(pdf_writer::Filter::FlateDecode);
+        self.pages.push(page_ref);
+    }
+
+    /// A form XObject drawn by `content` as one transparency group, inside
+    /// `bbox` (left, bottom, right, top). Of `resources` it lists those the
+    /// content names.
+    pub fn add_form(
+        &mut self,
+        [l, b, r, t]: [f32; 4],
+        content: Content,
+        resources: &PageResources,
+    ) -> Ref {
+        let form_ref = self.alloc();
+        let mut states = self.states(&content, &resources.states);
+        let bytes = content.finish();
+        let named = |name: &str| {
+            let name = format!("/{name} ");
+            bytes.windows(name.len()).any(|w| w == name.as_bytes())
+        };
+        let of = |pairs: &[(String, Ref)]| -> Vec<(String, Ref)> {
+            pairs.iter().filter(|(n, _)| named(n)).cloned().collect()
+        };
+        states.retain(|(n, _)| named(n));
+        let resources = PageResources {
+            fonts: of(&resources.fonts),
+            xobjects: of(&resources.xobjects),
+            patterns: of(&resources.patterns),
+            states: Vec::new(),
+        };
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
+        let mut form = self.pdf.form_xobject(form_ref, &compressed);
+        form.filter(pdf_writer::Filter::FlateDecode);
+        form.bbox(Rect::new(l, b, r, t));
+        form.group().transparency().color_space().device_rgb();
+        write_resources(&mut form.resources(), &resources, &states);
+        form.finish();
+        form_ref
+    }
+
+    /// The graphics state that masks what is drawn under it with a gray
+    /// image XObject placed by `matrix` (white shows, black and the outside
+    /// hide), in the space the state is set in.
+    pub fn soft_mask(&mut self, image: Ref, matrix: [f32; 6]) -> Ref {
+        let (group_ref, state_ref) = (self.alloc(), self.alloc());
+        let mut content = pdf_writer::Content::new();
+        content.transform(matrix);
+        content.x_object(Name(b"M"));
+        let bytes = content.finish();
+        // The image's own corners bound the group.
+        let [a, b, c, d, e, f] = matrix;
+        let xs = [e, e + a, e + c, e + a + c];
+        let ys = [f, f + b, f + d, f + b + d];
+        let low = |v: [f32; 4]| v.into_iter().fold(f32::INFINITY, f32::min);
+        let high = |v: [f32; 4]| v.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let mut form = self.pdf.form_xobject(group_ref, &bytes);
+        form.bbox(Rect::new(low(xs), low(ys), high(xs), high(ys)));
+        form.group().transparency().color_space().device_gray();
+        form.resources().x_objects().pair(Name(b"M"), image);
+        form.finish();
+        let mut state = self.pdf.ext_graphics(state_ref);
+        state
+            .soft_mask()
+            .subtype(pdf_writer::types::MaskType::Luminosity)
+            .group(group_ref);
+        state.finish();
+        state_ref
+    }
+
+    /// The graphics states `content` names: its opacities, and `more`.
+    fn states(&mut self, content: &Content, more: &[(String, Ref)]) -> Vec<(String, Ref)> {
         let used: Vec<(Alpha, u8)> = (content.fill_alphas().iter())
             .map(|&pct| (Alpha::Fill, pct))
             .chain(
@@ -133,38 +219,10 @@ impl DocumentWriter {
                     .map(|&pct| (Alpha::Stroke, pct)),
             )
             .collect();
-        let alphas: Vec<(String, Ref)> = used
-            .into_iter()
+        used.into_iter()
             .map(|(kind, pct)| (kind.name(pct), self.alpha_state(kind, pct)))
-            .collect();
-
-        let mut page = self.pdf.page(page_ref);
-        page.media_box(Rect::new(0.0, 0.0, page_side(width), page_side(height)))
-            .parent(self.page_tree)
-            .contents(content_ref);
-        let mut res = page.resources();
-        write_pairs(&mut res.fonts(), &resources.fonts);
-        if !resources.xobjects.is_empty() {
-            write_pairs(&mut res.x_objects(), &resources.xobjects);
-        }
-        if !resources.patterns.is_empty() {
-            write_pairs(&mut res.patterns(), &resources.patterns);
-        }
-        if !alphas.is_empty() {
-            let mut states = res.ext_g_states();
-            for (name, gs) in alphas {
-                states.pair(Name(name.as_bytes()), gs);
-            }
-        }
-        res.finish();
-        page.finish();
-
-        let bytes = content.finish();
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&bytes, 6);
-        self.pdf
-            .stream(content_ref, &compressed)
-            .filter(pdf_writer::Filter::FlateDecode);
-        self.pages.push(page_ref);
+            .chain(more.iter().cloned())
+            .collect()
     }
 
     fn alpha_state(&mut self, kind: Alpha, pct: u8) -> Ref {
@@ -240,6 +298,23 @@ fn page_side(side: f32) -> f32 {
         side.clamp(MIN_PAGE_SIDE, MAX_PAGE_SIDE)
     } else {
         MIN_PAGE_SIDE
+    }
+}
+
+fn write_resources(
+    res: &mut pdf_writer::writers::Resources,
+    resources: &PageResources,
+    states: &[(String, Ref)],
+) {
+    write_pairs(&mut res.fonts(), &resources.fonts);
+    if !resources.xobjects.is_empty() {
+        write_pairs(&mut res.x_objects(), &resources.xobjects);
+    }
+    if !resources.patterns.is_empty() {
+        write_pairs(&mut res.patterns(), &resources.patterns);
+    }
+    if !states.is_empty() {
+        write_pairs(&mut res.ext_g_states(), states);
     }
 }
 

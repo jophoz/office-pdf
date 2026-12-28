@@ -8,6 +8,9 @@
 # of 5 and 10 pt; a group with the soft shadow; the theme's third effect
 # (effectRef 3). A picture of its own anchor with the soft shadow last.
 # Sheet "Escala": the first three at 60 %.
+# Sheet "Outros", at 80 %: inner shadow, soft edge and reflection on a box
+# with an outline and text; the last two on a group; a gradient fill, plain
+# and reflected; a picture with the soft edge and with the reflection.
 
 . "$PSScriptRoot\..\..\..\..\tools\office-export\common.ps1"
 
@@ -30,6 +33,11 @@ $effects = @(
     (Get-Shadow 0 10 100), (Get-Shadow 4 0 100), $soft, (Get-Shadow 30 0 100),
     $soft, $soft, $soft, $soft, (Get-Glow 5 100), (Get-Glow 10 40), $soft, $null, $soft)
 
+$inner = '<a:innerShdw blurRad="127000" dist="63500" dir="2700000"><a:srgbClr val="000000"><a:alpha val="50000"/></a:srgbClr></a:innerShdw>'
+$edge = '<a:softEdge rad="127000"/>'
+$mirror = '<a:reflection stA="80000" endA="0" endPos="50000" dist="25400" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>'
+$others = @($inner, $edge, $mirror, $edge, $mirror, '', $mirror, $edge, $mirror)
+
 $scratch = New-ScratchDir
 try {
     Add-Type -AssemblyName System.Drawing
@@ -46,7 +54,7 @@ try {
         $wb = $xl.Workbooks.Add()
         $wb.Styles.Item('Normal').Font.Name = 'Calibri'
         $wb.Styles.Item('Normal').Font.Size = 11
-        while ($wb.Worksheets.Count -lt 2) { [void]$wb.Worksheets.Add() }
+        while ($wb.Worksheets.Count -lt 3) { [void]$wb.Worksheets.Add() }
         $script:n = 0
         $script:ws = $null
         function Get-Spot { @((30 + 145 * ($script:n % 3)), (25 + 105 * [math]::Floor($script:n / 3))) }
@@ -102,6 +110,36 @@ try {
         $script:ws.PageSetup.Zoom = 60
         for ($i = 0; $i -lt 3; $i++) { $x = New-Box }
 
+        $script:n = 0
+        $script:ws = $wb.Worksheets.Item(3)
+        $script:ws.Name = 'Outros'
+        $script:ws.PageSetup.Zoom = 80
+        for ($i = 0; $i -lt 3; $i++) {
+            $x = New-Box
+            $x.Line.Visible = -1
+            $x.Line.Weight = 3
+            $x.Line.ForeColor.RGB = Get-Bgr 0x70AD47
+            $x.TextFrame2.TextRange.Text = 'Efeito'
+        }
+        for ($i = 0; $i -lt 2; $i++) {
+            $p = Get-Spot
+            $a = $script:ws.Shapes.AddShape(1, $p[0], $p[1], 65, 40)
+            $b = $script:ws.Shapes.AddShape(9, $p[0] + 35, $p[1] + 20, 65, 40)
+            $a.Name = "GA$i"
+            $b.Name = "GB$i"
+            $x = Set-Name $script:ws.Shapes.Range(@("GA$i", "GB$i")).Group()
+        }
+        for ($i = 0; $i -lt 2; $i++) {
+            $x = New-Box
+            $x.Fill.TwoColorGradient(1, 1)
+            $x.Fill.ForeColor.RGB = Get-Bgr 0xFFC000
+            $x.Fill.BackColor.RGB = Get-Bgr 0x4472C4
+        }
+        for ($i = 0; $i -lt 2; $i++) {
+            $p = Get-Spot
+            $x = Set-Name $script:ws.Shapes.AddPicture("$scratch\marks.png", 0, -1, $p[0], $p[1], 100, 60)
+        }
+
         $xlsx = Join-Path $PSScriptRoot 'input.xlsx'
         Remove-Item $xlsx -ErrorAction SilentlyContinue
         $wb.SaveAs($xlsx, 51)                                # xlOpenXMLWorkbook
@@ -109,19 +147,20 @@ try {
         Release-Com $wb
 
         $edits = @{}
-        foreach ($s in @(@(1, 13), @(2, 3))) {
-            $count = $s[1]
+        foreach ($s in @(@(1, $effects, 10, 10), @(2, $effects[0..2], -1, -1), @(3, $others, 3, 4))) {
+            $list = $s[1]
+            $groups = $s[2..3]
             $edits["xl/drawings/drawing$($s[0]).xml"] = {
                 param($x)
                 $x = $x -creplace '<a:extLst>(?:(?!</a:extLst>).)*</a:extLst></xdr:spPr>', '</xdr:spPr>'
                 $x = $x -creplace '<a:effectLst/>', ''
-                for ($i = 0; $i -lt $count; $i++) {
-                    if ($null -eq $effects[$i]) {
+                for ($i = 0; $i -lt $list.Count; $i++) {
+                    if ($null -eq $list[$i]) {
                         $x = Set-First $x "(name=`"E$i`".*?<a:effectRef idx=)`"\d+`"" '$1"3"'
                         continue
                     }
-                    $tag = if ($i -eq 10) { 'xdr:grpSpPr' } else { 'xdr:spPr' }
-                    $x = Set-First $x "(name=`"E$i`".*?)</$tag>" "`$1<a:effectLst>$($effects[$i])</a:effectLst></$tag>"
+                    $tag = if ($groups -contains $i) { 'xdr:grpSpPr' } else { 'xdr:spPr' }
+                    $x = Set-First $x "(name=`"E$i`".*?)</$tag>" "`$1<a:effectLst>$($list[$i])</a:effectLst></$tag>"
                 }
                 $x
             }.GetNewClosure()

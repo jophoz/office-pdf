@@ -104,7 +104,7 @@ impl Colors<'_> {
         self.shape_stroke(props.line.as_ref(), props.style.as_ref(), self.styles)
     }
 
-    /// The shape's shadow and glow.
+    /// The shape's effects.
     fn effects(&self, shape: &Shape) -> Effects {
         match &shape.kind {
             ShapeKind::Shape { props }
@@ -146,7 +146,8 @@ type Resolve<'r> = Option<&'r dyn Fn(&Shape) -> Shape>;
 /// What [`walk`] calls for each shape: the shape, where it lands, the
 /// fill `a:grpFill` takes and, for a diagram's shape, where its text box
 /// lands.
-type Visit<'v> = dyn FnMut(&Shape, &Placement, Option<&Fill>, Option<&Placement>) + 'v;
+/// Whether a group's members are still to be visited (no: `visit` drew them).
+type Visit<'v> = dyn FnMut(&Shape, &Placement, Option<&Fill>, Option<&Placement>) -> bool + 'v;
 
 /// Calls `visit` with every shape a tree draws, in drawing order, placed
 /// on the slide. A SmartArt frame stands for the shapes of its drawing,
@@ -185,7 +186,9 @@ fn walk(
         match &shape.kind {
             ShapeKind::Group { fill, children, .. } => {
                 // First the group itself, for its effects.
-                visit(shape, &place, group_fill, None);
+                if !visit(shape, &place, group_fill, None) {
+                    continue;
+                }
                 let t = GroupTransform::new(place, xfrm);
                 let inner = fill.as_ref().or(group_fill);
                 walk(children, Some((&t, inner)), resolve, visit);
@@ -308,8 +311,9 @@ struct OnSlide<'a> {
 }
 
 impl OnSlide<'_> {
-    /// Draw one shape with its effects and text; for a group, the effects
-    /// of its members taken together, which then draw on their own.
+    /// Draw one shape with its effects and text; a group with effects,
+    /// which take its members together, draws them too. Whether a group's
+    /// members are still to be drawn.
     fn draw(
         &self,
         painter: &mut Painter,
@@ -317,13 +321,13 @@ impl OnSlide<'_> {
         place: &Placement,
         group_fill: Option<&Fill>,
         text_place: Option<&Placement>,
-    ) {
+    ) -> bool {
         let (colors, fonts) = (self.colors, self.fonts);
         if place.is_drawable()
             && let Some(t) = shape_table(self.p, self.slide, self.number, colors, self.index, shape)
         {
             table::draw(painter, colors, fonts, &t, place);
-            return;
+            return false;
         }
         if let Some(c) = shape_chart(colors, shape) {
             let color = |c: &Color| colors.resolve(c, None).map(|(rgb, _)| rgb);
@@ -335,26 +339,28 @@ impl OnSlide<'_> {
             };
             let host = text::ChartText { env: &env, fonts };
             chart::draw(painter, &host, &c, place);
-            return;
+            return false;
         }
         if let ShapeKind::Group { fill, children, .. } = &shape.kind {
-            let effects = colors.effects(shape);
+            let effects = colors.effects(shape).of_group();
             let Some(xfrm) = shape.xfrm.as_ref().filter(|_| !effects.is_empty()) else {
-                return;
+                return true;
             };
             let t = GroupTransform::new(*place, xfrm);
             let inner = fill.as_ref().or(group_fill);
-            painter.effects(&effects, place, fonts, |painter| {
+            let resolve = |shape: &Shape| self.p.resolved_shape(self.slide, shape);
+            let draw = |painter: &mut Painter| {
                 walk(
                     children,
                     Some((&t, inner)),
-                    None,
+                    Some(&resolve),
                     &mut |shape, place, fill, text_place| {
-                        self.draw(painter, shape, place, fill, text_place);
+                        self.draw(painter, shape, place, fill, text_place)
                     },
                 );
-            });
-            return;
+            };
+            painter.with_effects(&effects, place, fonts, &draw, None);
+            return false;
         }
         // A diagram's text fills its text box, not its geometry's text
         // rectangle.
@@ -378,14 +384,9 @@ impl OnSlide<'_> {
             }
         };
         let effects = colors.effects(shape);
-        painter.effects(&effects, place, fonts, |painter| {
-            paint_shape(painter, colors, shape, place, group_fill);
-        });
-        if text.is_some() {
-            painter.effects(&effects.of_text(), place, fonts, draw_text);
-        }
-        paint_shape(painter, colors, shape, place, group_fill);
-        draw_text(painter);
+        let draw = |painter: &mut Painter| paint_shape(painter, colors, shape, place, group_fill);
+        painter.with_effects(&effects, place, fonts, &draw, Some(&draw_text));
+        false
     }
 }
 
@@ -433,7 +434,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
         walk_slide(p, slide, &mut |shape, _, _, _| {
             if late || deadline.check().is_err() {
                 late = true;
-                return;
+                return false;
             }
             if let Some(t) = shape_text(p, slide, number, &colors, index, shape) {
                 t.collect(&mut keys, &mut chars);
@@ -453,6 +454,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
                     text::Label::new(&l.text, &l.props, &env).collect(&mut keys, &mut chars);
                 }
             }
+            true
         });
         if late {
             return Err(Error::Timeout);
@@ -502,20 +504,24 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
         walk_slide(p, slide, &mut |shape, place, group_fill, text_place| {
             if late || deadline.check().is_err() {
                 late = true;
-                return;
+                return false;
             }
-            on_slide.draw(&mut painter, shape, place, group_fill, text_place);
+            on_slide.draw(&mut painter, shape, place, group_fill, text_place)
         });
         if late {
             return Err(Error::Timeout);
         }
         let Painter {
-            content, patterns, ..
+            content,
+            patterns,
+            states,
+            ..
         } = painter;
         let resources = PageResources {
             fonts: fonts.resources(),
             xobjects: images.xobjects().to_vec(),
             patterns,
+            states,
         };
         doc.add_page([width, height], content, &resources);
     }

@@ -1183,6 +1183,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             let gradients = RefCell::new(Vec::new());
             let mut content = Content::new();
             let mut chart_patterns = Vec::new();
+            let mut soft_masks = Vec::new();
             content.save_state();
             let stretch = device_stretch(
                 page.width,
@@ -1259,7 +1260,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                     let anchors: Vec<Anchor> = items.iter().map(|(_, a, _)| *a).collect();
                     let frames = drawer.frames(&anchors);
                     if !frames.is_empty() {
-                        drawer.enter_cells(&mut content);
+                        drawer.enter_cells(&mut content, wb.print_area(*i).is_none());
                         // Back to y up, with y_up = -y_grid: a placement in
                         // grid space on a page 0 pt tall.
                         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
@@ -1270,6 +1271,11 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                             0.0,
                         );
                         painter.scale = f64::from(layout.scale);
+                        let (x, y) = block.origin;
+                        painter.base = pdf_out::canvas::concat(
+                            [layout.scale, 0.0, 0.0, layout.scale, x, y],
+                            page_matrix,
+                        );
                         let host = ChartText {
                             fonts: &fonts,
                             theme: &wb.theme,
@@ -1295,14 +1301,16 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                                     );
                                 }
                                 Frame::Picture(k) => {
-                                    if let Some(p) = wb.sheets[*i].pictures.get(k) {
-                                        crate::shapes::picture_effects(
+                                    if let Some(p) = wb.sheets[*i].pictures.get(k)
+                                        && crate::shapes::draw_with_effects(
                                             &mut painter,
                                             &shape_fonts,
                                             wb,
                                             p,
                                             drawer.picture_box(frame),
-                                        );
+                                        )
+                                    {
+                                        continue;
                                     }
                                     // Back to grid space, y down.
                                     let content = &mut painter.content;
@@ -1323,13 +1331,14 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
                                             s,
                                             p,
                                             fill,
-                                        );
+                                        )
                                     });
                                 }
                             }
                         }
                         content = painter.content;
                         chart_patterns.extend(painter.patterns);
+                        soft_masks.extend(painter.states);
                         content.restore_state();
                     }
                 }
@@ -1363,6 +1372,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             sheet_page += 1;
             let mut page_resources = resources.clone();
             page_resources.patterns.extend(chart_patterns);
+            page_resources.states = soft_masks;
             page_resources.xobjects = embedder.xobjects().to_vec();
             for &t in page_tiles.borrow().iter() {
                 let key = (t, page.height.to_bits());
@@ -1746,8 +1756,11 @@ impl PageDrawer<'_> {
     /// The block's grid space (`draw`'s transform), clipped from the
     /// margins' corner to the end of its cells, as Excel clips charts and
     /// shapes (`xlsx/probe-shapes`: the outline of a shape that ends on the
-    /// page's first column shows). Restore the state after.
-    fn enter_cells(&self, content: &mut Content) {
+    /// page's first column shows). Past the last cell of a sheet without a
+    /// print area (`whole`) the shapes end, but not their effects
+    /// (`xlsx/probe-effects`: a reflection four rows below them). Restore
+    /// the state after.
+    fn enter_cells(&self, content: &mut Content, whole: bool) {
         let b = self.block;
         let s = self.scale;
         let r = b.range;
@@ -1755,11 +1768,20 @@ impl PageDrawer<'_> {
         content.save_state();
         content.transform([s, 0.0, 0.0, s, b.origin.0, b.origin.1]);
         content.transform([1.0, 0.0, 0.0, -1.0, 0.0, 0.0]);
+        const BEYOND: f32 = 10_000.0;
+        let sizes = self.sizes;
+        let end = |last: u32, first: u32, count: usize| {
+            if whole && (last - first) as usize + 1 == count {
+                BEYOND
+            } else {
+                inset
+            }
+        };
         content.rect(
             -inset,
             -inset,
-            self.x(r.last.col + 1) + inset,
-            self.y(r.last.row + 1) + inset,
+            self.x(r.last.col + 1) + end(r.last.col, sizes.first_col, sizes.cols.len()),
+            self.y(r.last.row + 1) + end(r.last.row, sizes.first_row, sizes.rows.len()),
         );
         content.clip_nonzero();
         content.end_path();
