@@ -386,6 +386,11 @@ de gradiente.
 - EMF, WMF e SVG saem em vetor
   (`drawingml::metafile`, MEASUREMENTS "Metafiles"); a medir: EMF com
   bitmaps, recorte e mapeamentos além do anisotrópico, e o texto do SVG.
+- SVG, EMF e WMF soltos: `office_pdf::picture`. O SVG solto passa pela
+  `svg2pdf` (texto, gradientes, transparência, filtros), porque o leitor de
+  `drawingml` recusa o que não desenha: dentro de um documento há o PNG de
+  reserva do Office, num arquivo solto não. A página é nossa: a que a
+  `svg2pdf` 0.13 monta não leva a escala aos gradientes e padrões.
 
 - `satMod`, `hueOff` e `satOff` em `drawingml/src/color.rs` não foram medidos
   (`tint`/`shade`/`lumMod`/`lumOff` conferem com o Excel: docs/MEASUREMENTS.md).

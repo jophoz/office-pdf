@@ -13,6 +13,15 @@ docxide-pdf.workspace = true
 xlsx-pdf.workspace = true
 pptx-pdf.workspace = true
 chrono.workspace = true
+drawingml.workspace = true
+pdf-out.workspace = true
+# Whole SVG files; the reader in drawingml only covers the ones Office draws itself.
+svg2pdf = "0.13"
+# The version svg2pdf uses, not the one in pdf-out: puts its drawing on the page.
+svg-pdf-writer = { package = "pdf-writer", version = "0.12" }
+roxmltree.workspace = true
+log.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 zip.workspace = true

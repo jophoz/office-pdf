@@ -3,8 +3,13 @@
 //! (`crates/docx-pdf`), XLSX para o `xlsx-pdf` e PPTX
 //! para o `pptx-pdf`.
 //!
+//! Desenhos vetoriais soltos (SVG, EMF, WMF) têm o seu próprio caminho, em
+//! [`picture`].
+//!
 //! As fontes vêm de `OFFICE_PDF_FONTS` e `OFFICE_PDF_NO_FONT_CACHE` nos três
 //! formatos (para o DOCX, passadas ao docxide como `font_dirs`/`font_cache`).
+
+pub mod picture;
 
 use std::fmt;
 use std::io::Cursor;
@@ -30,6 +35,8 @@ pub enum Error {
     Docx(docxide_pdf::Error),
     Xlsx(xlsx_pdf::Error),
     Pptx(pptx_pdf::Error),
+    /// De um desenho solto ([`picture`]).
+    Picture(picture::Error),
     /// Um bug: o conversor do DOCX entrou em pânico com esta mensagem (os do
     /// XLSX e do PPTX devolvem [`xlsx_pdf::Error::Panic`] e
     /// [`pptx_pdf::Error::Panic`]).
@@ -44,6 +51,7 @@ impl fmt::Display for Error {
             Error::Docx(e) => e.fmt(f),
             Error::Xlsx(e) => e.fmt(f),
             Error::Pptx(e) => e.fmt(f),
+            Error::Picture(e) => e.fmt(f),
             Error::Panic(m) => write!(f, "the converter failed: {m}"),
         }
     }
@@ -72,6 +80,12 @@ impl From<xlsx_pdf::Error> for Error {
 impl From<pptx_pdf::Error> for Error {
     fn from(e: pptx_pdf::Error) -> Self {
         Self::Pptx(e)
+    }
+}
+
+impl From<picture::Error> for Error {
+    fn from(e: picture::Error) -> Self {
+        Self::Picture(e)
     }
 }
 

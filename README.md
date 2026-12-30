@@ -11,7 +11,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 
 | Crate | O que faz | Estado |
 |---|---|---|
-| `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor dos três formatos; CLI `office-pdf entrada [saída.pdf]`; a planilha sai na hora local | novo, 6 testes |
+| `office-pdf` | Entrada única: `detect` identifica DOCX, XLSX ou PPTX pela parte principal e `convert` chama o conversor dos três formatos; `picture`: um SVG (pela `svg2pdf`), EMF ou WMF solto vira um PDF de uma página, sem virar pixels; CLI `office-pdf entrada [saída.pdf]`; a planilha sai na hora local | novo, 12 testes |
 | `docx-pdf` | DOCX → PDF no estilo do export do Word, a partir do docxide-pdf; workspace próprio, veja o [CLAUDE.md](CLAUDE.md) | feito |
 | `opc` | Lê o ZIP do pacote: partes com limite de tamanho (proteção contra zip bomb), content types, relacionamentos; `guard` (pânico vira erro, prazo) e `xml` (atributos e filhos), usados pelos leitores | pronto |
 | `office-fonts` | Descoberta de fontes instaladas e das fontes de nuvem do Office (com cache), substituição no estilo do Office, métricas, kerning, medição, subsetting e embutimento no PDF; `eot`: fontes embutidas no PPTX (Embedded OpenType com MicroType Express) decodificadas em TrueType | nasceu do docxide, comum aos três formatos + `eot` e `metrics` próprios, 50 testes |
@@ -33,7 +33,7 @@ estão em [docs/REUSE_ANALYSIS.md](docs/REUSE_ANALYSIS.md).
 cargo build
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo run -p office-pdf -- planilha.xlsx         # ou .docx, .pptx; grava planilha.pdf
+cargo run -p office-pdf -- planilha.xlsx         # ou .docx, .pptx, .svg, .emf, .wmf; grava planilha.pdf
 cargo run -p smoke -- target/smoke.pdf [Fonte]   # padrão: Calibri
 ```
 

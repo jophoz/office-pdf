@@ -64,6 +64,24 @@ pub(crate) fn vector_size(data: &[u8]) -> Option<(ImageFormat, u32, u32)> {
     None
 }
 
+/// The size a metafile states, in points: the EMF frame (`rclFrame`, in
+/// hundredths of a millimetre), or for a WMF that of the EMF it carries or
+/// translates to (a placeable one states its units per inch). None when it
+/// is neither or states no size.
+pub fn stated_size(data: &[u8]) -> Option<(f32, f32)> {
+    let translated = wmf::is_wmf(data)
+        .then(|| wmf::embedded_emf(data).or_else(|| wmf::wmf_to_emf(data)))
+        .flatten();
+    let emf = translated.as_deref().unwrap_or(data);
+    emf::parse_header(emf)?;
+    let at = |offset| wmf::le_i32(emf, offset).map(i64::from);
+    let side = |from, to| {
+        let hundredths = at(to)? - at(from)?;
+        (hundredths > 0).then(|| hundredths as f32 * 72.0 / 2540.0)
+    };
+    Some((side(24, 32)?, side(28, 36)?))
+}
+
 /// The text an EMF draws, with its font: `(face, bold, italic, text)`, for
 /// registering those fonts before the picture is drawn.
 pub(crate) fn emf_text(data: &[u8]) -> Vec<(String, bool, bool, String)> {

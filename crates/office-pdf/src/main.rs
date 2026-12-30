@@ -1,4 +1,4 @@
-//! `office-pdf [opções] <entrada.docx|xlsx|pptx> [saída.pdf]`: converte pelo
+//! `office-pdf [opções] <entrada.docx|xlsx|pptx|svg|emf|wmf> [saída.pdf]`: converte pelo
 //! formato detectado; sem saída, troca a extensão da entrada por `.pdf`.
 //!
 //! Com `--timeout` e `--max-memory` serve de processo isolado para arquivos
@@ -12,8 +12,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-const USAGE: &str =
-    "uso: office-pdf [--timeout SEGUNDOS] [--max-memory MB] <entrada.docx|xlsx|pptx> [saída.pdf]";
+const USAGE: &str = "uso: office-pdf [--timeout SEGUNDOS] [--max-memory MB] <entrada.docx|xlsx|pptx|svg|emf|wmf> [saída.pdf]";
 
 /// O código de saída quando o `--timeout` acaba.
 const TIMED_OUT: i32 = 3;
@@ -134,6 +133,13 @@ fn parse(args: impl Iterator<Item = OsString>) -> Option<Args> {
     files.next().is_none().then_some(out)
 }
 
+/// Um SVG, EMF ou WMF no tamanho dele.
+fn picture_pdf(bytes: Vec<u8>) -> Result<Vec<u8>, office_pdf::picture::Error> {
+    let drawing = office_pdf::picture::Drawing::read(bytes)?;
+    let size = drawing.size();
+    drawing.into_pdf(size)
+}
+
 fn main() -> ExitCode {
     let Some(args) = parse(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
@@ -165,7 +171,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = office_pdf::convert(bytes);
+    let result = match office_pdf::picture::detect(&bytes) {
+        Some(_) => picture_pdf(bytes).map_err(|e| e.to_string()),
+        None => office_pdf::convert(bytes).map_err(|e| e.to_string()),
+    };
     if CONVERTED.swap(true, Ordering::AcqRel) {
         // O vigia já está encerrando o processo.
         loop {
