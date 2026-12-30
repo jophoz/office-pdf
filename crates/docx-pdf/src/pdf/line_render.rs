@@ -1452,7 +1452,10 @@ pub(super) fn render_paragraph_lines(
                 for (chunk_idx, chunk) in line.chunks.iter().enumerate() {
                     let x = chunk_abs_x(chunk_idx, chunk);
                     let chunk_color = accessor(chunk);
-                    if chunk_color == bg_color && bg_color.is_some() {
+                    // A tab between two highlighted words fills only with its
+                    // own highlight, which is a chunk of its own.
+                    let past_tab = line.tab_segments.contains(&chunk_idx) && x > bg_end_x + 0.05;
+                    if chunk_color == bg_color && bg_color.is_some() && !past_tab {
                         bg_end_x = x + chunk.width;
                         bg_fs = bg_fs.max(chunk.font_size);
                     } else {

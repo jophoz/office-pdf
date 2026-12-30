@@ -890,6 +890,41 @@ impl WordChunk {
         chunk
     }
 
+    /// The stretch a tab, or the spaces before one, leaves without glyphs:
+    /// a chunk only if `run` underlines, highlights or shades it.
+    fn formatted_gap(
+        run: &Run,
+        entry: &FontEntry,
+        font_size: f32,
+        underlined: bool,
+        x_offset: f32,
+        width: f32,
+    ) -> Option<Self> {
+        if !underlined && run.highlight.is_none() && run.shading.is_none() {
+            return None;
+        }
+        let gap = Self::tab_underline(
+            entry,
+            font_size,
+            run.underline_color.or(run.color),
+            run.underline_style,
+            run.border.clone(),
+            x_offset,
+            width,
+        );
+        let gap = Self {
+            underline: underlined,
+            highlight: run.highlight,
+            shading: run.shading,
+            ..gap
+        };
+        Some(if underlined {
+            gap.struck_like(run)
+        } else {
+            gap
+        })
+    }
+
     /// Decoration-only chunk: no glyphs, but the underline decoration pass
     /// draws a line spanning the chunk's width. Used for underlined tab gaps.
     fn tab_underline(
@@ -3711,6 +3746,12 @@ fn remap_starts(starts: &[usize], firsts: &[usize]) -> Vec<usize> {
     out
 }
 
+/// How close to a stop text counts as already there: rounding error, no more.
+/// Word tabs to a stop 0.02pt ahead (handels_messiah's "Psalm 69:20") and
+/// passes one 0.01pt behind (probe 2026-12-30, text ending at 60.01pt with
+/// the stop moved by a tenth of a point).
+const TAB_REACHED: f32 = 0.005;
+
 fn find_next_tab_stop(
     current_x: f32,
     tab_stops: &[TabStop],
@@ -3718,7 +3759,7 @@ fn find_next_tab_stop(
     default_tab_interval: f32,
 ) -> (TabStop, bool) {
     let abs_x = current_x + indent_left;
-    if let Some(s) = tab_stops.iter().find(|s| s.position > abs_x + 0.5) {
+    if let Some(s) = tab_stops.iter().find(|s| s.position > abs_x + TAB_REACHED) {
         return (s.clone(), true);
     }
     let interval = if default_tab_interval > 0.0 {
@@ -4085,20 +4126,13 @@ pub(super) fn build_tabbed_line(
             // A soft hyphen before the tab shows only if the tab wraps.
             let mut soft = soft_tail.take();
             state.current_x -= soft.unwrap_or(0.0);
-            // Trailing-space handling before a tab depends on whether an
-            // explicit tab stop applies:
-            // - An explicit stop AFTER current_x consumes the trailing spaces
-            //   (header/footer center+right pattern — the tab must snap to that
-            //   stop regardless of how wide the preceding whitespace is).
-            // - Otherwise we fall through to default tab stops; trailing spaces
-            //   advance the cursor so the tab can snap past them. This matters
-            //   for list paragraphs with long dot-leader trailing-space runs.
-            let abs_x_no_spaces = state.current_x + line_indent;
-            let has_explicit_after = tab_stops.iter().any(|s| s.position > abs_x_no_spaces + 0.5);
+            // The spaces before a tab always count: one that carries the text
+            // past a stop sends the tab to the next (Word probes 2026-12-30,
+            // left, centre, right and default stops alike in compat 12, 14
+            // and 15: 10 Courier letters end at 60pt and tab to a 65pt stop,
+            // with one space more to the stop after it).
             let text_end = state.current_x;
-            if !has_explicit_after {
-                state.current_x += pending_space_w;
-            }
+            state.current_x += pending_space_w;
             // A positional tab (w:ptab) resolves against the margin box with its own
             // alignment, bypassing the paragraph's tab stops. Left→box left, Center→box
             // center, Right→box right edge. This is what produces Word's left/center/right
@@ -4221,6 +4255,7 @@ pub(super) fn build_tabbed_line(
                     underline_line_end(line, cjk, &pending_spaces, text_end, pending_space_w);
                 }
                 soft = None;
+                pending_space_w = 0.0;
                 state.new_line();
                 state.tab_wrapped_line = true;
                 let (new_stop, new_target) = if ptab_align.is_some() {
@@ -4239,6 +4274,22 @@ pub(super) fn build_tabbed_line(
                 state.prev_alignment = Some(stop.alignment);
             }
             drop_soft_hyphen(&mut all_chunks, soft);
+            // Underlined, struck, highlighted and shaded spaces show it up to
+            // where the tab starts.
+            if pending_space_w > 0.0 {
+                let mut x = text_end;
+                for sp in &pending_spaces {
+                    all_chunks.extend(WordChunk::formatted_gap(
+                        sp.run,
+                        sp.entry,
+                        sp.font_size,
+                        underlines_space(sp.run),
+                        x,
+                        sp.width,
+                    ));
+                    x += sp.width;
+                }
+            }
             pending_space_w = 0.0;
             if stop.alignment != TabAlignment::Left {
                 state.line_reach = state.line_reach.max(effective_tab_target);
@@ -4265,9 +4316,11 @@ pub(super) fn build_tabbed_line(
 
             // Tab runs with `<w:u>` render the tab gap as an underlined line
             // (Word pattern for signature/HR lines). Emit a decoration-only
-            // chunk so the underline decoration pass picks it up.
+            // chunk so the underline decoration pass picks it up. A tab's own
+            // highlight and shading fill its gap too, whatever its neighbours
+            // have (Word probe 2026-12-30).
             if let Some(tab_run) = tab_run_before
-                && tab_run.underline
+                && (tab_run.underline || tab_run.highlight.is_some() || tab_run.shading.is_some())
                 && seg_start > state.current_x + 0.01
             {
                 // A tab alone on its line, only tabs and spaces up to
@@ -4296,12 +4349,11 @@ pub(super) fn build_tabbed_line(
                 let key = font_key_buf(font_run, &mut key_buf);
                 let entry = seen_fonts.get(key).expect("font registered");
                 let eff_fs = effective_font_size(tab_run, entry).max(font_run.font_size);
-                all_chunks.push(WordChunk::tab_underline(
+                all_chunks.extend(WordChunk::formatted_gap(
+                    tab_run,
                     entry,
                     eff_fs,
-                    tab_run.underline_color.or(tab_run.color),
-                    tab_run.underline_style,
-                    tab_run.border.clone(),
+                    tab_run.underline,
                     state.current_x,
                     seg_start - state.current_x,
                 ));
@@ -5875,6 +5927,69 @@ mod tests {
             .map(|s| (s.x_offset, s.width))
             .collect();
         assert_eq!(trail, [(20.0, 15.0)]);
+    }
+
+    /// Word probes 2026-12-30: spaces before a tab count toward the stop it
+    /// goes to, and a gap shows only its own run's highlight.
+    #[test]
+    fn spaces_before_a_tab_can_carry_it_past_a_stop() {
+        let green = Some([0, 255, 0]);
+        let run = |text: &str, highlight: Option<[u8; 3]>, is_tab: bool| Run {
+            text: text.to_string(),
+            highlight,
+            is_tab,
+            ..make_run(10.0, VertAlign::Baseline, false)
+        };
+        let stop = |position: f32| TabStop {
+            position,
+            alignment: TabAlignment::Left,
+            leader: None,
+        };
+        let mut fonts = HashMap::new();
+        fonts.insert("Arial".to_string(), FontEntry::stub());
+        // Every glyph is 5pt: "aaaa" ends at 20pt, before the 20.1pt stop.
+        let chunks = |text: &str, spaces, tab| {
+            build_tabbed_line(
+                &[
+                    run(text, spaces, false),
+                    run("", tab, true),
+                    run("b", green, false),
+                ],
+                &fonts,
+                &[stop(20.1), stop(60.0)],
+                0.0,
+                200.0,
+                0.0,
+                0.0,
+                &HashMap::new(),
+                &HashMap::new(),
+                36.0,
+                &[],
+                15,
+                plain_layout(false),
+            )
+            .remove(0)
+            .chunks
+            .into_iter()
+            .map(|c| (c.x_offset, c.width, c.highlight))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            chunks("aaaa", None, None),
+            [(0.0, 20.0, None), (20.1, 5.0, green)]
+        );
+        assert_eq!(
+            chunks("aaaa ", None, None),
+            [(0.0, 20.0, None), (60.0, 5.0, green)]
+        );
+        assert_eq!(
+            chunks("aaaa ", green, None),
+            [(0.0, 20.0, green), (20.0, 5.0, green), (60.0, 5.0, green)]
+        );
+        assert_eq!(
+            chunks("aaaa ", None, green),
+            [(0.0, 20.0, None), (25.0, 35.0, green), (60.0, 5.0, green)]
+        );
     }
 
     #[test]

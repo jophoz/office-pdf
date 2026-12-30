@@ -226,6 +226,8 @@ impl Run {
             underline: self.underline,
             underline_style: self.underline_style,
             color: self.color,
+            highlight: self.highlight,
+            shading: self.shading,
             ..self.minimal_run()
         }
     }

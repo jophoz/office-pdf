@@ -29,6 +29,7 @@ em [LICENSE](LICENSE). O docxide-pdf não tem arquivo `NOTICE`.
 | `pdf/emf.rs`, `pdf/svg.rs` | removidos: usa `emf_to_form_xobject` e `svg_to_form_xobject` de `crates/drawingml` |
 | vários em `docx/` e `pdf/` | avisos do clippy corrigidos, sem mudar o resultado |
 | `pdf/{charts,color,images,layout,mod,page_builder,paragraph,table_layout}.rs` | espessura de linha nunca negativa; tetos de memória em efeitos, PNG e linhas ao lado de flutuantes; gradiente com menos de duas paradas; prazo conferido |
+| `pdf/layout.rs`, `pdf/line_render.rs`, `docx/runs.rs` | tabulações: os espaços antes dela sempre contam para a parada, a folga até a parada caiu de 0,5 para 0,005 pt, e o realce e o sombreado são os da própria tabulação (e dos espaços antes dela) |
 
 ## Arquivos copiados para as crates compartilhadas
 
