@@ -12,8 +12,8 @@ use std::io::Write as _;
 
 const OBJECTS_PER_STREAM: usize = 256;
 
-pub fn pack(pdf: Vec<u8>) -> Vec<u8> {
-    try_pack(&pdf).unwrap_or(pdf)
+pub fn pack(pdf: Vec<u8>, compress: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+    try_pack(&pdf, compress).unwrap_or(pdf)
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -29,7 +29,7 @@ fn leading_int(s: &[u8]) -> Option<usize> {
     std::str::from_utf8(&s[..digits]).ok()?.parse().ok()
 }
 
-fn try_pack(pdf: &[u8]) -> Option<Vec<u8>> {
+fn try_pack(pdf: &[u8], compress: impl Fn(&[u8]) -> Vec<u8>) -> Option<Vec<u8>> {
     let startxref = rfind(pdf, b"startxref\n")?;
     let xref_at = leading_int(&pdf[startxref + 10..])?;
     let xref = pdf.get(xref_at..startxref)?;
@@ -92,7 +92,7 @@ fn try_pack(pdf: &[u8]) -> Option<Vec<u8>> {
         let mut plain = index;
         let first = plain.len();
         plain.extend_from_slice(&data);
-        let compressed = crate::deflate(&plain, 9);
+        let compressed = compress(&plain);
         xref_rows.push((1, out.len(), 0));
         let _ = write!(
             out,
@@ -114,7 +114,7 @@ fn try_pack(pdf: &[u8]) -> Option<Vec<u8>> {
         rows.extend_from_slice(&u32::try_from(a).ok()?.to_be_bytes());
         rows.extend_from_slice(&u16::try_from(b).ok()?.to_be_bytes());
     }
-    let compressed = crate::deflate(&rows, 9);
+    let compressed = compress(&rows);
     // Keep the trailer's own keys (Root, Info, ID) minus the old /Size.
     let trailer = std::str::from_utf8(&trailer[..rfind(trailer, b">>")?]).ok()?;
     let keys: String = trailer
@@ -151,7 +151,7 @@ mod tests {
             .contents(Ref::new(4));
         pdf.stream(Ref::new(4), b"0 0 10 10 re f");
         pdf.struct_element(Ref::new(6)).custom_kind(Name(b"P"));
-        let packed = pack(pdf.finish());
+        let packed = pack(pdf.finish(), |b| crate::deflate(b, 9));
         let text = String::from_utf8_lossy(&packed);
         assert!(
             text.contains("/Type /ObjStm /N 4"),

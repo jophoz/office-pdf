@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
-use crate::display::StructType;
 use crate::model::{Footnote, LineSpacing, Paragraph, Run};
+use pdf_out::display::StructType;
 
 use super::RenderContext;
 use super::color::stroke_segment;

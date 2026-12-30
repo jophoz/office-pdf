@@ -315,7 +315,7 @@ impl DocumentWriter {
         info.producer(TextStr(PRODUCER));
         info.finish();
 
-        crate::objstm::pack(self.pdf.finish())
+        crate::objstm::pack(self.pdf.finish(), |b| crate::deflate(b, 9))
     }
 }
 

@@ -1,5 +1,5 @@
 //! What the canvas recorded (`canvas::Rec`), turned into the document's
-//! display list (`crate::display`): text codes become glyphs of the fonts
+//! display list (`pdf_out::display`): text codes become glyphs of the fonts
 //! they were written with, XObject names become pictures and forms, links
 //! get their targets.
 
@@ -7,18 +7,18 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::display::{
+use crate::fonts::FontEntry;
+use crate::model::Document;
+use pdf_out::display::{
     ArtifactKind, Document as DisplayDocument, FillRule, Font, FontSource, Glyph, GlyphId,
     GradientStop, Info, Item, LinearGradient, Link, LinkTarget, Mark, Matrix, OutlineEntry, Page,
     Paint, Path, RadialGradient, Segment, Structure, TextRun, TextStroke, Unsupported,
 };
-use crate::fonts::FontEntry;
-use crate::model::Document;
 
 use super::GradientSpec;
-use super::canvas::{Captured, IDENTITY, Rec, RecPaint, RecText, TjItem, concat, translate};
 use super::layout::LinkAnnotation;
 use super::shape_path::Flatten;
+use pdf_out::canvas::{Captured, IDENTITY, Rec, RecPaint, RecText, TjItem, concat, translate};
 
 /// Forms drawn inside forms deeper than this are left out.
 const MAX_FORM_DEPTH: usize = 8;
@@ -417,7 +417,7 @@ impl<'a> Builder<'a> {
     /// Text painted with a pattern (gradient text) is drawn black.
     fn text_paint(&mut self, paint: RecPaint) -> Paint {
         self.paint(paint).unwrap_or(Paint {
-            color: crate::display::Color::Gray(0.0),
+            color: pdf_out::display::Color::Gray(0.0),
             alpha: 1.0,
         })
     }
@@ -628,7 +628,7 @@ impl Outlines {
     }
 
     fn text(&mut self, run: &TextRun, ctm: Matrix) {
-        use crate::display::TextMode;
+        use pdf_out::display::TextMode;
         let grow = match run.mode {
             TextMode::Fill => 0.0,
             TextMode::FillStroke => run.stroke.width / 2.0,
@@ -664,8 +664,8 @@ impl Outlines {
         }
         let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         let color = match paint.color {
-            crate::display::Color::Gray(g) => [byte(g); 3],
-            crate::display::Color::Rgb(r, g, b) => [byte(r), byte(g), byte(b)],
+            pdf_out::display::Color::Gray(g) => [byte(g); 3],
+            pdf_out::display::Color::Rgb(r, g, b) => [byte(r), byte(g), byte(b)],
         };
         match self.layers.last_mut() {
             Some(last) if last.color == color && last.alpha == paint.alpha && last.grow == grow => {
@@ -729,7 +729,7 @@ impl<F: Fn(f32, f32) -> (f32, f32)> ttf_parser::OutlineBuilder for Flatten<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::StructType;
+    use pdf_out::display::StructType;
 
     #[test]
     fn decodes_winansi_with_standard_widths() {
@@ -758,14 +758,14 @@ mod tests {
                 text_object: 0,
                 char_spacing: 0.0,
                 horizontal_scaling: 1.0,
-                mode: crate::display::TextMode::Fill,
+                mode: pdf_out::display::TextMode::Fill,
                 fill: RecPaint::Solid(Paint {
-                    color: crate::display::Color::Gray(0.0),
+                    color: pdf_out::display::Color::Gray(0.0),
                     alpha: 1.0,
                 }),
                 stroke: (
                     RecPaint::Solid(Paint {
-                        color: crate::display::Color::Gray(0.0),
+                        color: pdf_out::display::Color::Gray(0.0),
                         alpha: 1.0,
                     }),
                     1.0,
@@ -787,7 +787,7 @@ mod tests {
             path: Path(vec![Segment::Rect(0.0, 0.0, 1.0, 1.0)]),
             fill_rule: FillRule::NonZero,
             paint: RecPaint::Solid(Paint {
-                color: crate::display::Color::Gray(0.0),
+                color: pdf_out::display::Color::Gray(0.0),
                 alpha: 1.0,
             }),
         }

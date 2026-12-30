@@ -1,6 +1,6 @@
 //! 3-D charts: the oblique and perspective projections, 3-D bars and ribbons.
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::model::{BarGrouping, BarShape, Chart, ChartType, View3D};
 

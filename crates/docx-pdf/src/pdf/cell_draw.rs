@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::{Name, Str};
 
 use crate::fonts::FontEntry;

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use super::canvas::Content;
-use crate::display::StructType;
+use pdf_out::canvas::Content;
+use pdf_out::display::StructType;
 use pdf_writer::Rect;
 
 use super::layout::WordChunk;

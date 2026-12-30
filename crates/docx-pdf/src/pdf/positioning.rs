@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::model::{
     ArrowEnd, ConnectorShape, ConnectorType, FloatingImage, HRelativeFrom, HorizontalPosition,

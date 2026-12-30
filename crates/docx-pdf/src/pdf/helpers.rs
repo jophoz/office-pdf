@@ -1,4 +1,4 @@
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::model::{
     Alignment, HorizontalRule, LineSpacing, Paragraph, ParagraphBorder, ParagraphBorders,

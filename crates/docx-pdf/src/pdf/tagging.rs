@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::types::{ListNumbering, TableHeaderScope};
 use pdf_writer::writers::StructTreeRoot;
 use pdf_writer::{Name, Pdf, Ref, Str, TextStr};
 
-use crate::display::{self, StructType};
 use crate::model::ListItem;
+use pdf_out::display::{self, StructType};
 
 pub(super) const ROOT: usize = 0;
 

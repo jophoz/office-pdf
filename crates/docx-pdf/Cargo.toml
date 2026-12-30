@@ -32,6 +32,8 @@ cli = ["clap", "env_logger"]
 [dependencies]
 # Shapes and metafiles, shared with the XLSX and PPTX converters.
 drawingml = { path = "../drawingml" }
+# Content streams, their recording and object streams, shared too.
+pdf-out = { path = "../pdf-out" }
 zip = { version = "9.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 roxmltree = "0.21"
 pdf-writer = "0.14"

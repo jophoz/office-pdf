@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::canvas::{Content, TjItem};
+use pdf_out::canvas::{Content, TjItem};
 use pdf_writer::{Name, Pdf, Rect, Ref};
 
 use super::color::{fill_rgb, stroke_rgb};
@@ -161,7 +161,7 @@ pub(super) fn emf_to_form_xobject(
     });
 
     let form_ref = alloc();
-    super::canvas::capture_form(
+    pdf_out::canvas::capture_form(
         form_ref,
         [0.0, 0.0, 1.0, 1.0],
         t.content.take_recording(),

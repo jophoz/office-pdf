@@ -1,4 +1,4 @@
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::model::{BorderStyle, ParagraphBorder};
 
@@ -26,7 +26,9 @@ pub(super) fn set_fill_and_stroke_alpha(
 ) {
     let key = (alpha * 100.0).round().clamp(0.0, 100.0) as u8 | super::assembly::STROKE_TOO;
     alpha_states.insert(key);
-    content.set_ext_g_state(&super::assembly::alpha_state_name(key));
+    content.set_state(pdf_writer::Name(
+        super::assembly::alpha_state_name(key).as_bytes(),
+    ));
 }
 
 /// Set stroke color from an RGB byte array.

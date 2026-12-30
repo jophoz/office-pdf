@@ -1,6 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::fonts::FontEntry;
 use crate::model::{InlineChart, LegendPosition, View3D};

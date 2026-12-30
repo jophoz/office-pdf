@@ -6,9 +6,9 @@ use std::sync::Arc;
 use crate::docx::{CmykUse, decode_cmyk_jpeg};
 use crate::fonts::FontEntry;
 
-use super::canvas::{self, Content};
 use super::color::{Raster, ShapeLook, ShapeText};
-use crate::display::{Image, ImageColorSpace, ImageFilter};
+use pdf_out::canvas::{self, Content};
+use pdf_out::display::{Image, ImageColorSpace, ImageFilter};
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref};
 
 use crate::model::{

@@ -1,4 +1,4 @@
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::fonts::FontEntry;
 use crate::model::MarkerSymbol;

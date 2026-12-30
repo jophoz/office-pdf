@@ -320,6 +320,7 @@ dependencies = [
  "memmap2",
  "miniz_oxide 0.8.9",
  "moxcms 0.7.11",
+ "pdf-out",
  "pdf-writer",
  "png",
  "roxmltree",

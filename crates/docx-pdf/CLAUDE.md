@@ -96,12 +96,15 @@ src/
                  charts_format.rs / charts_radial.rs / charts_ex.rs / chart_legend.rs, smartart.rs,
                  wordart.rs, bidi.rs, comments.rs (comment pane), fonts.rs (per-document font set),
                  tagging.rs (PDF/UA structure tree), assembly.rs (pages, borders, document objects),
-                 objstm.rs (object streams), color.rs, helpers.rs (border geometry), bookmarks.rs
+                 color.rs, helpers.rs (border geometry), bookmarks.rs
                  (where bookmarked paragraphs were laid out, for `Conversion::bookmarks`)
   fonts/       — mod.rs (FontEntry, metrics, font keys), resolve.rs (resolution, substitution, fallback,
                  registration), discovery.rs (cross-platform search), cache.rs (TSV index cache), embed.rs
                  (subsetting, kern/GPOS, line metrics), encoding.rs (WinAnsi), memory.rs (fonts supplied with
                  `ConvertOptions::font`), missing.rs (`Conversion::missing_fonts`)
+Shared with the XLSX and PPTX converters, in ../pdf-out:
+  canvas.rs (content streams that also record what they draw), display.rs (the display list),
+  objstm.rs (object streams)
 Shared with the XLSX and PPTX converters, in ../drawingml:
   geometry/ (OOXML preset shapes, whose definitions.rs tools/src/bin/generate_shapes.rs writes, text
   warps, guide formulas, path evaluation), geometry_xml.rs (prstGeom/custGeom), metafile/ (EMF, WMF, SVG)

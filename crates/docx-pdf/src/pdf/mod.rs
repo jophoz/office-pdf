@@ -2,7 +2,6 @@ mod assembly;
 mod bands;
 mod bidi;
 pub(crate) mod bookmarks;
-pub(crate) mod canvas;
 mod cell_draw;
 mod chart_legend;
 mod charts;
@@ -28,7 +27,6 @@ mod line_render;
 mod line_sizing;
 mod link_tagger;
 mod list_label;
-mod objstm;
 mod page_builder;
 mod paragraph;
 mod positioning;
@@ -46,11 +44,10 @@ mod wordart;
 
 use std::collections::{HashMap, HashSet};
 
-use canvas::Content;
+use pdf_out::canvas::{self, Content};
 use pdf_writer::{Name, Pdf, Ref};
 
 use crate::ConvertOptions;
-use crate::display::StructType;
 use crate::error::Error;
 use crate::fonts::FontEntry;
 use crate::model::{
@@ -58,6 +55,7 @@ use crate::model::{
     Paragraph, ParagraphBorder, Run, SectionBreakType, SectionProperties, ShapeFill, ShapeGeometry,
     VRelativeFrom, VerticalPosition, WrapText, WrapType,
 };
+use pdf_out::display::StructType;
 
 use crate::fonts::font_key;
 use assembly::{HeadingEntry, assemble_pdf_pages};
@@ -2535,7 +2533,7 @@ fn render_pass(
         total: numpages,
     };
     Ok((
-        objstm::pack(pdf.finish()),
+        pdf_out::objstm::pack(pdf.finish(), |b| crate::compression::zlib(b, 9)),
         page_fields,
         valign_offsets,
         moved_refs,

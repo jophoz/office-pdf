@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::{Name, Str};
 
 use crate::fonts::{FontEntry, to_winansi_bytes};

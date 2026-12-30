@@ -809,6 +809,7 @@ impl Reader<'_> {
                 }
                 Rec::Text(run) => self.text(run, ctm, &clips),
                 Rec::XObject(name) => self.picture(name, ctm, &clips),
+                Rec::BeginMarked(_) | Rec::BeginTagged { .. } | Rec::EndMarked => {}
             }
         }
     }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref, Str, TextStr};
 
 use crate::fonts::FontEntry;
@@ -377,7 +377,7 @@ pub(super) fn assemble_pdf_pages(
             })
             .collect();
 
-    let recording = super::canvas::recording();
+    let recording = pdf_out::canvas::recording();
     let mut recorded_pages: Vec<RecordedPage> = Vec::new();
     let mut all_deferred_shapes = all_deferred_shapes.into_iter();
     let mut all_behind_shapes = all_behind_shapes.into_iter();
@@ -724,7 +724,7 @@ pub(super) fn assemble_pdf_pages(
     }
 
     if recording {
-        super::canvas::with_session(|session| {
+        pdf_out::canvas::with_session(|session| {
             let mut builder =
                 display_list::Builder::new(seen_fonts, image_xobjects, &session.xobjects);
             for (i, page) in recorded_pages.into_iter().enumerate() {
@@ -749,7 +749,7 @@ pub(super) fn assemble_pdf_pages(
             let structure = (!tags.is_empty()).then(|| tags.describe(&tagged_links));
             let outline = heading_entries
                 .iter()
-                .map(|entry| crate::display::OutlineEntry {
+                .map(|entry| pdf_out::display::OutlineEntry {
                     level: entry.level,
                     title: entry.title.clone(),
                     page: entry.page_idx,

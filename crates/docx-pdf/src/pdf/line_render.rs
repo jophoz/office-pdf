@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::canvas::{Content, TjItem};
 use super::helpers::text_align_offset;
+use pdf_out::canvas::{Content, TjItem};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Buf, Name, Primitive, Rect, Str};
 

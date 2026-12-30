@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::fonts::FontEntry;
 
-use super::canvas::Content;
-use crate::display::StructType;
+use pdf_out::canvas::Content;
+use pdf_out::display::StructType;
 
 use crate::model::{
     EmbeddedImage, ImageReflection, LabelSuffix, LineSpacing, Paragraph, Run, SectionProperties,

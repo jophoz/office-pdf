@@ -1,6 +1,6 @@
 //! Preset and custom shape outlines as PDF paths, and pictures clipped to them.
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 
 use crate::model::{PictureOutline, ShapeGeometry};
 use drawingml::geometry::{self, ResolvedCommand};

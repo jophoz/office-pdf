@@ -16,7 +16,6 @@
 #![warn(missing_docs)]
 
 mod compression;
-pub mod display;
 mod docx;
 mod error;
 mod fast_hash;
@@ -30,6 +29,7 @@ pub use compression::Compression;
 pub use error::Error;
 pub use fonts::missing::MissingFont;
 pub use pdf::bookmarks::BookmarkPosition;
+pub use pdf_out::display;
 
 use fonts::missing::take_missing_fonts;
 use pdf::bookmarks::take_bookmark_positions;
@@ -208,7 +208,7 @@ fn convert_here(docx: &[u8], options: &ConvertOptions) -> Result<Conversion, Err
     take_missing_fonts();
     let _fonts = fonts::memory::install(&options.fonts);
     let _compression = compression::scoped(options.compression);
-    let recording = options.display_list.then(pdf::canvas::Recording::start);
+    let recording = options.display_list.then(pdf_out::canvas::Recording::start);
     let pdf = docx::parse_bytes(docx, options.revisions)
         .and_then(|mut doc| pdf::render(&mut doc, options));
     let bookmarks = take_bookmark_positions();

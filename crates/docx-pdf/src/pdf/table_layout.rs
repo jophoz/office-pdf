@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use crate::display::StructType;
 use crate::fonts::{FontEntry, font_key_buf};
+use pdf_out::display::StructType;
 
 use crate::model::{
     Alignment, Block, CellMargins, HorizontalPosition, Table, TextDirection, VMerge,

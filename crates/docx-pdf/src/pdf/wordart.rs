@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Name, Str};
 
@@ -702,7 +702,7 @@ fn render_warped(
                 [env_x as f32, rect.top - rect.h, env_w as f32, rect.h],
             );
             if opacity.is_some() {
-                content.set_ext_g_state(&format!("{name}m"));
+                content.set_state(pdf_writer::Name(format!("{name}m").as_bytes()));
             }
             set_fill_pattern(content, &name);
         }

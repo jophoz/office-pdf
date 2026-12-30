@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::canvas::Content;
+use pdf_out::canvas::Content;
 use pdf_writer::{Name, Str};
 
 use crate::fonts::{FontEntry, font_key, font_key_for};
