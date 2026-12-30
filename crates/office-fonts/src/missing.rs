@@ -27,12 +27,12 @@ thread_local! {
 }
 
 /// Drain this thread's missing fonts.
-pub(crate) fn take_missing_fonts() -> Vec<MissingFont> {
+pub fn take_missing_fonts() -> Vec<MissingFont> {
     MISSING.with_borrow_mut(std::mem::take)
 }
 
 /// Every render pass resolves the fonts again, so each font is kept once.
-pub(crate) fn record(font: &MissingFont) {
+pub fn record(font: &MissingFont) {
     MISSING.with_borrow_mut(|missing| {
         if !missing.iter().any(|m| {
             m.bold == font.bold
@@ -48,8 +48,8 @@ pub(crate) fn record(font: &MissingFont) {
 mod tests {
     use super::*;
     use crate::fast_hash::FastSet;
-    use crate::fonts::{EmbeddedFonts, FontContext, FontFiles, FontIndex, register_font};
-    use crate::model::FontTable;
+    use crate::table::FontTable;
+    use crate::{EmbeddedFonts, FontContext, FontFiles, FontIndex, register_font};
     use pdf_writer::{Pdf, Ref};
 
     #[test]
@@ -62,6 +62,8 @@ mod tests {
             font_table: &FontTable::new(),
             used_chars: &FastSet::default(),
             word_text: true,
+            rules: crate::Rules::Word,
+            compress: |data, level| pdf_out::deflate(data, level.into()),
             extra_glyphs: None,
             ligature_text: "",
             figure_text: &[],
@@ -75,7 +77,7 @@ mod tests {
                 next += 1;
                 Ref::new(next)
             };
-            register_font(
+            register_font::<()>(
                 &mut Pdf::new(),
                 name,
                 bold,

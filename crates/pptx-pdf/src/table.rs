@@ -17,6 +17,7 @@
 //!   after them, laid out as in a shape ([`crate::text`]) in the cell less
 //!   its margins.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::HashSet;
 
 use drawingml::ShapeGeometry;
@@ -75,7 +76,7 @@ pub(crate) fn prepare<'t>(
 
 impl Prepared<'_> {
     /// The fonts and characters the cells draw with.
-    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut HashSet<char>) {
+    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut FastSet<char>) {
         for t in &self.texts {
             t.collect(keys, chars);
         }

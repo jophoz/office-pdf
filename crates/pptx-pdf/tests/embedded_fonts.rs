@@ -91,7 +91,7 @@ fn the_embedded_faces_decode_to_fonts_with_the_slide_text() {
             face.outline_glyph(gid, &mut pen);
             assert!(pen.0 > 2, "{family} {c}: {} commands", pen.0);
         }
-        let measured = office_fonts::metrics::data_line_split(&ttf, 0).unwrap();
+        let measured = office_fonts::metrics::line_split(&face).unwrap();
         assert!((measured - split).abs() < 1e-4, "{family}: {measured}");
     }
 }

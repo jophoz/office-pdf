@@ -1,21 +1,22 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Filter, Name, Pdf, Rect, Ref, Str};
 use ttf_parser::Face;
-use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+use ttf_parser::gpos::{MarkToBaseAdjustment, PairAdjustment, PositioningSubtable};
 
-use super::encoding::winansi_to_char;
-use super::{CodeGlyph, FontContext, FontMetrics, FontRefs};
+use super::{CodeGlyph, FontContext, FontMetrics, FontRefs, Rules};
+use crate::encoding::winansi_to_char;
+use crate::fast_hash::{FastMap, FastSet};
 
-pub(super) fn embed_truetype(
+pub fn embed_truetype(
     pdf: &mut Pdf,
     refs: FontRefs,
     font_name: &str,
     font_data: &[u8],
     face_index: u32,
     ctx: &FontContext,
-    alloc: &mut impl FnMut() -> Ref,
+    alloc: &mut dyn FnMut() -> Ref,
 ) -> Option<FontMetrics> {
     let used_chars = ctx.used_chars;
     let face = Face::parse(font_data, face_index).ok()?;
@@ -52,30 +53,187 @@ pub(super) fn embed_truetype(
         .collect();
 
     let mut remapper = subsetter::GlyphRemapper::new();
-    let mut char_to_gid = HashMap::with_capacity(used_chars.len());
-    let mut char_widths_1000 = HashMap::with_capacity(used_chars.len());
-    let mut char_ink_1000 = HashMap::with_capacity(used_chars.len());
+    let mut char_to_gid = FastMap::with_capacity_and_hasher(used_chars.len(), Default::default());
+    let mut char_widths_1000 =
+        FastMap::with_capacity_and_hasher(used_chars.len(), Default::default());
+    let mut char_ink_1000 = FastMap::with_capacity_and_hasher(used_chars.len(), Default::default());
     // The font file's own glyph id of each character, for `FontMetrics::code_glyphs`.
-    let mut char_glyph = HashMap::with_capacity(used_chars.len());
+    let mut char_glyph = FastMap::with_capacity_and_hasher(used_chars.len(), Default::default());
 
     // HashSet order differs per process, and the remapper numbers glyphs in visit order:
     // sorting keeps the subset, and so the PDF bytes, the same from run to run.
-    let mut chars: Vec<char> = used_chars.iter().copied().collect();
+    let mut chars: Vec<char> = used_chars
+        .iter()
+        .copied()
+        .filter(|&c| ctx.rules.draws(c))
+        .collect();
     chars.sort_unstable();
-    for ch in chars {
-        let gid = resolve_glyph(&face, ch);
-        if let Some(gid) = gid {
-            let new_gid = remapper.remap(gid.0);
-            char_to_gid.insert(ch, new_gid);
+    // A macro, not a closure: the ligature pass reads `char_glyph` between
+    // registrations.
+    macro_rules! register {
+        ($ch:expr, $gid:expr) => {{
+            let (ch, gid) = ($ch, $gid);
+            char_to_gid.insert(ch, remapper.remap(gid.0));
             char_glyph.insert(ch, gid.0);
             char_widths_1000.insert(ch, advance_1000(gid));
             if let Some(r) = face.glyph_bounding_box(gid) {
                 char_ink_1000.insert(ch, (to_1000(r.y_max as f32), to_1000(-r.y_min as f32)));
             }
+        }};
+    }
+    let mut lacking = FastSet::default();
+    let mut space_advances_1000 = FastMap::default();
+    for ch in chars {
+        // Word draws an en or em space the font has as its space glyph,
+        // advancing the en or em dash's width (en-space probes 2026-12-18:
+        // Tahoma 0.546 and 0.909 em, Tahoma Bold 0.637, Calibri 0.498 and
+        // 0.905, Arial 0.556 and 1.0, where hmtx says 0.5 and 1.0).
+        let dash = match ch {
+            _ if ctx.rules == Rules::Office => None,
+            '\u{2002}' => Some('\u{2013}'),
+            '\u{2003}' => Some('\u{2014}'),
+            _ => None,
+        };
+        if let Some(dash) = dash
+            && face.glyph_index(ch).is_some()
+            && let (Some(space), Some(dash)) = (face.glyph_index(' '), face.glyph_index(dash))
+        {
+            register!(ch, space);
+            space_advances_1000.insert(ch, advance_1000(dash));
+            continue;
+        }
+        match resolve_glyph(&face, ch) {
+            Some(gid) => register!(ch, gid),
+            None => {
+                lacking.insert(ch);
+            }
         }
     }
+    // A character no face has draws this face's .notdef, as in Word's PDFs,
+    // through a code of its own that the CIDToGIDMap sends to glyph 0 and
+    // ToUnicode reads as the character: emilia_romagna's Symbol U+F095 boxes,
+    // which stand for the form's checkboxes. Kept out of `char_to_gid`, so
+    // the per-character fallback still sees the face lacks it.
+    let mut notdef_chars: Vec<char> = if lacking.is_empty() || ctx.rules == Rules::Office {
+        Vec::new()
+    } else {
+        super::resolve::unrescuable(&lacking, ctx.font_index)
+            .into_iter()
+            .collect()
+    };
+    notdef_chars.sort_unstable();
+    for &ch in &notdef_chars {
+        let notdef = ttf_parser::GlyphId(0);
+        char_to_gid.insert(ch, remapper.remap(notdef.0));
+        char_glyph.insert(ch, notdef.0);
+        char_widths_1000.insert(ch, advance_1000(notdef));
+    }
 
-    let mut gid_remap = HashMap::new();
+    // Each ligature the ligated runs hold becomes a stand-in character with
+    // the ligature glyph's id, advance and ink (`FontEntry::ligate`).
+    let mut ligature_glyphs: Vec<(char, String, ttf_parser::GlyphId)> = Vec::new();
+    let mut stand_ins = (super::LIGATURE_STAND_INS..)
+        .filter_map(char::from_u32)
+        .filter(|c| !used_chars.contains(c));
+    if !ctx.ligature_text.is_empty() {
+        let table = super::ligature_table(standard_ligatures(&face, used_chars).into_iter());
+        let mut found: BTreeMap<&str, ttf_parser::GlyphId> = BTreeMap::new();
+        let text = ctx.ligature_text;
+        let mut i = 0;
+        while let Some(ch) = text[i..].chars().next() {
+            match super::ligature_at(&table, &text[i..]) {
+                Some((letters, gid)) => {
+                    found.entry(letters).or_insert(*gid);
+                    i += letters.len();
+                }
+                None => i += ch.len_utf8(),
+            }
+        }
+        for (letters, gid) in found {
+            // ponytail: a ligature whose glyph the text also uses as a
+            // character (U+FB01 beside "fi") would share its code and read as
+            // that character; it stays unligated instead of getting a code of
+            // its own.
+            if char_glyph.values().any(|&g| g == gid.0) {
+                continue;
+            }
+            let Some(stand_in) = stand_ins.next() else {
+                break;
+            };
+            register!(stand_in, gid);
+            ligature_glyphs.push((stand_in, letters.to_string(), gid));
+        }
+    }
+    // Each letter and combining mark the composition text holds that the font
+    // has a precomposed glyph for becomes a stand-in the same way
+    // (`FontEntry::compose`).
+    let mut composition_glyphs: Vec<(char, String, ttf_parser::GlyphId)> = Vec::new();
+    let mut compositions: BTreeMap<String, ttf_parser::GlyphId> = BTreeMap::new();
+    let mut prev = '\n';
+    for ch in ctx.composition_text.chars() {
+        if super::composition::is_combining_mark(ch)
+            && let Some(composed) = super::composition::compose(prev, ch)
+            && let Some(gid) = face.glyph_index(composed)
+        {
+            compositions.entry(format!("{prev}{ch}")).or_insert(gid);
+        }
+        prev = ch;
+    }
+    for (letters, gid) in compositions {
+        let Some(stand_in) = stand_ins.next() else {
+            break;
+        };
+        register!(stand_in, gid);
+        composition_glyphs.push((stand_in, letters, gid));
+    }
+    // Each figure the number-feature runs hold that their features change
+    // becomes a stand-in the same way (`FontEntry::figures`): Word draws
+    // Times New Roman 7's proportional "1" 705 units wide, not 1024
+    // (swedish_family_economic_security_bill).
+    let mut figure_glyphs: Vec<(char, String, ttf_parser::GlyphId)> = Vec::new();
+    let mut figures = Vec::new();
+    for (forms, text) in ctx.figure_text {
+        let lookups = feature_lookups(&face, forms.features());
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.sort_unstable();
+        chars.dedup();
+        let mut table = Vec::new();
+        for ch in chars {
+            let Some(gid) = face.glyph_index(ch) else {
+                continue;
+            };
+            let figure = single_substitutions(&face, &lookups, gid);
+            if figure == gid {
+                continue;
+            }
+            let stand_in = match figure_glyphs.iter().find(|&&(.., g)| g == figure) {
+                Some(&(stand_in, ..)) => stand_in,
+                // As for ligatures: a glyph the text uses as a character
+                // stays that character's.
+                None if char_glyph.values().any(|&g| g == figure.0) => continue,
+                None => {
+                    let Some(stand_in) = stand_ins.next() else {
+                        break;
+                    };
+                    register!(stand_in, figure);
+                    figure_glyphs.push((stand_in, ch.to_string(), figure));
+                    stand_in
+                }
+            };
+            table.push((ch.to_string(), stand_in));
+        }
+        figures.push((*forms, super::ligature_table(table.into_iter())));
+    }
+    let ligature_glyph = |ch: char| {
+        ligature_glyphs
+            .iter()
+            .chain(&composition_glyphs)
+            .chain(&figure_glyphs)
+            .find(|&&(c, ..)| c == ch)
+            .map(|&(.., gid)| gid)
+    };
+
+    let mut gid_remap = FastMap::default();
     let mut extra_widths = Vec::new();
     for (&gid, &ch) in ctx.extra_glyphs.into_iter().flatten() {
         let new_gid = remapper.remap(gid);
@@ -93,21 +251,30 @@ pub(super) fn embed_truetype(
     // Keep U+2011 in the text when its glyph also draws '-' or U+2010, the
     // stand-in above or a font mapping both to one glyph (Cambria Math): Word's
     // PDF keeps both, and Identity CIDs would merge them into one CID.
-    let hyphen_alias = char_to_gid
-        .get(&'\u{2011}')
-        .copied()
-        .filter(|&gid| char_to_gid.values().filter(|&&g| g == gid).count() > 1)
-        .map(|gid| {
+    // A composition reads as its letter and mark, as Word's PDFs read "si"
+    // U+0301 "dlo" (air_pollution_permit_form), also where the text uses its
+    // precomposed character: it then takes a code of its own.
+    let mut aliases: Vec<(u16, u16)> = Vec::new();
+    for ch in std::iter::once('\u{2011}')
+        .chain(composition_glyphs.iter().map(|&(c, ..)| c))
+        .chain(notdef_chars.iter().copied())
+    {
+        let Some(&gid) = char_to_gid.get(&ch) else {
+            continue;
+        };
+        // Code 0 itself would read as .notdef (PDF/UA 7.21.8).
+        if gid == 0 || char_to_gid.values().filter(|&&g| g == gid).count() > 1 {
             // The first CID past every remapped glyph, extra glyphs included.
-            let cid = remapper.num_gids();
-            char_to_gid.insert('\u{2011}', cid);
-            (cid, gid)
-        });
+            let cid = remapper.num_gids() + aliases.len() as u16;
+            char_to_gid.insert(ch, cid);
+            aliases.push((cid, gid));
+        }
+    }
 
     // From here on the ids are the codes the content stream writes, mapped
     // back to glyphs by the CIDToGIDMap. A subset glyph id's bytes are mostly
     // control characters, written as a four-character octal escape each.
-    let id_count = remapper.num_gids() + u16::from(hyphen_alias.is_some());
+    let id_count = remapper.num_gids() + aliases.len() as u16;
     let printable = usize::from(id_count) <= PRINTABLE_CODES;
     let code = |id: u16| if printable { printable_code(id) } else { id };
     for id in char_to_gid.values_mut().chain(gid_remap.values_mut()) {
@@ -117,15 +284,17 @@ pub(super) fn embed_truetype(
         *id = code(*id);
     }
 
-    let mut kern_pairs = HashMap::new();
+    let mut kern_pairs = FastMap::default();
     let char_gids: Vec<(ttf_parser::GlyphId, u16)> = char_to_gid
         .iter()
         .filter_map(|(&ch, &cid)| {
             // resolve_glyph tries U+2011 itself first, then its hyphen fallback.
+            // A ligature kerns as its own glyph: Calibri's k + "ti" pair moves
+            // the ligature 10 units closer in Word's PDFs (czech_health_statement_form).
             let glyph = if ch == '\u{2011}' {
                 resolve_glyph(&face, ch)
             } else {
-                face.glyph_index(ch)
+                ligature_glyph(ch).or_else(|| face.glyph_index(ch))
             };
             glyph.map(|original| (original, cid))
         })
@@ -133,6 +302,10 @@ pub(super) fn embed_truetype(
 
     extract_kern_pairs(&face, &char_gids, &to_1000, &mut kern_pairs);
     extract_gpos_pairs(&face, &char_gids, &to_1000, &mut kern_pairs);
+    let mark_anchors = match ctx.rules {
+        Rules::Word => extract_mark_anchors(&face, char_to_gid.keys().copied(), &to_1000),
+        Rules::Office => FastMap::default(),
+    };
 
     if !kern_pairs.is_empty() {
         log::info!(
@@ -148,7 +321,7 @@ pub(super) fn embed_truetype(
     });
 
     let data_len = i32::try_from(subset_data.len()).ok()?;
-    let compressed = pdf_out::deflate(&subset_data, 6);
+    let compressed = (ctx.compress)(&subset_data, 6);
     let font_file = *ctx
         .font_files
         .borrow_mut()
@@ -180,17 +353,17 @@ pub(super) fn embed_truetype(
         .stem_v(80.0)
         .font_file2(font_file);
 
-    let cid_to_gid_ref = (printable || hyphen_alias.is_some()).then(|| {
+    let cid_to_gid_ref = (printable || !aliases.is_empty()).then(|| {
         let mut mapping = vec![0u16; usize::from(code(id_count - 1)) + 1];
         for (id, gid) in (0..remapper.num_gids())
             .map(|gid| (gid, gid))
-            .chain(hyphen_alias)
+            .chain(aliases.iter().copied())
         {
             mapping[usize::from(code(id))] = gid;
         }
         let bytes: Vec<u8> = mapping.into_iter().flat_map(u16::to_be_bytes).collect();
         let reference = alloc();
-        pdf.stream(reference, &pdf_out::deflate(&bytes, 9))
+        pdf.stream(reference, &(ctx.compress)(&bytes, 9))
             .filter(Filter::FlateDecode);
         reference
     });
@@ -243,9 +416,12 @@ pub(super) fn embed_truetype(
     };
     // Several characters can share a glyph (hyphen variants, no-break space)
     // but a CID maps to one character: keep the lowest code point, the plain
-    // form, instead of whichever the HashMap happened to yield last.
+    // form, instead of whichever the FastMap happened to yield last.
     let mut cid_unicode: BTreeMap<u16, char> = BTreeMap::new();
     for (&ch, &new_gid) in &char_to_gid {
+        if ligature_glyph(ch).is_some() {
+            continue;
+        }
         let uni = pua_unicode(symbol_code(ch)).unwrap_or(ch);
         cid_unicode
             .entry(new_gid)
@@ -262,11 +438,23 @@ pub(super) fn embed_truetype(
             Some((lam, Some(alef))) => vec![lam, alef],
             None => vec![uni],
         };
+        code_text.insert(cid, chars);
+    }
+    // A ligature's one code reads as the letters it joins, as Word writes it.
+    for (stand_in, letters, _) in ligature_glyphs
+        .iter()
+        .chain(&composition_glyphs)
+        .chain(&figure_glyphs)
+    {
+        code_text
+            .entry(char_to_gid[stand_in])
+            .or_insert_with(|| letters.chars().collect());
+    }
+    for (&cid, chars) in &code_text {
         match chars.as_slice() {
             [single] => cmap.pair(cid, *single),
             _ => cmap.pair_with_multiple(cid, chars.iter().copied()),
         }
-        code_text.insert(cid, chars);
     }
     pdf.stream(tounicode_ref, cmap.finish().as_slice());
     let code_glyphs = code_glyphs(
@@ -285,6 +473,13 @@ pub(super) fn embed_truetype(
         .to_unicode(tounicode_ref);
 
     let lm = compute_line_metrics(&face, units);
+    let notdef_codes = notdef_chars
+        .iter()
+        .filter_map(|ch| {
+            char_widths_1000.remove(ch);
+            Some((*ch, char_to_gid.remove(ch)?))
+        })
+        .collect();
 
     Some(FontMetrics {
         widths_1000,
@@ -336,10 +531,24 @@ pub(super) fn embed_truetype(
         // and 17.59; Arial 11 lowered 0.5pt 12.78, its 67-unit leading spent
         // first).
         drop_slack_ratio: lm.leading_ratio + 1.0 / units,
+        ligatures: super::ligature_table(
+            ligature_glyphs
+                .iter()
+                .map(|(stand_in, letters, _)| (letters.clone(), *stand_in)),
+        ),
+        compositions: super::ligature_table(
+            composition_glyphs
+                .iter()
+                .map(|(stand_in, letters, _)| (letters.clone(), *stand_in)),
+        ),
+        figures,
         char_to_gid,
+        notdef_codes,
         char_widths_1000,
         char_ink_1000,
         kern_pairs,
+        mark_anchors,
+        space_advances_1000,
         gid_remap,
         code_glyphs,
         ps_name: ps_name.clone(),
@@ -350,14 +559,15 @@ pub(super) fn embed_truetype(
 /// What each code the content streams write stands for: the font file's
 /// glyph, the text the `ToUnicode` CMap gives it and the width `/W` gives it.
 fn code_glyphs(
-    char_to_gid: &HashMap<char, u16>,
-    char_glyph: &HashMap<char, u16>,
-    char_widths_1000: &HashMap<char, f32>,
-    gid_remap: &HashMap<u16, u16>,
+    char_to_gid: &FastMap<char, u16>,
+    char_glyph: &FastMap<char, u16>,
+    char_widths_1000: &FastMap<char, f32>,
+    gid_remap: &FastMap<u16, u16>,
     extra_widths: &[(u16, f32, char)],
     code_text: BTreeMap<u16, Vec<char>>,
-) -> HashMap<u16, CodeGlyph> {
-    let mut glyphs = HashMap::with_capacity(char_to_gid.len() + gid_remap.len());
+) -> FastMap<u16, CodeGlyph> {
+    let mut glyphs =
+        FastMap::with_capacity_and_hasher(char_to_gid.len() + gid_remap.len(), Default::default());
     for (&ch, &code) in char_to_gid {
         let (Some(&gid), Some(width)) = (char_glyph.get(&ch), char_widths_1000.get(&ch)) else {
             continue;
@@ -553,11 +763,142 @@ fn resolve_glyph(face: &Face, ch: char) -> Option<ttf_parser::GlyphId> {
         .or_else(|| face.glyph_index(crate::arabic::source_letters(ch)?.0))
 }
 
+/// The GSUB lookups of `features` in the face's Latin (or default) script's
+/// default language system, in the order they apply.
+fn feature_lookups(face: &Face, features: impl IntoIterator<Item = [u8; 4]>) -> Vec<u16> {
+    use ttf_parser::Tag;
+    let Some(gsub) = face.tables().gsub else {
+        return Vec::new();
+    };
+    let Some(lang) = [b"latn", b"DFLT"]
+        .into_iter()
+        .find_map(|tag| gsub.scripts.find(Tag::from_bytes(tag)))
+        .and_then(|script| script.default_language)
+    else {
+        return Vec::new();
+    };
+    let tags: Vec<Tag> = features.into_iter().map(|t| Tag::from_bytes(&t)).collect();
+    let mut lookups: Vec<u16> = lang
+        .feature_indices
+        .into_iter()
+        .filter_map(|i| gsub.features.get(i))
+        .filter(|f| tags.contains(&f.tag))
+        .flat_map(|f| f.lookup_indices)
+        .collect();
+    // Lookups apply in LookupList order, whatever order the features list them.
+    lookups.sort_unstable();
+    lookups.dedup();
+    lookups
+}
+
+/// `gid` after the single substitutions of `lookups`, in turn.
+fn single_substitutions(
+    face: &Face,
+    lookups: &[u16],
+    gid: ttf_parser::GlyphId,
+) -> ttf_parser::GlyphId {
+    use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+    let Some(gsub) = face.tables().gsub else {
+        return gid;
+    };
+    lookups
+        .iter()
+        .filter_map(|&i| gsub.lookups.get(i))
+        .fold(gid, |gid, lookup| {
+            lookup
+                .subtables
+                .into_iter::<SubstitutionSubtable>()
+                .find_map(|subtable| match subtable {
+                    SubstitutionSubtable::Single(SingleSubstitution::Format1 {
+                        coverage,
+                        delta,
+                    }) => {
+                        coverage.get(gid)?;
+                        Some(ttf_parser::GlyphId(gid.0.wrapping_add_signed(delta)))
+                    }
+                    SubstitutionSubtable::Single(SingleSubstitution::Format2 {
+                        coverage,
+                        substitutes,
+                    }) => substitutes.get(coverage.get(gid)?),
+                    _ => None,
+                })
+                .unwrap_or(gid)
+        })
+}
+
+/// The standard ligatures (`liga`) of the face's Latin script, as the letters
+/// each joins and its glyph, in lookup order, for the characters in `used`.
+/// Only plain ligature lookups count: Word drew none of Cambria's, whose
+/// "fi" comes from a contextual lookup, while Calibri's "ti" and Aptos's "ff"
+/// (plain ones) were drawn (Word online probes 2026-12-03). The default
+/// language system serves every language: Word ligated Calibri's "fi" in
+/// tr-TR text as in cs-CZ.
+fn standard_ligatures(
+    face: &Face,
+    used: &crate::fast_hash::FastSet<char>,
+) -> Vec<(String, ttf_parser::GlyphId)> {
+    use ttf_parser::gsub::SubstitutionSubtable;
+    let Some(gsub) = face.tables().gsub else {
+        return Vec::new();
+    };
+    let lookups = feature_lookups(face, [*b"liga"]);
+
+    // The text each glyph reads as: the used characters', then each
+    // ligature's once an earlier lookup made it.
+    let mut glyph_text: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+    let mut chars: Vec<char> = used.iter().copied().collect();
+    chars.sort_unstable();
+    for ch in chars {
+        if let Some(gid) = face.glyph_index(ch) {
+            glyph_text.entry(gid.0).or_default().push(ch.to_string());
+        }
+    }
+    let mut out = Vec::new();
+    for lookup in lookups.into_iter().filter_map(|i| gsub.lookups.get(i)) {
+        let mut made: Vec<(u16, String)> = Vec::new();
+        for subtable in lookup.subtables.into_iter::<SubstitutionSubtable>() {
+            let SubstitutionSubtable::Ligature(liga) = subtable else {
+                continue;
+            };
+            for (&first, first_texts) in &glyph_text {
+                let Some(set) = liga
+                    .coverage
+                    .get(ttf_parser::GlyphId(first))
+                    .and_then(|i| liga.ligature_sets.get(i))
+                else {
+                    continue;
+                };
+                for lig in set {
+                    let mut texts = first_texts.clone();
+                    for component in lig.components {
+                        let Some(next) = glyph_text.get(&component.0) else {
+                            texts.clear();
+                            break;
+                        };
+                        texts = texts
+                            .iter()
+                            .flat_map(|t| next.iter().map(move |n| format!("{t}{n}")))
+                            .collect();
+                    }
+                    for text in texts {
+                        made.push((lig.glyph.0, text.clone()));
+                        out.push((text, lig.glyph));
+                    }
+                }
+            }
+        }
+        for (gid, text) in made {
+            glyph_text.entry(gid).or_default().push(text);
+        }
+    }
+    out
+}
+
 fn extract_kern_pairs(
     face: &Face,
     char_gids: &[(ttf_parser::GlyphId, u16)],
     to_1000: &impl Fn(f32) -> f32,
-    kern_pairs: &mut HashMap<(u16, u16), f32>,
+    kern_pairs: &mut FastMap<(u16, u16), f32>,
 ) {
     let Some(kern) = face.tables().kern else {
         return;
@@ -580,11 +921,58 @@ fn extract_kern_pairs(
     }
 }
 
+/// Each (base, mark) pair of `chars` the font's GPOS mark-to-base lookups
+/// attach: the mark's origin offset from the base's, per 1000 em (MV Boli's
+/// Thaana vowels, which draw right of their origin and need the anchor to
+/// land on their letter).
+fn extract_mark_anchors(
+    face: &Face,
+    chars: impl Iterator<Item = char>,
+    to_1000: &impl Fn(f32) -> f32,
+) -> FastMap<(char, char), (f32, f32)> {
+    let mut out = FastMap::default();
+    let Some(gpos) = face.tables().gpos else {
+        return out;
+    };
+    let glyphs: Vec<(char, ttf_parser::GlyphId)> = chars
+        .filter_map(|c| Some((c, face.glyph_index(c)?)))
+        .collect();
+    let attach = |t: &MarkToBaseAdjustment, out: &mut FastMap<_, _>| {
+        for &(mark, mg) in &glyphs {
+            let Some((class, ma)) = t.mark_coverage.get(mg).and_then(|i| t.marks.get(i)) else {
+                continue;
+            };
+            for &(base, bg) in &glyphs {
+                let Some(ba) = t
+                    .base_coverage
+                    .get(bg)
+                    .and_then(|i| t.anchors.get(i, class))
+                else {
+                    continue;
+                };
+                let offset = (
+                    to_1000(f32::from(ba.x - ma.x)),
+                    to_1000(f32::from(ba.y - ma.y)),
+                );
+                out.entry((base, mark)).or_insert(offset);
+            }
+        }
+    };
+    for lookup in gpos.lookups {
+        for st in lookup.subtables.into_iter::<PositioningSubtable>() {
+            if let PositioningSubtable::MarkToBase(t) = st {
+                attach(&t, &mut out);
+            }
+        }
+    }
+    out
+}
+
 fn extract_gpos_pairs(
     face: &Face,
     char_gids: &[(ttf_parser::GlyphId, u16)],
     to_1000: &impl Fn(f32) -> f32,
-    kern_pairs: &mut HashMap<(u16, u16), f32>,
+    kern_pairs: &mut FastMap<(u16, u16), f32>,
 ) {
     let Some(gpos) = face.tables().gpos else {
         return;
@@ -646,22 +1034,22 @@ fn extract_gpos_pairs(
     }
 }
 
-pub(super) struct LineMetrics {
-    pub(super) line_h_ratio: f32,
-    pub(super) ascender_ratio: f32,
+pub struct LineMetrics {
+    pub line_h_ratio: f32,
+    pub ascender_ratio: f32,
     /// What Word counts docGrid cells with: sTypo metrics for Latin fonts (win +
     /// hhea lineGap would put Yu Mincho's 18pt-grid lines into two cells), the
     /// 1.3× line height for East Asian fonts.
-    pub(super) grid_line_ratio: Option<f32>,
+    pub grid_line_ratio: Option<f32>,
     /// The Latin-rule values, for whitespace-only runs and empty paragraph marks
     /// in an East Asian font (`pdf::layout::run_line_metrics`).
-    pub(super) plain_line_h_ratio: f32,
-    pub(super) plain_ascender_ratio: f32,
-    pub(super) leading_ratio: f32,
+    pub plain_line_h_ratio: f32,
+    pub plain_ascender_ratio: f32,
+    pub leading_ratio: f32,
     /// How far below a docGrid cell's centre Word puts the baseline, per em.
-    pub(super) grid_baseline_shift: f32,
+    pub grid_baseline_shift: f32,
     /// Laid out by Word's East Asian rules (1.3× leading, see above).
-    pub(super) east_asian: bool,
+    pub east_asian: bool,
 }
 
 /// Has glyphs for CJK ideographs, Hangul or kana — what Word treats as an East Asian font.
@@ -683,8 +1071,14 @@ fn compute_line_metrics(face: &Face, units: f32) -> LineMetrics {
     let hhea = face.tables().hhea;
     let east_asian = (face.tables().os2.is_some() && is_east_asian_font(face)).then(|| {
         let desc = -(hhea.descender as f32) / units;
-        let box_h = (hhea.ascender - hhea.descender) as f32 / units;
-        let line_h = box_h * 1.3;
+        let box_units = i32::from(hhea.ascender) - i32::from(hhea.descender);
+        let box_h = box_units as f32 / units;
+        // Word adds the 0.3 box of leading as two halves in whole font units:
+        // 256-unit MS Gothic, SimSun and MS Mincho step 332/256 em, not 1.3;
+        // Yu Gothic and Malgun Gothic land within a hundredth of a point
+        // (online probe eaprobe 2026-12-05: 30-line paragraphs at 10.5-12pt).
+        let half_leading = (box_units as f32 * 0.15).round() as i32;
+        let line_h = (box_units + 2 * half_leading) as f32 / units;
         // The extra leading is split evenly above and below the glyphs:
         // online exports put SimSun/YaHei baselines (10.5-36pt) 0.15/0.19
         // em above where all-leading-above would (local Mac Word's way).
@@ -787,6 +1181,29 @@ mod tests {
     const HYPHEN_NONE: &[u8] = include_bytes!("testdata/nb-hyphen-none.ttf");
 
     fn embed_hyphens(data: &[u8], chars: &str) -> (FontMetrics, String) {
+        embed(data, chars, "")
+    }
+
+    fn embed(data: &[u8], chars: &str, ligature_text: &str) -> (FontMetrics, String) {
+        embed_texts(data, chars, ligature_text, "")
+    }
+
+    fn embed_texts(
+        data: &[u8],
+        chars: &str,
+        ligature_text: &str,
+        composition_text: &str,
+    ) -> (FontMetrics, String) {
+        embed_with_figures(data, chars, ligature_text, composition_text, &[])
+    }
+
+    fn embed_with_figures(
+        data: &[u8],
+        chars: &str,
+        ligature_text: &str,
+        composition_text: &str,
+        figure_text: &[(crate::NumberForms, String)],
+    ) -> (FontMetrics, String) {
         let mut pdf = Pdf::new();
         let refs = FontRefs {
             font: Ref::new(1),
@@ -800,11 +1217,16 @@ mod tests {
             data,
             0,
             &FontContext {
-                embedded_fonts: &HashMap::new(),
-                font_table: &HashMap::new(),
+                embedded_fonts: &Default::default(),
+                font_table: &Default::default(),
                 used_chars: &chars.chars().collect(),
                 word_text: true,
+                rules: Rules::Word,
+                compress: |data, level| pdf_out::deflate(data, level.into()),
                 extra_glyphs: None,
+                ligature_text,
+                figure_text,
+                composition_text,
                 font_index: crate::discovery::test_index(),
                 font_files: &Default::default(),
             },
@@ -901,5 +1323,117 @@ mod tests {
         assert_eq!(symbol_font_unicode(0xF0B7), Some('•'));
         assert_eq!(symbol_font_unicode(symbol_code('·')), Some('•'));
         assert_eq!(symbol_font_unicode(symbol_code('a')), None);
+    }
+
+    const LIGA: &[u8] = include_bytes!("testdata/liga.ttf");
+
+    /// The stand-in, code and advance of the ligature joining `letters`.
+    fn ligature(m: &FontMetrics, letters: &str) -> (char, u16, f32) {
+        let first = letters.chars().next().unwrap();
+        let &(_, stand_in) = m.ligatures[&first]
+            .iter()
+            .find(|(l, _)| &**l == letters)
+            .unwrap();
+        (
+            stand_in,
+            m.char_to_gid[&stand_in],
+            m.char_widths_1000[&stand_in],
+        )
+    }
+
+    #[test]
+    fn ligatures_of_the_ligated_text_get_codes_of_their_own() {
+        let (m, pdf) = embed(LIGA, "fiktv", "kti office\n");
+        let (stand_in, code, width) = ligature(&m, "ti");
+        assert!(crate::is_ligature_stand_in(stand_in));
+        assert_eq!(width, 580.0);
+        // One code that reads as both letters, as in Word's PDFs.
+        assert_eq!(m.code_glyphs[&code].text, "ti");
+        assert!(pdf.contains("<00740069>"));
+        // The ligature kerns as its own glyph.
+        assert_eq!(m.kern_pairs[&(m.char_to_gid[&'k'], code)], -20.0);
+        // "ffi" wins over "ff" and "fi"; those never occur, so stay out.
+        assert_eq!(ligature(&m, "ffi").2, 780.0);
+        assert_eq!(m.ligatures[&'f'].len(), 1);
+    }
+
+    #[test]
+    fn no_ligated_text_embeds_no_ligatures() {
+        let (m, _) = embed(LIGA, "fiktv", "");
+        assert!(m.ligatures.is_empty());
+        assert!(
+            m.char_to_gid
+                .keys()
+                .all(|&c| !crate::is_ligature_stand_in(c))
+        );
+    }
+
+    const FIGURES: &[u8] = include_bytes!("testdata/figures.ttf");
+
+    #[test]
+    fn number_features_draw_the_figures_they_substitute() {
+        use crate::NumberForms;
+        let pnum = NumberForms {
+            spacing: Some(*b"pnum"),
+            form: None,
+        };
+        let onum = NumberForms {
+            spacing: None,
+            form: Some(*b"onum"),
+        };
+        let (m, pdf) = embed_with_figures(
+            FIGURES,
+            "2010",
+            "",
+            "",
+            &[(pnum, "2010".into()), (onum, "1".into())],
+        );
+        let figure = |forms: NumberForms, ch: char| {
+            let (_, table) = m.figures.iter().find(|(f, _)| *f == forms)?;
+            table.get(&ch).map(|entries| entries[0].1)
+        };
+        let one = figure(pnum, '1').unwrap();
+        assert!(crate::is_ligature_stand_in(one));
+        assert_eq!(m.char_widths_1000[&one], 300.0);
+        assert_eq!(m.char_widths_1000[&figure(pnum, '0').unwrap()], 550.0);
+        assert_eq!(m.char_widths_1000[&figure(onum, '1').unwrap()], 400.0);
+        // A figure the feature has no substitute for stays the character.
+        assert_eq!(figure(pnum, '2'), None);
+        assert_eq!(m.char_widths_1000[&'1'], 500.0);
+        // The figure's code reads as its digit.
+        assert_eq!(m.code_glyphs[&m.char_to_gid[&one]].text, "1");
+        assert!(pdf.contains("<0031>"));
+    }
+
+    const COMPOSE: &[u8] = include_bytes!("testdata/compose.ttf");
+
+    #[test]
+    fn a_letter_and_its_mark_draw_as_the_precomposed_glyph() {
+        let text = "co\u{301}c\u{317}\n";
+        let (m, pdf) = embed_texts(COMPOSE, text, "", text);
+        let &(_, stand_in) = m.compositions[&'o']
+            .iter()
+            .find(|(l, _)| &**l == "o\u{301}")
+            .unwrap();
+        let code = m.char_to_gid[&stand_in];
+        assert_eq!(m.char_widths_1000[&stand_in], 500.0);
+        // oacute's glyph, read as the letter and the mark, as in Word's PDFs.
+        let face = Face::parse(COMPOSE, 0).unwrap();
+        assert_eq!(m.code_glyphs[&code].gid, face.glyph_index('ó').unwrap().0);
+        assert_eq!(m.code_glyphs[&code].text, "o\u{301}");
+        assert!(pdf.contains("<006F0301>"));
+        // No precomposed c with an acute below: the mark keeps its own glyph.
+        assert_eq!(m.compositions.len(), 1);
+    }
+
+    #[test]
+    fn a_composition_beside_its_precomposed_character_gets_a_code_of_its_own() {
+        let (m, _) = embed_texts(COMPOSE, "o\u{301}ó", "", "o\u{301}\n");
+        let &(_, stand_in) = &m.compositions[&'o'][0];
+        let (code, precomposed) = (m.char_to_gid[&stand_in], m.char_to_gid[&'ó']);
+        assert_ne!(code, precomposed);
+        assert_eq!(m.code_glyphs[&code].gid, m.code_glyphs[&precomposed].gid);
+        assert_eq!(m.code_glyphs[&code].text, "o\u{301}");
+        assert_eq!(m.code_glyphs[&precomposed].text, "ó");
     }
 }

@@ -13,7 +13,8 @@
 //! Coordinates: [`layout`] measures down from the paragraph's top edge;
 //! [`draw_paragraph`] converts to PDF space (y up).
 
-use std::collections::{HashMap, HashSet};
+use office_fonts::fast_hash::FastSet;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use office_fonts::FontEntry;
@@ -84,12 +85,9 @@ const OFFICE_LINE: f32 = 1.2;
 /// it per font) from its file or from the copy the document embeds. Arial's
 /// when the font has neither.
 pub fn office_split(font: &FontEntry) -> f32 {
-    let measured = match (&font.font_path, &font.embedded_data) {
-        (Some(path), _) => office_fonts::metrics::file_line_split(path, font.face_index),
-        (None, Some(data)) => office_fonts::metrics::data_line_split(data, font.face_index),
-        (None, None) => None,
-    };
-    measured.unwrap_or(UNMEASURED_SPLIT)
+    font.probe(office_fonts::metrics::line_split)
+        .flatten()
+        .unwrap_or(UNMEASURED_SPLIT)
 }
 
 /// Arial's ascent / (ascent + descent) (its hhea and Windows metrics agree).
@@ -175,7 +173,7 @@ impl<'a> Span<'a> {
 pub fn rescue_pieces<'t>(
     text: &'t str,
     primary: &FontEntry,
-    rescue: &[(FontEntry, HashSet<char>)],
+    rescue: &[(FontEntry, FastSet<char>)],
 ) -> Vec<(&'t str, Option<usize>)> {
     let face_of = |c: char| {
         if !primary.missing_chars.contains(&c) {
@@ -1139,6 +1137,7 @@ pub fn draw_paragraph(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use office_fonts::fast_hash::FastMap;
 
     /// Every glyph is 500 units wide: at 10pt each character is 5pt.
     fn font() -> FontEntry {
@@ -1308,10 +1307,10 @@ mod tests {
     #[test]
     fn runs_split_where_a_rescue_face_draws() {
         let mut arial = FontEntry::stub();
-        arial.missing_chars = ['‱', '★', '中'].into();
+        arial.missing_chars = FastSet::from_iter(['‱', '★', '中']);
         let rescue = [
-            (FontEntry::stub(), HashSet::from(['‱'])),
-            (FontEntry::stub(), HashSet::from(['★'])),
+            (FontEntry::stub(), FastSet::from_iter(['‱'])),
+            (FontEntry::stub(), FastSet::from_iter(['★'])),
         ];
         assert_eq!(
             rescue_pieces("a‱★b", &arial, &rescue),
@@ -1795,9 +1794,13 @@ B
     /// PDF's `/W` array rounds ("V" 500.4 → 500).
     fn kerned_font() -> FontEntry {
         let mut f = FontEntry::stub();
-        f.char_to_gid = Some([('A', 1), ('V', 2), (' ', 3)].into());
-        f.char_widths_1000 = Some([('A', 500.0), ('V', 500.4), (' ', 500.0)].into());
-        f.kern_pairs = Some([((1, 2), -80.0)].into());
+        f.char_to_gid = Some(FastMap::from_iter([('A', 1), ('V', 2), (' ', 3)]));
+        f.char_widths_1000 = Some(FastMap::from_iter([
+            ('A', 500.0),
+            ('V', 500.4),
+            (' ', 500.0),
+        ]));
+        f.kern_pairs = Some(FastMap::from_iter([((1, 2), -80.0)]));
         f
     }
 

@@ -57,7 +57,11 @@ quando o cargo roda de dentro de `crates/docx-pdf` (`cargo test --lib`;
   o arquivo pode custar (bytes, elementos, profundidade, prazo, pixels de
   efeito) fica em `src/limits.rs`.
 - Formas e metafiles vêm de `crates/drawingml` (`geometry`, `geometry_xml`,
-  `metafile::{emf,wmf,svg}`): uma correção ali vale para os três formatos.
+  `metafile`), as fontes de `crates/office-fonts` e a escrita do PDF de
+  `crates/pdf-out`: uma correção ali vale para os três formatos. Regra de
+  fonte medida só no Word, ou diferente no Excel e no PowerPoint, entra sob
+  `office_fonts::Rules`. O DOCX comprime com miniz (`compression.rs`), os
+  outros com zlib-rs.
 - Não importe módulos internos dele nos crates de XLSX/PPTX: o que for comum
   passa pelas crates compartilhadas (`office-fonts`, `drawingml`, `pdf-out`).
 

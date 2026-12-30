@@ -69,7 +69,6 @@ src/
                  defaults = Word's online export. The library never reads the environment.
   main.rs      — CLI (feature `cli`); error.rs — Error enum
   compression.rs — stream compression policy (`ConvertOptions::compression`)
-  fast_hash.rs — deterministic maps for hot character/glyph lookups
   model/       — IR: mod.rs (Document, Section, Paragraph, Run, fonts, settings), table.rs, drawing.rs
                  (shape geometry, fills, textboxes), chart.rs, math.rs
   docx/        — parsing: mod.rs (relationships, orchestrator), xml.rs (namespaces, element finders, unit
@@ -80,7 +79,7 @@ src/
                  anchors), media.rs (image decoding, blips), vml_object.rs (legacy w:object pictures),
                  textbox.rs (wps shapes), vml_shape.rs (VML shapes and text boxes), charts.rs, chartex.rs,
                  group.rs (wpc canvases / wpg groups flattened), smartart.rs, wordart.rs, color.rs, comments.rs, embedded_fonts.rs, alt_chunk.rs (HTML), math.rs,
-                 math_speech.rs, arabic.rs (presentation-form shaping)
+                 math_speech.rs
   pdf/         — layout + output: mod.rs (RenderContext, render_pass), page_builder.rs (PageBuilder,
                  LayoutState, anchors, page numbers), paragraph.rs (render_paragraph_block), bands.rs
                  (bands, pre-flow pagination, frames), prepass.rs (document prepass, bookmarks),
@@ -92,22 +91,26 @@ src/
                  table_split.rs (row splitting) + table.rs (drawing) + cell_draw.rs (borders, shading,
                  cell primitives), header_footer.rs, hf_fields.rs (PAGE/NUMPAGES/IF results), footnotes.rs,
                  list_label.rs, textbox_render.rs, images.rs (XObjects, effects), shape_path.rs (shape
-                 paths, clipped pictures), svg.rs, emf.rs, charts.rs / charts_3d.rs / charts_radar.rs /
+                 paths, clipped pictures), charts.rs / charts_3d.rs / charts_radar.rs /
                  charts_format.rs / charts_radial.rs / charts_ex.rs / chart_legend.rs, smartart.rs,
                  wordart.rs, bidi.rs, comments.rs (comment pane), fonts.rs (per-document font set),
                  tagging.rs (PDF/UA structure tree), assembly.rs (pages, borders, document objects),
                  color.rs, helpers.rs (border geometry), bookmarks.rs
                  (where bookmarked paragraphs were laid out, for `Conversion::bookmarks`)
-  fonts/       — mod.rs (FontEntry, metrics, font keys), resolve.rs (resolution, substitution, fallback,
-                 registration), discovery.rs (cross-platform search), cache.rs (TSV index cache), embed.rs
-                 (subsetting, kern/GPOS, line metrics), encoding.rs (WinAnsi), memory.rs (fonts supplied with
-                 `ConvertOptions::font`), missing.rs (`Conversion::missing_fonts`)
+  fonts.rs     — re-exports of office-fonts, and the font keys of a `Run`
+Shared with the XLSX and PPTX converters, in ../office-fonts (`Rules::Word` picks what only Word does):
+  lib.rs (FontEntry, metrics, font keys), resolve.rs (resolution, substitution, fallback, registration),
+  discovery.rs (cross-platform search), cache.rs (TSV index cache), embed.rs (subsetting, kern/GPOS, line
+  metrics), encoding.rs (WinAnsi), memory.rs (fonts supplied with `ConvertOptions::font`), missing.rs
+  (`Conversion::missing_fonts`), arabic.rs (presentation-form shaping), fast_hash.rs (deterministic maps
+  for hot character/glyph lookups). Their tests run from the repository root (`cargo test -p office-fonts`)
+  and read `OFFICE_PDF_FONTS`
 Shared with the XLSX and PPTX converters, in ../pdf-out:
   canvas.rs (content streams that also record what they draw), display.rs (the display list),
   objstm.rs (object streams)
 Shared with the XLSX and PPTX converters, in ../drawingml:
   geometry/ (OOXML preset shapes, whose definitions.rs tools/src/bin/generate_shapes.rs writes, text
-  warps, guide formulas, path evaluation), geometry_xml.rs (prstGeom/custGeom), metafile/ (EMF, WMF, SVG)
+  warps, guide formulas, path evaluation), geometry_xml.rs (prstGeom/custGeom), metafile/ (EMF, WMF, SVG, read and drawn)
 tests/
   suite/main.rs       — the one integration-test binary; modules visual_comparison, accessibility,
                         text_boundary, font_validation, image_count, page_geometry, file_size,

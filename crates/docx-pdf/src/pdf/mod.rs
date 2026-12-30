@@ -13,7 +13,6 @@ mod charts_radial;
 pub(crate) mod color;
 mod comments;
 mod display_list;
-mod emf;
 mod fonts;
 mod footnotes;
 mod glyph_grid;
@@ -33,7 +32,6 @@ mod positioning;
 mod prepass;
 mod shape_path;
 mod smartart;
-mod svg;
 mod table;
 mod table_columns;
 mod table_layout;
@@ -176,7 +174,7 @@ pub(super) struct RenderContext<'a> {
     outline_fonts: std::cell::RefCell<display_list::FontPrograms>,
     /// Header and footer boxes fitted to their text keep the width their first
     /// page gave them, by the box's address (`header_footer::render_hf_textbox`).
-    pub(super) hf_box_widths: std::cell::RefCell<crate::fast_hash::FastMap<usize, f32>>,
+    pub(super) hf_box_widths: std::cell::RefCell<office_fonts::fast_hash::FastMap<usize, f32>>,
     pub(super) chart_font_name: &'a str,
     /// Word's `compressPunctuation` setting (see `docx::settings`).
     pub(super) compress_punctuation: bool,

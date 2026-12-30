@@ -7,7 +7,7 @@ struct ResolvedFont {
     metrics: FontMetrics,
     synthetic_bold: bool,
     synthetic_italic: bool,
-    font_path: Option<PathBuf>,
+    font_source: Option<FontSource>,
     /// The program, when it is the document's embedded copy.
     embedded_data: Option<std::sync::Arc<Vec<u8>>>,
     face_index: u32,
@@ -20,14 +20,54 @@ struct ResolvedFont {
 pub struct FontContext<'a> {
     pub embedded_fonts: &'a EmbeddedFonts,
     pub font_table: &'a FontTable,
-    pub used_chars: &'a HashSet<char>,
+    pub used_chars: &'a FastSet<char>,
     pub word_text: bool,
+    /// Whose measured rules apply where Word and the others differ.
+    pub rules: Rules,
+    /// Compresses the font streams: the bytes and the zlib level.
+    pub compress: fn(&[u8], u8) -> Vec<u8>,
     /// Glyphs to embed by original id, with the character each reads as
     /// (math's script-size alternates and stretched variants have none).
     pub extra_glyphs: Option<&'a BTreeMap<u16, char>>,
+    /// The text of the runs that draw standard ligatures in this font, one
+    /// run per line: only the ligatures it holds are embedded.
+    pub ligature_text: &'a str,
+    /// The text of the runs in this font that ask for number features, by
+    /// the features: only the figures it holds are embedded.
+    pub figure_text: &'a [(crate::NumberForms, String)],
+    /// The text of the runs with combining marks in this font, one run per
+    /// line: only the compositions it holds are embedded.
+    pub composition_text: &'a str,
     /// The installed fonts, scanned for this conversion's directories.
     pub font_index: &'a FontIndex,
     pub font_files: &'a FontFiles,
+}
+
+impl<'a> FontContext<'a> {
+    /// A spreadsheet's or a presentation's context: no font table, and none
+    /// of the glyphs only Word text asks for.
+    pub fn office(
+        embedded_fonts: &'a EmbeddedFonts,
+        font_table: &'a FontTable,
+        used_chars: &'a FastSet<char>,
+        font_index: &'a FontIndex,
+        font_files: &'a FontFiles,
+    ) -> Self {
+        Self {
+            embedded_fonts,
+            font_table,
+            used_chars,
+            word_text: false,
+            rules: Rules::Office,
+            compress: |data, level| pdf_out::deflate(data, level.into()),
+            extra_glyphs: None,
+            ligature_text: "",
+            figure_text: &[],
+            composition_text: "",
+            font_index,
+            font_files,
+        }
+    }
 }
 
 /// The object numbers one font occupies, allocated before resolution so every
@@ -38,13 +78,15 @@ pub struct FontRefs {
     pub descriptor: Ref,
 }
 
+const STYLES: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
 fn try_font(
     pdf: &mut Pdf,
     candidate: &str,
     bold: bool,
     italic: bool,
     refs: FontRefs,
-    alloc: &mut impl FnMut() -> Ref,
+    alloc: &mut dyn FnMut() -> Ref,
     ctx: &FontContext,
 ) -> Option<ResolvedFont> {
     let mut embed = |data: &[u8], face_index: u32| {
@@ -60,47 +102,52 @@ fn try_font(
     // the cloud cache (2026-12-24, probe-embedded-fonts: Poppins regular in
     // CloudFonts, the text drawn in the embedded Poppins Bold).
     let family = candidate.to_lowercase();
-    let carried = [(false, false), (true, false), (false, true), (true, true)]
-        .into_iter()
-        .any(|(b, i)| ctx.embedded_fonts.contains_key(&(family.clone(), b, i)));
+    let carried = |b, i| ctx.embedded_fonts.get(&(family.clone(), b, i));
+    let shadowed = |source: &FontSource| {
+        ctx.rules == Rules::Office
+            && matches!(source, FontSource::File(path) if crate::metrics::is_office_cloud_font(path))
+            && STYLES.into_iter().any(|(b, i)| carried(b, i).is_some())
+    };
     let installed = ctx
         .font_index
         .find_font_file(candidate, bold, italic)
-        .filter(|(path, ..)| !(carried && crate::metrics::is_office_cloud_font(path)))
-        .and_then(|(path, face_index, face_bold, face_italic)| {
-            let data = std::fs::read(&path).ok()?;
+        .filter(|(source, ..)| !shadowed(source))
+        .and_then(|(source, face_index, face_bold, face_italic)| {
+            let metrics = embed(&source.read()?, face_index)?;
             Some(ResolvedFont {
-                metrics: embed(&data, face_index)?,
+                metrics,
                 synthetic_bold: bold && !face_bold,
                 synthetic_italic: italic && !face_italic,
-                font_path: Some(path),
+                font_source: Some(source),
                 embedded_data: None,
                 face_index,
             })
         });
     installed.or_else(|| {
-        // A missing style takes another the file carries, as the
-        // installed lookup does, but a regular request too: PowerPoint
-        // draws regular text in the only face embedded, bold included,
-        // with no synthesis (2026-12-24, a deck that embeds Poppins Bold
-        // alone).
-        let (data, face_bold, face_italic) = [
+        // Word draws only the very style the document embeds. PowerPoint
+        // takes another the file carries, as the installed lookup does, but
+        // for a regular request too: it draws regular text in the only face
+        // embedded, bold included, with no synthesis (2026-12-24, a deck that
+        // embeds Poppins Bold alone).
+        let styles = [
             (bold, italic),
             (bold, !italic),
             (!bold, italic),
             (!bold, !italic),
-        ]
-        .into_iter()
-        .find_map(|(b, i)| {
-            let data = ctx.embedded_fonts.get(&(family.clone(), b, i))?;
-            Some((data, b, i))
-        })?;
+        ];
+        let tried = match ctx.rules {
+            Rules::Word => &styles[..1],
+            Rules::Office => &styles[..],
+        };
+        let (data, face_bold, face_italic) = tried
+            .iter()
+            .find_map(|&(b, i)| Some((carried(b, i)?, b, i)))?;
         let metrics = embed(data, 0)?;
         Some(ResolvedFont {
             metrics,
             synthetic_bold: bold && !face_bold,
             synthetic_italic: italic && !face_italic,
-            font_path: None,
+            font_source: None,
             embedded_data: Some(data.clone()),
             face_index: 0,
         })
@@ -158,29 +205,40 @@ fn is_bahnschrift(name: &str) -> bool {
 /// family or no fontTable entry at all, Calibri for every other family. Panose,
 /// pitch and the theme fonts play no part; local and online exports agree
 /// (fixture fonts/missing_font_substitution).
-fn family_fallback(family: Option<FontFamily>) -> &'static str {
-    match family {
-        Some(FontFamily::Roman) | None => "Cambria",
-        Some(_) => "Calibri",
+///
+/// An Arabic (B2) or Hebrew (B1) charset picks its own face, for Latin text in
+/// that font too (rtl-font-fallback probes, Word online 2026-12-15): Arabic
+/// roman is Sakkal Majalla, modern Tahoma, any other family Arial; Hebrew roman
+/// is Times New Roman, auto and swiss Arial. Persian "B Zar"/"B Nazanin"
+/// entries are B2 auto, so their text is Arial, not Calibri.
+pub fn family_fallback(family: Option<FontFamily>, charset: Option<u8>) -> &'static str {
+    match (charset, family) {
+        (Some(0xB2), Some(FontFamily::Roman)) => "Sakkal Majalla",
+        (Some(0xB2), Some(FontFamily::Modern)) => "Tahoma",
+        (Some(0xB1), Some(FontFamily::Roman)) => "Times New Roman",
+        (Some(0xB2), Some(_)) | (Some(0xB1), Some(FontFamily::Auto | FontFamily::Swiss)) => "Arial",
+        (_, Some(FontFamily::Roman) | None) => "Cambria",
+        _ => "Calibri",
     }
 }
 
 /// True if the face declares itself a script/handwriting design
 /// (OS/2 sFamilyClass class 10, or PANOSE family kind 3 "Latin Script").
-fn face_is_script_design(path: &std::path::Path, face_index: u32) -> bool {
-    discovery::probe_face(path, face_index, |face| {
-        // sFamilyClass high byte at offset 30, PANOSE bFamilyType at offset 32
-        face.raw_face()
-            .table(ttf_parser::Tag::from_bytes(b"OS/2"))
-            .is_some_and(|os2| os2.get(30) == Some(&10) || os2.get(32) == Some(&3))
-    })
-    .unwrap_or(false)
+fn face_is_script_design(source: &FontSource, face_index: u32) -> bool {
+    source
+        .probe(face_index, |face| {
+            // sFamilyClass high byte at offset 30, PANOSE bFamilyType at offset 32
+            face.raw_face()
+                .table(ttf_parser::Tag::from_bytes(b"OS/2"))
+                .is_some_and(|os2| os2.get(30) == Some(&10) || os2.get(32) == Some(&3))
+        })
+        .unwrap_or(false)
 }
 
 /// A face's hhea ascent and descent per em. Read from the table itself:
 /// ttf-parser's `ascender()` switches to the typo values under USE_TYPO_METRICS.
-pub fn hhea_box(path: &std::path::Path, face_index: u32) -> Option<(f32, f32)> {
-    discovery::probe_face(path, face_index, |face| {
+pub fn hhea_box(source: &FontSource, face_index: u32) -> Option<(f32, f32)> {
+    source.probe(face_index, |face| {
         let hhea = face.tables().hhea;
         let units = face.units_per_em() as f32;
         (
@@ -203,6 +261,31 @@ fn word_substitute(name: &str) -> Option<&'static str> {
         "helvetica" => Some("Arial"),
         _ => None,
     }
+}
+
+/// The core Windows face Word online draws for a missing code-page variant of
+/// it (probes 2026-12-03, 36 rows): any name starting with "Arial" is Arial
+/// ("Arial CYR", "ArialZqx", "Arial Black CYR") and any starting with "Courier"
+/// is Courier New, whatever the fontTable family or charset. Times New Roman
+/// follows the Windows FontSubstitutes table only with that entry's own
+/// charset: "Times New Roman CYR" with charset CC is Times, with 00 Cambria;
+/// "Times New Roman CE" is Calibri at any charset and is left to the fallback.
+fn windows_core_family(name: &str, charset: Option<u8>) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("arial") {
+        return Some("Arial");
+    }
+    if lower.starts_with("courier") {
+        return Some("Courier New");
+    }
+    let code_page = match lower.strip_prefix("times new roman ")? {
+        "cyr" => 0xCC,
+        "baltic" => 0xBA,
+        "greek" => 0xA1,
+        "tur" => 0xA2,
+        _ => return None,
+    };
+    (charset == Some(code_page)).then_some("Times New Roman")
 }
 
 /// The family of a missing name that is an installed face's full name: Word
@@ -242,7 +325,7 @@ fn known_font_alias(name: &str) -> Option<&'static str> {
     }
 }
 
-fn has_cjk_chars(chars: &HashSet<char>) -> bool {
+fn has_cjk_chars(chars: &FastSet<char>) -> bool {
     chars.iter().any(|&c| crate::script::is_east_asian_char(c))
 }
 
@@ -271,7 +354,7 @@ fn script_of_chars(chars: impl Iterator<Item = char>) -> CjkScript {
 /// Whether a font family name is a Chinese, Japanese or Korean face (SimSun,
 /// ＭＳ 明朝, Batang…); Times New Roman as a document's East Asian font is not.
 pub fn is_cjk_family(name: &str) -> bool {
-    classify_cjk_script(name, None, &HashSet::new()) != CjkScript::Unknown
+    classify_cjk_script(name, None, &FastSet::default()) != CjkScript::Unknown
 }
 
 /// Script of a missing CJK font: the fontTable charset first (what Word itself
@@ -279,7 +362,7 @@ pub fn is_cjk_family(name: &str) -> bool {
 fn classify_cjk_script(
     primary: &str,
     charset: Option<u8>,
-    used_chars: &HashSet<char>,
+    used_chars: &FastSet<char>,
 ) -> CjkScript {
     match charset {
         Some(0x80) => return CjkScript::Japanese,
@@ -492,40 +575,59 @@ fn cjk_fallback_fonts(script: CjkScript, serif: bool) -> &'static [&'static str]
     }
 }
 
+const HAN_RESCUE_FONTS: [&str; 3] = ["MS Mincho", "Microsoft JhengHei", "Yu Gothic"];
+
 /// The chars the named font has glyphs for; none when it is not installed.
-fn covered_chars(name: &str, chars: &HashSet<char>, font_index: &FontIndex) -> HashSet<char> {
-    let Some((path, face_index, ..)) = font_index.find_font_file(name, false, false) else {
-        return HashSet::new();
+fn covered_chars(name: &str, chars: &FastSet<char>, font_index: &FontIndex) -> FastSet<char> {
+    let Some((source, face_index, ..)) = font_index.find_font_file(name, false, false) else {
+        return FastSet::default();
     };
-    discovery::probe_face(&path, face_index, |face| {
-        chars
-            .iter()
-            .copied()
-            .filter(|&c| face.glyph_index(c).is_some())
-            .collect()
-    })
-    .unwrap_or_default()
+    source
+        .probe(face_index, |face| {
+            chars
+                .iter()
+                .copied()
+                .filter(|&c| face.glyph_index(c).is_some())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Fonts for the characters the resolved fonts lack, each with the characters
 /// it draws. Word picks per character: kanji missing from Batang came out in
 /// MS Mincho, and in one document ⇒ came from Cambria Math while ☑ came from
-/// Segoe UI Symbol. East Asian gaps share the best-covering CJK face; every
-/// other character takes the first face in `symbol_candidates` that has it.
+/// Segoe UI Symbol. Han-only gaps go face by face through `HAN_RESCUE_FONTS`;
+/// other East Asian gaps share the best-covering CJK face; every other
+/// character takes the first face in `symbol_candidates` that has it. Excel's
+/// and PowerPoint's Han shares one face too (Excel's own table is in xlsx-pdf).
 pub fn rescue_fonts(
-    missing: &HashSet<char>,
+    rules: Rules,
+    missing: &FastSet<char>,
     font_index: &FontIndex,
-) -> Vec<(String, HashSet<char>)> {
-    let (cjk, other): (HashSet<char>, HashSet<char>) = missing
+) -> Vec<(String, FastSet<char>)> {
+    let (mut cjk, other): (FastSet<char>, FastSet<char>) = missing
         .iter()
         .partition(|&&ch| crate::script::is_east_asian_char(ch));
-    let mut groups: BTreeMap<String, HashSet<char>> = BTreeMap::new();
+    let mut groups: BTreeMap<String, FastSet<char>> = BTreeMap::new();
+    if rules == Rules::Word && script_of_chars(cjk.iter().copied()) == CjkScript::Unknown {
+        // Han alone goes per character: what MS Mincho has, then Microsoft
+        // JhengHei, then Yu Gothic (corpus 150b0fad13 and c9d39a9243, Chinese
+        // under Calibri with no East Asian language: Word's online and Mac
+        // exports agree, where SimSun would cover it all).
+        for name in HAN_RESCUE_FONTS {
+            let have = covered_chars(name, &cjk, font_index);
+            if !have.is_empty() {
+                cjk.retain(|c| !have.contains(c));
+                groups.insert(name.to_string(), have);
+            }
+        }
+    }
     if !cjk.is_empty() {
         groups.insert(cjk_rescue_font(&cjk, font_index), cjk);
     }
-    let mut covered: HashMap<&str, HashSet<char>> = HashMap::new();
+    let mut covered: HashMap<&str, FastSet<char>> = HashMap::new();
     for ch in other {
-        let font = symbol_candidates(ch)
+        let font = symbol_candidates(rules, ch)
             .find(|&name| {
                 covered
                     .entry(name)
@@ -536,7 +638,7 @@ pub fn rescue_fonts(
             .unwrap_or(SYMBOL_FALLBACK_FONTS[0]);
         // The chosen face leads; the rest stay behind it for `register_font`.
         let chain = std::iter::once(font)
-            .chain(symbol_candidates(ch).filter(|&n| n != font))
+            .chain(symbol_candidates(rules, ch).filter(|&n| n != font))
             .collect::<Vec<_>>()
             .join(";");
         groups.entry(chain).or_default().insert(ch);
@@ -544,19 +646,43 @@ pub fn rescue_fonts(
     groups.into_iter().collect()
 }
 
+/// The characters of `chars` that Word's `rescue_fonts` finds no face for: an
+/// East Asian one always gets a CJK face, any other none of its
+/// `symbol_candidates` has.
+pub fn unrescuable(chars: &FastSet<char>, font_index: &FontIndex) -> FastSet<char> {
+    let mut covered: HashMap<&str, FastSet<char>> = HashMap::new();
+    chars
+        .iter()
+        .copied()
+        .filter(|&ch| {
+            !crate::script::is_east_asian_char(ch)
+                && !symbol_candidates(Rules::Word, ch).any(|name| {
+                    covered
+                        .entry(name)
+                        .or_insert_with(|| covered_chars(name, chars, font_index))
+                        .contains(&ch)
+                })
+        })
+        .collect()
+}
+
 /// Word's fallback order for a non-East-Asian character the run font lacks
 /// (online export probe 2026-10-29: 151 characters under Arial, Aptos, Calibri
 /// and Times New Roman). Misc Symbols and Dingbats (☑ ★ ✓ ♠) come from the
 /// symbol face even when Arial has them; everything else from the first of
 /// Arial, Cambria Math and the symbol face with the glyph (‒ from Arial, ⇒ ‐ ∀
-/// from Cambria Math, ‱ ⁎ from Segoe UI Symbol). PowerPoint on Windows 11
-/// tries Sans Serif Collection after Cambria Math (`pptx/probe-glyph-fallback`:
-/// ‱ ⁎ come from it); where it is not installed the order is Word's.
-fn symbol_candidates(ch: char) -> impl Iterator<Item = &'static str> {
-    let lead: &[&str] = if ('\u{2600}'..='\u{27BF}').contains(&ch) {
-        &[]
-    } else {
-        &["Arial", "Cambria Math", "Sans Serif Collection"]
+/// from Cambria Math, ‱ ⁎ from Segoe UI Symbol). PowerPoint and Excel on
+/// Windows 11 try Sans Serif Collection after Cambria Math
+/// (`pptx/probe-glyph-fallback`: ‱ ⁎ come from it); where it is not installed
+/// the order is Word's.
+fn symbol_candidates(rules: Rules, ch: char) -> impl Iterator<Item = &'static str> {
+    let lead: &[&str] = match ch {
+        '\u{2600}'..='\u{27BF}' => &[],
+        _ if rules == Rules::Office => &["Arial", "Cambria Math", "Sans Serif Collection"],
+        // Thaana: Word links Dhivehi to MV Boli (rtl-font-fallback probe: a
+        // missing font drawn in Calibri, which lacks Thaana).
+        '\u{0780}'..='\u{07BF}' => &["MV Boli"],
+        _ => &["Arial", "Cambria Math"],
     };
     lead.iter().chain(SYMBOL_FALLBACK_FONTS).copied()
 }
@@ -564,7 +690,7 @@ fn symbol_candidates(ch: char) -> impl Iterator<Item = &'static str> {
 /// Font for East Asian characters the resolved fonts lack, shared by all of
 /// them. The best-covering candidate leads and the rest follow in list order,
 /// semicolon-separated so `register_font` tries each in turn.
-fn cjk_rescue_font(missing: &HashSet<char>, font_index: &FontIndex) -> String {
+fn cjk_rescue_font(missing: &FastSet<char>, font_index: &FontIndex) -> String {
     let script = script_of_chars(missing.iter().copied());
     // Hangul/kana gaps take the sans default (맑은 고딕 / MS Gothic); Han-only
     // gaps lead with MS Mincho, see `cjk_fallback_fonts`.
@@ -591,16 +717,18 @@ fn cjk_rescue_font(missing: &HashSet<char>, font_index: &FontIndex) -> String {
         .join(";")
 }
 
-pub fn register_font(
+pub fn register_font<M: Default>(
     pdf: &mut Pdf,
     font_name: &str,
     bold: bool,
     italic: bool,
     pdf_name: String,
-    alloc: &mut impl FnMut() -> Ref,
+    alloc: &mut dyn FnMut() -> Ref,
     ctx: &FontContext,
-) -> FontEntry {
-    let t0 = Instant::now();
+) -> FontEntry<M> {
+    // Bare wasm has no clock: no timings there.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let t0 = std::time::Instant::now();
     let refs = FontRefs {
         font: alloc(),
         descriptor: alloc(),
@@ -672,9 +800,9 @@ pub fn register_font(
             // SignPainter-HouseScript), but the reference machine had the real font.
             // A cursive body face is always worse than the family fallback.
             if entry.family != crate::table::FontFamily::Script
-                && m.font_path
-                    .as_deref()
-                    .is_some_and(|p| face_is_script_design(p, m.face_index))
+                && m.font_source
+                    .as_ref()
+                    .is_some_and(|s| face_is_script_design(s, m.face_index))
             {
                 log::info!("Rejecting script-classified altName \"{alt}\" for {primary}");
                 return None;
@@ -711,6 +839,16 @@ pub fn register_font(
             Some(m)
         })
         .or_else(|| {
+            // Probed in Word only.
+            if ctx.rules == Rules::Office {
+                return None;
+            }
+            let family = windows_core_family(primary, table_entry.and_then(|e| e.charset))?;
+            let m = try_candidate(family)?;
+            log::info!("Font substitution: {primary} → Windows family \"{family}\"");
+            Some(m)
+        })
+        .or_else(|| {
             // Likewise a missing one-word name starting with "Times" is Times
             // New Roman (Word for Mac probe panose: "TimesLT" and "TimesXY"
             // with any panose; "Zorblax" with Times New Roman's panose is
@@ -743,8 +881,10 @@ pub fn register_font(
             let family = table_entry.map(|e| e.family);
             let fallback = if bahnschrift {
                 "Calibri"
+            } else if table_entry.is_some_and(|e| e.thaana) {
+                "MV Boli"
             } else {
-                family_fallback(family)
+                family_fallback(family, table_entry.and_then(|e| e.charset))
             };
             let m = try_candidate(fallback)?;
             log::info!("Font substitution: {primary} → family {family:?} fallback \"{fallback}\"");
@@ -761,10 +901,11 @@ pub fn register_font(
     // symbol the document uses (SimSun has □ but not ☑), which used to render
     // as a blank. When no face resolved at all, only CJK is rescued: the
     // standard-14 Helvetica fallback can draw Latin but not Han.
-    let missing_chars: HashSet<char> = ctx
+    let missing_chars: FastSet<char> = ctx
         .used_chars
         .iter()
         .copied()
+        .filter(|&ch| ctx.rules.draws(ch))
         .filter(|ch| match result.as_ref() {
             Some(r) => !r.metrics.char_to_gid.contains_key(ch) || r.metrics.stand_ins.contains(ch),
             None => crate::script::is_east_asian_char(*ch),
@@ -788,7 +929,9 @@ pub fn register_font(
             plain_ascender_ratio: Some(r.metrics.plain_ascender_ratio),
             leading_ratio: Some(r.metrics.leading_ratio),
             drop_slack_ratio: Some(r.metrics.drop_slack_ratio),
+            ascii_widths: None,
             char_to_gid: Some(r.metrics.char_to_gid),
+            notdef_codes: r.metrics.notdef_codes,
             char_widths_1000: Some(r.metrics.char_widths_1000),
             char_ink_1000: Some(r.metrics.char_ink_1000),
             kern_pairs: if r.metrics.kern_pairs.is_empty() {
@@ -796,15 +939,21 @@ pub fn register_font(
             } else {
                 Some(r.metrics.kern_pairs)
             },
+            mark_anchors: r.metrics.mark_anchors,
+            space_advances_1000: r.metrics.space_advances_1000,
+            ligatures: r.metrics.ligatures,
+            figures: r.metrics.figures,
+            compositions: r.metrics.compositions,
             synthetic_bold: r.synthetic_bold,
             synthetic_italic: r.synthetic_italic,
             is_substituted: substituted.get(),
-            font_path: r.font_path,
+            font_source: r.font_source,
             face_index: r.face_index,
             gid_remap: r.metrics.gid_remap,
             code_glyphs: r.metrics.code_glyphs,
             ps_name: Some(r.metrics.ps_name),
             embedded_data: r.embedded_data,
+            rules: ctx.rules,
             ..FontEntry::unresolved(pdf_name, refs.font, missing_chars)
         },
         None => {
@@ -826,6 +975,7 @@ pub fn register_font(
                 .encoding_predefined(Name(b"WinAnsiEncoding"));
             FontEntry {
                 standard_font: Some(base_font),
+                rules: ctx.rules,
                 ..FontEntry::unresolved(pdf_name, refs.font, missing_chars)
             }
         }
@@ -836,10 +986,28 @@ pub fn register_font(
     // probes 2026-11-07: baseline 0.9965 em below the line top, 1.2004 em lines, for
     // "Bahnschrift" and for swiss_materials' Helvetica 55 Roman with altName
     // Bahnschrift Light; real Calibri lines are 0.954/1.221).
-    if bahnschrift && entry.font_path.is_some() {
+    if bahnschrift && entry.font_source.is_some() {
         entry.set_line_box(BAHNSCHRIFT_ASCENT, BAHNSCHRIFT_LINE_H);
     }
 
+    // Only the first name the document asks for, as Word looks it up (Helvetica
+    // is Arial): the fallbacks tried after it are ours. A Mac-only face the
+    // lookup skipped above is missing too. Bahnschrift is never listed; Word
+    // cannot export it, so supplying it changes nothing.
+    let requested = word_substitute(primary).unwrap_or(primary);
+    let key = (requested.to_lowercase(), bold, italic);
+    let skipped = has_alt && ctx.font_index.is_mac_only_family(requested);
+    let found = ctx.embedded_fonts.contains_key(&key) || ctx.font_index.exact_face(&key).is_some();
+    if !requested.is_empty() && !is_bahnschrift(requested) && (skipped || !found) {
+        entry.missing = Some(missing::MissingFont {
+            name: requested.to_owned(),
+            bold,
+            italic,
+            replaces: (requested != primary).then(|| primary.to_owned()),
+        });
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     log::debug!(
         "register_font: {font_name} bold={bold} italic={italic} → {:.1}ms",
         t0.elapsed().as_secs_f64() * 1000.0,
@@ -850,6 +1018,21 @@ pub fn register_font(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_font_fallback_follows_arabic_and_hebrew_charsets() {
+        use super::family_fallback as f;
+        use crate::table::FontFamily::*;
+        assert_eq!(f(Some(Auto), Some(0xB2)), "Arial");
+        assert_eq!(f(Some(Swiss), Some(0xB2)), "Arial");
+        assert_eq!(f(Some(Modern), Some(0xB2)), "Tahoma");
+        assert_eq!(f(Some(Roman), Some(0xB2)), "Sakkal Majalla");
+        assert_eq!(f(Some(Auto), Some(0xB1)), "Arial");
+        assert_eq!(f(Some(Roman), Some(0xB1)), "Times New Roman");
+        assert_eq!(f(Some(Auto), Some(0x00)), "Calibri");
+        assert_eq!(f(Some(Roman), Some(0x00)), "Cambria");
+        assert_eq!(f(None, None), "Cambria");
+    }
+
     use super::*;
 
     #[test]
@@ -865,13 +1048,18 @@ mod tests {
         let embedded: EmbeddedFonts = [false, true]
             .map(|bold| (("synthetic hyphen".to_string(), bold, false), face.clone()))
             .into();
-        let chars: HashSet<char> = "-\u{2011}".chars().collect();
+        let chars: FastSet<char> = "-\u{2011}".chars().collect();
         let ctx = FontContext {
             embedded_fonts: &embedded,
             font_table: &FontTable::new(),
             used_chars: &chars,
             word_text: true,
+            rules: Rules::Word,
+            compress: |data, level| pdf_out::deflate(data, level.into()),
             extra_glyphs: None,
+            ligature_text: "",
+            figure_text: &[],
+            composition_text: "",
             font_index: discovery::test_index(),
             font_files: &FontFiles::default(),
         };
@@ -882,7 +1070,7 @@ mod tests {
             Ref::new(next)
         };
         for (bold, name) in [(false, "F1"), (true, "F2")] {
-            let entry = register_font(
+            let entry: FontEntry = register_font(
                 &mut pdf,
                 "Synthetic Hyphen",
                 bold,
@@ -891,7 +1079,7 @@ mod tests {
                 &mut alloc,
                 &ctx,
             );
-            assert!(entry.font_path.is_none(), "{name} uses the embedded face");
+            assert!(entry.font_source.is_none(), "{name} uses the embedded face");
         }
         let pdf = String::from_utf8_lossy(&pdf.finish()).into_owned();
         let font_files: Vec<&str> = pdf
@@ -909,7 +1097,7 @@ mod tests {
 
     #[test]
     fn cjk_script_from_charset_then_name_then_text() {
-        let none = HashSet::new();
+        let none = FastSet::default();
         assert_eq!(
             classify_cjk_script("Whatever", Some(0x80), &none),
             CjkScript::Japanese
@@ -932,12 +1120,12 @@ mod tests {
             CjkScript::Korean
         );
         // Otherwise the text decides; Han alone stays Unknown.
-        let kana: HashSet<char> = "表タイトル".chars().collect();
+        let kana: FastSet<char> = "表タイトル".chars().collect();
         assert_eq!(
             classify_cjk_script("Mystery", None, &kana),
             CjkScript::Japanese
         );
-        let han: HashSet<char> = "発表".chars().collect();
+        let han: FastSet<char> = "発表".chars().collect();
         assert_eq!(
             classify_cjk_script("Mystery", None, &han),
             CjkScript::Unknown
@@ -961,12 +1149,13 @@ mod tests {
 
     #[test]
     fn missing_glyphs_take_words_fallback_per_character() {
-        let lead = |missing: &str, ch: char| {
-            rescue_fonts(&missing.chars().collect(), discovery::test_index())
+        let lead_by = |rules, missing: &str, ch: char| {
+            rescue_fonts(rules, &missing.chars().collect(), discovery::test_index())
                 .into_iter()
                 .find(|(_, chars)| chars.contains(&ch))
                 .map(|(chain, _)| chain.split(';').next().unwrap().to_string())
         };
+        let lead = |missing: &str, ch: char| lead_by(Rules::Word, missing, ch);
         // One document, three faces, as in Word's export.
         let missing = "\u{2010}\u{21D2}\u{2611}\u{2605}\u{2012}\u{2031}";
         assert_eq!(lead(missing, '\u{2010}').as_deref(), Some("Cambria Math"));
@@ -980,12 +1169,15 @@ mod tests {
             Some("Segoe UI Symbol")
         );
         assert_eq!(lead(missing, '\u{2012}').as_deref(), Some("Arial"));
-        // Sans Serif Collection (Windows 11) first where it is installed.
-        let ssc = discovery::test_index()
-            .find_font_file("Sans Serif Collection", false, false)
-            .is_some();
         assert_eq!(
             lead(missing, '\u{2031}').as_deref(),
+            Some("Segoe UI Symbol")
+        );
+        // Sans Serif Collection (Windows 11) first in PowerPoint, where it is
+        // installed.
+        let ssc = discovery::test_index().has_family("Sans Serif Collection");
+        assert_eq!(
+            lead_by(Rules::Office, missing, '\u{2031}').as_deref(),
             Some(if ssc {
                 "Sans Serif Collection"
             } else {
@@ -1000,13 +1192,29 @@ mod tests {
     }
 
     #[test]
+    fn code_page_variants_map_to_core_windows_faces() {
+        let f = windows_core_family;
+        assert_eq!(f("Arial CYR", None), Some("Arial"));
+        assert_eq!(f("ArialZqx", Some(0)), Some("Arial"));
+        assert_eq!(f("Courier New CE", Some(0xEE)), Some("Courier New"));
+        assert_eq!(f("Courier Zqx", None), Some("Courier New"));
+        assert_eq!(
+            f("Times New Roman CYR", Some(0xCC)),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            f("Times New Roman Greek", Some(0xA1)),
+            Some("Times New Roman")
+        );
+        assert_eq!(f("Times New Roman CYR", Some(0)), None);
+        assert_eq!(f("Times New Roman CE", Some(0xEE)), None);
+        assert_eq!(f("Verdana CYR", Some(0xCC)), None);
+    }
+
+    #[test]
     fn missing_fonts_resolve_as_word_does() {
-        // Needs the Office fonts (Aptos, Calibri, Cambria …): docxide-pdf runs
-        // it against its private font mirror. Skip where Aptos is missing.
-        if crate::discovery::test_index()
-            .find_font_file("Aptos", false, false)
-            .is_none()
-        {
+        // Needs the Office fonts (Aptos, Calibri, Cambria …).
+        if !discovery::test_index().has_family("Aptos") {
             eprintln!("skipped: Aptos is not installed (set OFFICE_PDF_FONTS)");
             return;
         }
@@ -1019,6 +1227,8 @@ mod tests {
                         alt_name,
                         family,
                         charset: None,
+                        latin_code_page: true,
+                        thaana: false,
                     };
                     (name.to_string(), e)
                 })
@@ -1029,17 +1239,22 @@ mod tests {
                 next += 1;
                 Ref::new(next)
             };
-            let chars: HashSet<char> = "Ab".chars().collect();
+            let chars: FastSet<char> = "Ab".chars().collect();
             let ctx = FontContext {
                 embedded_fonts: &EmbeddedFonts::new(),
                 font_table: &table,
                 used_chars: &chars,
                 word_text: true,
+                rules: Rules::Word,
+                compress: |data, level| pdf_out::deflate(data, level.into()),
                 extra_glyphs: None,
+                ligature_text: "",
+                figure_text: &[],
+                composition_text: "",
                 font_index: discovery::test_index(),
                 font_files: &FontFiles::default(),
             };
-            let entry = register_font(
+            let entry: FontEntry = register_font(
                 &mut Pdf::new(),
                 run,
                 false,
@@ -1048,16 +1263,19 @@ mod tests {
                 &mut alloc,
                 &ctx,
             );
-            let path = entry.font_path.expect("resolved to a file");
-            // Office cloud fonts sit in a folder named after the family,
-            // in files named by number.
-            let cloud = path
-                .parent()
-                .and_then(|dir| Some((dir.parent()?.file_name()?, dir.file_name()?)))
-                .filter(|(parent, _)| parent.eq_ignore_ascii_case("CloudFonts"));
-            match cloud {
-                Some((_, family)) => format!("{}.ttf", family.to_string_lossy().to_lowercase()),
-                None => path.file_name().unwrap().to_string_lossy().to_lowercase(),
+            let Some(FontSource::File(path)) = entry.font_source else {
+                panic!("resolved to a file");
+            };
+            let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
+            // Office's cloud fonts are numbered files under their family's
+            // name, and Windows abbreviates Courier New.
+            if name.trim_end_matches(".ttf").parse::<u64>().is_ok() {
+                let family = path.parent().and_then(|p| p.file_name()).unwrap();
+                format!("{}.ttf", family.to_string_lossy().to_lowercase())
+            } else if name == "cour.ttf" {
+                "courier new.ttf".into()
+            } else {
+                name
             }
         };
         use FontFamily::*;
@@ -1092,20 +1310,98 @@ mod tests {
             "arial.ttf"
         );
         assert_eq!(resolve("Liberation Sans", None), "arial.ttf");
+        assert_eq!(
+            resolve("Arial CYR", Some(("Arial CYR", Roman, None))),
+            "arial.ttf"
+        );
         // A face's full name resolves to that face of its family, not to the
         // missing-font fallback.
         assert_eq!(
             resolve("Arial Bold", Some(("Arial Bold", Roman, None))),
             "arialbd.ttf"
         );
-        // Courier New is cour.ttf in Windows' fonts folder.
-        let courier = resolve(
-            "Arial Bold",
-            Some(("Arial Bold", Auto, Some("Courier New"))),
+        assert_eq!(
+            resolve(
+                "Arial Bold",
+                Some(("Arial Bold", Auto, Some("Courier New")))
+            ),
+            "courier new.ttf"
         );
-        assert!(
-            matches!(courier.as_str(), "courier new.ttf" | "cour.ttf"),
-            "{courier}"
-        );
+    }
+
+    #[test]
+    fn non_drawing_format_chars_are_not_missing_or_embedded() {
+        const UNMAPPED: &[u8] = include_bytes!("testdata/nb-hyphen-none.ttf");
+        const MAPPED: &[u8] = include_bytes!("testdata/zero-width-controls.ttf");
+        let ignored = [
+            '\u{200B}', '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{FEFF}',
+        ];
+        let growing = ['\u{2060}', '\u{2064}'];
+        let chars: FastSet<char> = ['1', '2']
+            .into_iter()
+            .chain(ignored)
+            .chain(growing)
+            .collect();
+        let empty_index = FontIndex::for_setup(&FontSetup {
+            dirs: Vec::new(),
+            cache: false,
+            system: false,
+        });
+
+        // Test both a face lacking all six controls and one that maps all six.
+        for font_bytes in [UNMAPPED, MAPPED] {
+            let mut mem = super::memory::MemoryFonts::default();
+            assert_eq!(mem.add(font_bytes.to_vec()), 1);
+            let _guard = super::memory::install(&std::sync::Arc::new(mem));
+            let mut next = 0;
+            let mut alloc = || {
+                next += 1;
+                Ref::new(next)
+            };
+            let ctx = FontContext {
+                embedded_fonts: &EmbeddedFonts::new(),
+                font_table: &FontTable::default(),
+                used_chars: &chars,
+                word_text: true,
+                rules: Rules::Word,
+                compress: |data, level| pdf_out::deflate(data, level.into()),
+                ligature_text: "",
+                figure_text: &[],
+                composition_text: "",
+                extra_glyphs: None,
+                font_index: empty_index,
+                font_files: &FontFiles::default(),
+            };
+            let entry: FontEntry = register_font(
+                &mut Pdf::new(),
+                "NB Hyphen Fixture none",
+                false,
+                false,
+                "F1".into(),
+                &mut alloc,
+                &ctx,
+            );
+            let cmap = entry.char_to_gid.as_ref().expect("resolved synthetic font");
+            for ch in ignored {
+                assert!(
+                    !entry.missing_chars.contains(&ch),
+                    "U+{:04X} should not trigger fallback",
+                    ch as u32
+                );
+                assert!(
+                    !cmap.contains_key(&ch),
+                    "U+{:04X} should not be embedded in cmap",
+                    ch as u32
+                );
+                assert_eq!(entry.char_width_1000(ch), 0.0);
+            }
+            for ch in growing {
+                assert!(
+                    entry.missing_chars.contains(&ch),
+                    "U+{:04X} should still trigger fallback",
+                    ch as u32
+                );
+            }
+        }
     }
 }

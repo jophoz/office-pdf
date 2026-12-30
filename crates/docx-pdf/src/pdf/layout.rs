@@ -2,12 +2,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use crate::fast_hash::FastMap;
 use crate::fonts::{FontEntry, drawn_char_count, font_key_buf, is_non_drawing_format_char};
 use crate::model::{
     Alignment, FormCheckbox, ParagraphBorder, Run, TabAlignment, TabStop, TextFill, TextOutline,
     TextShadow, VertAlign,
 };
+use office_fonts::fast_hash::FastMap;
 
 use super::RenderContext;
 use super::images::EffectXObjs;
@@ -611,9 +611,7 @@ pub(super) fn math_box<'f>(
     fonts: &'f HashMap<String, FontEntry>,
 ) -> Option<(&'f FontEntry, &'f Arc<crate::math::MathBox>)> {
     let entry = fonts.get(super::fonts::MATH_FONT_KEY)?;
-    let mb = entry
-        .math_boxes
-        .get(&Arc::as_ptr(run.math.as_ref()?).addr())?;
+    let mb = entry.extra.get(&Arc::as_ptr(run.math.as_ref()?).addr())?;
     Some((entry, mb))
 }
 

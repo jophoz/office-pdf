@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::docx::{CmykUse, decode_cmyk_jpeg};
 use crate::fonts::FontEntry;
+use drawingml::metafile::{emf_to_form_xobject, svg_to_form_xobject};
 
 use super::color::{Raster, ShapeLook, ShapeText};
 use pdf_out::canvas::{self, Content};
@@ -1056,11 +1057,15 @@ impl<A: FnMut() -> Ref> Embedder<'_, A> {
                 // The xobj_ref we already allocated is unused — the translator
                 // allocates its own — so map the slot to the Form XObject ref instead.
                 let form_ref = if img.format == ImageFormat::Emf {
-                    super::emf::emf_to_form_xobject(
-                        &img.data, self.pdf, self.alloc, self.fonts, img.lum,
-                    )
+                    let recolor = |mut c: [u8; 3]| {
+                        if let Some((bright, contrast)) = img.lum {
+                            apply_lum(&mut c, bright, contrast);
+                        }
+                        c
+                    };
+                    emf_to_form_xobject(&img.data, self.pdf, self.alloc, self.fonts, &recolor)
                 } else {
-                    super::svg::svg_to_form_xobject(&img.data, self.pdf, self.alloc)
+                    svg_to_form_xobject(&img.data, self.pdf, self.alloc)
                 };
                 if let Some(form_ref) = form_ref {
                     return form_ref;

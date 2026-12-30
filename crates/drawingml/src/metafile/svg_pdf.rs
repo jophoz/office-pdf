@@ -9,10 +9,11 @@ use pdf_writer::{Pdf, Rect, Ref};
 use super::svg::{IDENTITY, Seg, parse};
 use super::{fill_rgb, stroke_rgb};
 
-pub(super) fn svg_to_form_xobject(
+/// An SVG picture as a PDF Form XObject on the unit square.
+pub fn svg_to_form_xobject(
     svg: &[u8],
     pdf: &mut Pdf,
-    alloc: &mut impl FnMut() -> Ref,
+    alloc: &mut dyn FnMut() -> Ref,
 ) -> Option<Ref> {
     let drawing = parse(svg)?;
     let [vx, vy, vw, vh] = drawing.view_box;

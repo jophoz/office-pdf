@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, HashMap};
 use pdf_writer::{Pdf, Ref};
 
 use crate::ConvertOptions;
-use crate::fast_hash::{FastMap, FastSet};
-use crate::fonts::{FontContext, FontEntry, FontFiles, FontIndex, font_key_buf, register_font};
+use crate::fonts::{
+    FontContext, FontEntry, FontFiles, FontIndex, Rules, font_key_buf, register_font,
+};
 use crate::model::{Block, Document, FieldCode, IfPart, ImageFormat, Paragraph, Run};
+use office_fonts::fast_hash::{FastMap, FastSet};
 
 use super::collect_paras;
 use super::header_footer::hf_paragraphs;
@@ -551,7 +553,7 @@ fn register_math_font(
             *gid = entry.gid_remap.get(gid).copied().unwrap_or(0);
         }
     }
-    entry.math_boxes = zones
+    entry.extra = zones
         .into_iter()
         .zip(boxes)
         .map(|((z, _), b)| (std::sync::Arc::as_ptr(z).addr(), std::sync::Arc::new(b)))
@@ -574,6 +576,8 @@ pub(super) fn collect_and_register_fonts(
         font_table: &doc.font_table,
         used_chars: &no_chars,
         word_text: false,
+        rules: Rules::Word,
+        compress: crate::compression::zlib,
         extra_glyphs: None,
         ligature_text: "",
         figure_text: &[],
@@ -766,9 +770,10 @@ pub(super) fn collect_and_register_fonts(
     for entry in seen_fonts.values() {
         all_missing.extend(&entry.missing_chars);
     }
-    for (i, (fallback_font_name, chars)) in crate::fonts::rescue_fonts(&all_missing, font_index)
-        .into_iter()
-        .enumerate()
+    for (i, (fallback_font_name, chars)) in
+        crate::fonts::rescue_fonts(Rules::Word, &all_missing, font_index)
+            .into_iter()
+            .enumerate()
     {
         let fallback_key = format!("{GLYPH_FALLBACK}{i}");
         let pdf_name = format!("F{}", font_order.len() + 1);

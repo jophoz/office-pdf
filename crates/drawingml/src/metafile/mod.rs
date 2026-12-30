@@ -13,6 +13,9 @@ pub mod svg;
 pub(crate) mod svg_pdf;
 pub mod wmf;
 
+pub use emf_pdf::emf_to_form_xobject;
+pub use svg_pdf::svg_to_form_xobject;
+
 use std::collections::HashMap;
 
 use office_fonts::FontEntry;
@@ -79,8 +82,13 @@ pub(crate) fn form_xobject(
 ) -> Option<Ref> {
     let mut alloc = || alloc();
     match format {
-        ImageFormat::Emf => emf_pdf::emf_to_form_xobject(data, pdf, &mut alloc, fonts, lum),
-        ImageFormat::Svg => svg_pdf::svg_to_form_xobject(data, pdf, &mut alloc),
+        ImageFormat::Emf => emf_to_form_xobject(data, pdf, &mut alloc, fonts, &|mut c| {
+            if let Some((bright, contrast)) = lum {
+                crate::image_embed::apply_lum(&mut c, bright, contrast);
+            }
+            c
+        }),
+        ImageFormat::Svg => svg_to_form_xobject(data, pdf, &mut alloc),
         _ => None,
     }
 }

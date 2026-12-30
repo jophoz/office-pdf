@@ -8,14 +8,15 @@
 //!
 //! Extra font directories: OFFICE_PDF_FONTS (`;`-separated on Windows).
 
+use office_fonts::fast_hash::FastSet;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use drawingml::color::{fill_rgb, stroke_rgb};
 use drawingml::shape_path::{draw_shape_path, shape_text_rect};
 use drawingml::{ImageEmbedder, Picture, ShapeGeometry, draw_image};
 use office_fonts::table::FontTable;
-use office_fonts::{FontContext, FontIndex, FontSetup, register_font};
+use office_fonts::{FontContext, FontIndex, FontSetup, FontSource, register_font};
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
 use text_layout::{Align, ParagraphStyle, Span, draw_paragraph, layout};
@@ -31,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let title = "Olá, office-pdf! Ação, coração, 123 €";
     let caption_lead = "Quebra de linha: ";
     let caption = "texto medido com a fonte embutida, quebrado nas oportunidades do UAX #14 e justificado dentro do retângulo de texto de uma forma predefinida do DrawingML.";
-    let used: HashSet<char> = [title, caption_lead, caption]
+    let used: FastSet<char> = [title, caption_lead, caption]
         .iter()
         .flat_map(|t| t.chars())
         .collect();
@@ -40,20 +41,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let font_index = FontIndex::for_setup(&FontSetup::from_env());
     let (embedded, table, files) = (HashMap::new(), FontTable::new(), RefCell::default());
-    let ctx = FontContext {
-        embedded_fonts: &embedded,
-        font_table: &table,
-        used_chars: &used,
-        word_text: false,
-        extra_glyphs: None,
-        font_index,
-        font_files: &files,
-    };
+    let ctx = FontContext::office(&embedded, &table, &used, font_index, &files);
     let font = doc.with_parts(|pdf, mut alloc| {
         register_font(pdf, &font_name, false, false, "F1".into(), &mut alloc, &ctx)
     });
-    match &font.font_path {
-        Some(path) => eprintln!(
+    match &font.font_source {
+        Some(FontSource::File(path)) => eprintln!(
             "{font_name} -> {}{}",
             path.display(),
             if font.is_substituted {
@@ -62,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ""
             }
         ),
-        None => eprintln!("{font_name} -> no installed face; standard-14 font"),
+        _ => eprintln!("{font_name} -> no installed face; standard-14 font"),
     }
 
     let mut content = Content::new();

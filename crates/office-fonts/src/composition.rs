@@ -1,13 +1,13 @@
 //! Canonical composition of a letter and one combining diacritical mark.
 
 /// Whether `ch` is in the Combining Diacritical Marks block.
-pub(crate) fn is_combining_mark(ch: char) -> bool {
+pub fn is_combining_mark(ch: char) -> bool {
     ('\u{300}'..='\u{36F}').contains(&ch)
 }
 
 /// The precomposed character Unicode's canonical composition (NFC) makes of
 /// `base` followed by `mark`.
-pub(crate) fn compose(base: char, mark: char) -> Option<char> {
+pub fn compose(base: char, mark: char) -> Option<char> {
     COMPOSITIONS
         .iter()
         .filter(|&&(m, _)| m == mark)

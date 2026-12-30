@@ -289,11 +289,8 @@ de gradiente.
 
 ## Pendências pequenas
 
-- DOCX (`crates/docx-pdf`): o binário leva duas cópias do código
-  de fontes (`docx-pdf/src/fonts` e `office-fonts`), com índices de cache
-  separados. Unificar ficou possível: o crate não acompanha mais o docxide.
-  Falta também um CI que rode a suíte do Word daqui (hoje ela roda de dentro
-  de `crates/docx-pdf`).
+- DOCX (`crates/docx-pdf`): falta um CI que rode a suíte do Word daqui (hoje
+  ela roda de dentro de `crates/docx-pdf`).
 - `xlsx_pdf::render`, a medir ou fazer: o pixel a
   mais ou a menos de parte das linhas quebradas, centralizadas ou à direita
   (MEASUREMENTS, "Desenho das células"); o deslocamento do itálico
@@ -398,11 +395,13 @@ de gradiente.
   `fillRef`/`lnRef` (o PPTX já usa). O XLSX passa a usar `props` quando
   desenhar formas.
 
-- O que o `docx-pdf` ainda tem em cópia própria, além das fontes: os
-  desenhistas de EMF e SVG (`pdf/emf.rs`, `pdf/svg.rs`, contra
-  `drawingml::metafile`), que dependem do `FontEntry`. As funções muito longas
+- `docx-pdf`: não sobrou cópia de geometria, metafiles, fontes ou escrita do
+  PDF. A incorporação de imagens (`pdf/images.rs`, contra
+  `drawingml::image_embed`) continua separada: reamostragem, brilho e efeitos
+  seguem regras medidas diferentes. As funções muito longas
   (`render_paragraph_block` passa de 3400 linhas) se dividem quando houver
   algo a corrigir nelas.
 - As regras de substituição de fontes em `office-fonts/src/resolve.rs` são as
-  do Word. Confirme com exportações do Excel e do PowerPoint antes de confiar
+  do Word, fora as que `Rules::Office` separa. Medir no Excel e no PowerPoint
+  as que hoje ficam desligadas neles (lista em VENDORED.md). Confirme com exportações do Excel e do PowerPoint antes de confiar
   nelas para esses formatos.

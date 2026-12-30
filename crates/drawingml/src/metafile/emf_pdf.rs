@@ -113,30 +113,31 @@ fn stock_object(index: u32) -> Option<EmfObject> {
     })
 }
 
-struct Translator<'a> {
+struct Translator<'a, M> {
     mapper: Mapper,
     state: EmfState,
     stack: Vec<EmfState>,
     objects: HashMap<u32, EmfObject>,
     content: Content,
-    fonts: &'a HashMap<String, FontEntry>,
+    fonts: &'a HashMap<String, FontEntry<M>>,
     /// PDF font name → font object, for the form's resources.
     used_fonts: BTreeMap<String, Ref>,
-    /// `a:lum` brightness/contrast, applied to every colour the metafile
-    /// sets (Word recolours the rasterised picture; swiss_materials' stamp
+    /// `a:lum` brightness/contrast in the caller's rule (Word's and
+    /// PowerPoint's differ), applied to every colour the metafile sets (Word recolours the rasterised picture; swiss_materials' stamp
     /// is drawn light grey).
-    lum: Option<(f32, f32)>,
+    recolor: &'a dyn Fn([u8; 3]) -> [u8; 3],
 }
 
 /// Translate an EMF byte stream into a PDF Form XObject. Returns the
 /// allocated Ref, or `None` if the input isn't a parseable EMF. Text draws
-/// with the fonts `collect_and_register_fonts` registered for it.
-pub(super) fn emf_to_form_xobject(
+/// with `fonts`, by `office_fonts::font_key_for`; `recolor` is the picture's
+/// recolouring.
+pub fn emf_to_form_xobject<M>(
     emf: &[u8],
     pdf: &mut Pdf,
-    alloc: &mut impl FnMut() -> Ref,
-    fonts: &HashMap<String, FontEntry>,
-    lum: Option<(f32, f32)>,
+    alloc: &mut dyn FnMut() -> Ref,
+    fonts: &HashMap<String, FontEntry<M>>,
+    recolor: &dyn Fn([u8; 3]) -> [u8; 3],
 ) -> Option<Ref> {
     let header = parse_header(emf)?;
     let bounds_size = header.bounds_size();
@@ -153,7 +154,7 @@ pub(super) fn emf_to_form_xobject(
         content: Content::new(),
         fonts,
         used_fonts: BTreeMap::new(),
-        lum,
+        recolor,
     };
     for_each_record(emf, |rec| {
         t.record(rec);
@@ -181,18 +182,10 @@ pub(super) fn emf_to_form_xobject(
     Some(form_ref)
 }
 
-impl Translator<'_> {
+impl<M> Translator<'_, M> {
     fn record(&mut self, rec: &EmfRecord) {
         use EmfRecord::*;
-        let lum = self.lum;
-        let lum_color = |c: [u8; 3]| -> [u8; 3] {
-            let Some((bright, contrast)) = lum else {
-                return c;
-            };
-            let mut c = c;
-            crate::image_embed::apply_lum(&mut c, bright, contrast);
-            c
-        };
+        let lum_color = self.recolor;
         let state = &mut self.state;
         match rec {
             Header | Eof | Skip => {}

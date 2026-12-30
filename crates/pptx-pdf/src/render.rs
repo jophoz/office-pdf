@@ -14,6 +14,7 @@
 //! (P7) inside its frame, each one's text in its own text box, and a chart
 //! ([`crate::chart`]) fills its frame.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::HashSet;
 
 use drawingml::props::{Fill, StyleMatrix, Xfrm};
@@ -411,7 +412,7 @@ pub fn render(p: &Presentation, options: &Options) -> Result<Vec<u8>, Error> {
     let index = FontIndex::for_setup(&options.font_setup);
     // The fonts and characters of every text, embedded once.
     let mut keys = HashSet::new();
-    let mut chars: HashSet<char> = HashSet::new();
+    let mut chars: FastSet<char> = FastSet::default();
     for &(number, slide) in &shown {
         if deadline.expired() {
             return Err(Error::Timeout);

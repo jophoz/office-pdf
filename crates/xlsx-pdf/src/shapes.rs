@@ -6,6 +6,7 @@
 //! A shape with its own anchor takes the anchor's box; a group's members
 //! are placed in it through the group's child space.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::HashSet;
 
 use drawingml::props::Fill;
@@ -90,7 +91,7 @@ pub(crate) fn collect(
     sheet: usize,
     index: &FontIndex,
     keys: &mut HashSet<text::FontKey>,
-    chars: &mut HashSet<char>,
+    chars: &mut FastSet<char>,
 ) {
     let Some(s) = wb.sheets.get(sheet) else {
         return;

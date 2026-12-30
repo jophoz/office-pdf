@@ -26,8 +26,8 @@
 
 use std::collections::HashMap;
 
-use crate::fast_hash::FastMap;
 use crate::fonts::FontEntry;
+use office_fonts::fast_hash::FastMap;
 
 use super::layout::{TextLine, WordChunk};
 

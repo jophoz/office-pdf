@@ -18,7 +18,6 @@
 mod compression;
 mod docx;
 mod error;
-mod fast_hash;
 mod fonts;
 mod limits;
 mod math;

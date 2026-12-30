@@ -211,7 +211,7 @@ impl ImageEmbedder {
         let Some(index) = self.font_index else {
             return out;
         };
-        let mut faces: HashMap<(String, bool, bool), std::collections::HashSet<char>> =
+        let mut faces: HashMap<(String, bool, bool), office_fonts::fast_hash::FastSet<char>> =
             HashMap::new();
         for (face, bold, italic, text) in crate::metafile::emf_text(data) {
             faces
@@ -225,15 +225,7 @@ impl ImageEmbedder {
         let table = office_fonts::table::FontTable::new();
         let files = office_fonts::FontFiles::default();
         for ((face, bold, italic), chars) in faces {
-            let ctx = office_fonts::FontContext {
-                embedded_fonts: &embedded,
-                font_table: &table,
-                used_chars: &chars,
-                word_text: false,
-                extra_glyphs: None,
-                font_index: index,
-                font_files: &files,
-            };
+            let ctx = office_fonts::FontContext::office(&embedded, &table, &chars, index, &files);
             self.font_count += 1;
             let name = format!("Mf{}", self.font_count);
             let entry =

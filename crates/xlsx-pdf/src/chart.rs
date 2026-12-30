@@ -2,6 +2,7 @@
 //! `drawingml_pdf::chart`, the code the PPTX converter draws its charts
 //! with, and their text set in the workbook's fonts.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::HashSet;
 
 use drawingml::Theme;
@@ -50,7 +51,7 @@ pub(crate) fn collect(
     labels: &[&Label],
     theme: &Theme,
     keys: &mut HashSet<FontKey>,
-    chars: &mut HashSet<char>,
+    chars: &mut FastSet<char>,
 ) {
     for l in labels {
         keys.insert(font_key(&l.props, theme));

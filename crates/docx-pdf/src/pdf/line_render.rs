@@ -8,9 +8,9 @@ use pdf_out::canvas::{Content, TjItem};
 use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Buf, Name, Primitive, Rect, Str};
 
-use crate::fast_hash::FastMap;
 use crate::fonts::{FontEntry, encode_as_gids, to_winansi_bytes};
 use crate::model::{Alignment, FormCheckbox, ParagraphBorder, TextFill, UnderlineStyle};
+use office_fonts::fast_hash::FastMap;
 
 use super::color::{fill_color_or_black, stroke_color_or_black};
 use super::layout::{MixedJustify, TextLine, WordChunk, char_justify_gaps, spaces_before_each};

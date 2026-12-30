@@ -21,7 +21,7 @@ pub(super) fn body_runs<'a>(doc: &'a Document) -> impl Iterator<Item = &'a Run> 
 /// default, else Word's en-US.
 pub(super) fn document_lang(doc: &Document) -> String {
     // A fast map: one lookup per letter of the body.
-    let mut letters: crate::fast_hash::FastMap<&str, usize> = Default::default();
+    let mut letters: office_fonts::fast_hash::FastMap<&str, usize> = Default::default();
     for run in body_runs(doc) {
         for ch in run.text.chars().filter(|c| c.is_alphabetic()) {
             if let Some(lang) = layout::run_lang(run, layout::Script::of(ch)) {

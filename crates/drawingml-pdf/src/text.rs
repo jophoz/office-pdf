@@ -35,6 +35,7 @@
 //! × 92 = 112 px, not 1.2 × the size), and advances are the `hdmx` record's
 //! or the outline's rounded to the pixel, as in Excel's cells.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -46,7 +47,9 @@ use drawingml::text::{
 use drawingml::{ShapeGeometry, Theme};
 use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
-use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, register_font};
+use office_fonts::{
+    EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSource, Rules, register_font,
+};
 use pdf_out::canvas::{Content, concat};
 use pdf_out::document::DocumentWriter;
 use pdf_writer::types::TextRenderingMode;
@@ -76,11 +79,7 @@ struct FaceLine {
 
 impl FaceLine {
     fn of(entry: &FontEntry) -> Self {
-        let measured = match (&entry.font_path, &entry.embedded_data) {
-            (Some(path), _) => office_fonts::metrics::file_line_box(path, entry.face_index),
-            (None, Some(data)) => office_fonts::metrics::data_line_box(data, entry.face_index),
-            (None, None) => None,
-        };
+        let measured = entry.probe(office_fonts::metrics::line_box).flatten();
         Self {
             split: text_layout::office_split(entry),
             height: measured.map_or(UNMEASURED_LINE, |(a, d)| a + d),
@@ -743,7 +742,7 @@ fn stack(p: &mut PreparedParagraph) {
 
 impl Prepared {
     /// The fonts and characters it draws with.
-    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut HashSet<char>) {
+    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut FastSet<char>) {
         for p in &self.paragraphs {
             for piece in p.pieces.iter().chain(&p.bullet) {
                 keys.insert(piece.style.key.clone());
@@ -803,7 +802,7 @@ impl Label {
         self.style.size
     }
 
-    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut HashSet<char>) {
+    pub fn collect(&self, keys: &mut HashSet<FontKey>, chars: &mut FastSet<char>) {
         keys.insert(self.style.key.clone());
         chars.extend(self.text.chars());
     }
@@ -893,12 +892,10 @@ fn embedded_fonts(keys: &[FontKey], carried: &[EmbeddedFont]) -> EmbeddedFonts {
 }
 
 /// The `hdmx` records of a registered face for `chars`.
-fn face_hdmx(entry: &FontEntry, chars: &HashSet<char>) -> HintedAdvances {
-    match (&entry.font_path, &entry.embedded_data) {
-        (Some(path), _) => office_fonts::metrics::file_hdmx(path, entry.face_index, chars),
-        (None, Some(data)) => office_fonts::metrics::data_hdmx(data, entry.face_index, chars),
-        (None, None) => Vec::new(),
-    }
+fn face_hdmx(entry: &FontEntry, chars: &FastSet<char>) -> HintedAdvances {
+    entry
+        .probe(|face| office_fonts::metrics::hdmx(face, chars))
+        .unwrap_or_default()
 }
 
 /// The fonts registered for the document, with their line split.
@@ -908,7 +905,7 @@ pub struct Fonts {
     /// Faces for characters the run fonts lack, each with the characters it
     /// draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans Serif
     /// Collection, Segoe UI Symbol …, as PowerPoint picks them).
-    rescue: Vec<(FontEntry, HashSet<char>)>,
+    rescue: Vec<(FontEntry, FastSet<char>)>,
     /// The line split of each rescue face: it moves the baseline of the
     /// line it draws in ([`Span::face_box`]).
     rescue_split: Vec<FaceLine>,
@@ -930,7 +927,7 @@ impl Fonts {
     pub fn register(
         doc: &mut DocumentWriter,
         keys: HashSet<FontKey>,
-        chars: &HashSet<char>,
+        chars: &FastSet<char>,
         index: &FontIndex,
         carried: &[EmbeddedFont],
         prefix: &str,
@@ -941,15 +938,7 @@ impl Fonts {
         let embedded = embedded_fonts(&keys, carried);
         let table = FontTable::new();
         let files = Default::default();
-        let ctx = FontContext {
-            embedded_fonts: &embedded,
-            font_table: &table,
-            used_chars: chars,
-            word_text: false,
-            extra_glyphs: None,
-            font_index: index,
-            font_files: &files,
-        };
+        let ctx = FontContext::office(&embedded, &table, chars, index, &files);
         let mut faces = Vec::new();
         let mut hdmx = HashMap::new();
         for (i, key) in keys.into_iter().enumerate() {
@@ -969,13 +958,13 @@ impl Fonts {
             }
             faces.push((key, entry));
         }
-        let missing: HashSet<char> = faces
+        let missing: FastSet<char> = faces
             .iter()
             .flat_map(|(_, e)| e.missing_chars.iter().copied())
             .filter(|c| !c.is_whitespace() && !c.is_control())
             .collect();
         let mut rescue = Vec::new();
-        for (name, chars) in office_fonts::rescue_fonts(&missing, index) {
+        for (name, chars) in office_fonts::rescue_fonts(Rules::Office, &missing, index) {
             let pdf_name = format!("{prefix}{}", faces.len() + rescue.len() + 1);
             let ctx = FontContext {
                 used_chars: &chars,
@@ -998,7 +987,7 @@ impl Fonts {
     /// by PDF name.
     pub fn from_registered(
         faces: Vec<(FontKey, FontEntry)>,
-        rescue: Vec<(FontEntry, HashSet<char>)>,
+        rescue: Vec<(FontEntry, FastSet<char>)>,
         hdmx: HashMap<String, HintedAdvances>,
         app: App,
     ) -> Self {
@@ -1036,7 +1025,7 @@ impl Fonts {
         let Some(entry) = entries.find(|e| e.pdf_name == name) else {
             return;
         };
-        let Some(path) = &entry.font_path else {
+        let Some(FontSource::File(path)) = &entry.font_source else {
             return;
         };
         let data = self

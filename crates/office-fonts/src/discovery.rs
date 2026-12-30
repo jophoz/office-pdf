@@ -18,6 +18,8 @@ type FontLookup = HashMap<(String, bool, bool), (PathBuf, u32)>;
 pub struct FontSetup {
     pub dirs: Vec<PathBuf>,
     pub cache: bool,
+    /// Whether the system font directories are scanned too.
+    pub system: bool,
 }
 
 impl FontSetup {
@@ -27,6 +29,7 @@ impl FontSetup {
         Self {
             dirs: extra.into_iter().map(Into::into).collect(),
             cache: true,
+            system: true,
         }
     }
 
@@ -45,10 +48,15 @@ impl FontSetup {
             .unwrap_or_default();
         let cache = !env::var("OFFICE_PDF_NO_FONT_CACHE")
             .is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false"));
-        Self { dirs, cache }
+        Self {
+            dirs,
+            cache,
+            system: true,
+        }
     }
 }
 
+#[derive(Default)]
 pub struct FontIndex {
     lookup: FontLookup,
     /// Lowercase families that only Mac Roman–named macOS system faces provide.
@@ -110,7 +118,7 @@ fn font_family_names(face: &Face) -> (Vec<String>, bool) {
 
 /// One face under each of its localized family names, so a lookup by any of
 /// them finds it.
-fn read_faces(data: &[u8], face_index: u32) -> Vec<CachedFace> {
+pub fn read_faces(data: &[u8], face_index: u32) -> Vec<CachedFace> {
     let Ok(face) = Face::parse(data, face_index) else {
         return Vec::new();
     };
@@ -132,20 +140,37 @@ fn read_faces(data: &[u8], face_index: u32) -> Vec<CachedFace> {
         .collect()
 }
 
-fn font_directories(extra: &[PathBuf]) -> Vec<PathBuf> {
+fn font_directories(extra: &[PathBuf], system: bool) -> Vec<PathBuf> {
+    if !system {
+        return extra.iter().rev().cloned().collect();
+    }
     let mut dirs = Vec::new();
 
     // The scan is a LIFO stack and the first-scanned face wins, so later entries
     // here outrank earlier ones. Platform-specific system font directories first.
     #[cfg(target_os = "macos")]
     {
+        let home = env::var_os("HOME").map(PathBuf::from);
+        // Word for Mac keeps its fonts (Calibri, Cambria, Aptos, …) out of the
+        // system folders: bundled in the app and downloaded to Office's cloud
+        // cache. Lowest priority, so they only fill families the host lacks:
+        // where both have a face, Word's PDFs use the system build (Times New
+        // Roman 5.01, not DFonts' 7.00 with lineGap 0). Apple's Symbol still
+        // loses to Word's SymbolMT, as Mac-Roman-only faces rank below all others.
+        dirs.push("/Applications/Microsoft Word.app/Contents/Resources/DFonts".into());
+        if let Some(home) = &home {
+            // UBF8T346G9 is Microsoft's Apple team ID (the Office app group).
+            // The scan descends into every cache version's CloudFonts; the
+            // PreviewFont siblings only add menu-preview families (msofp_*).
+            dirs.push(home.join("Library/Group Containers/UBF8T346G9.Office/FontCache"));
+        }
         dirs.extend([
             "/Library/Fonts".into(),
             "/System/Library/Fonts".into(),
             "/System/Library/Fonts/Supplemental".into(),
         ]);
-        if let Ok(home) = env::var("HOME") {
-            dirs.push(PathBuf::from(&home).join("Library/Fonts"));
+        if let Some(home) = home {
+            dirs.push(home.join("Library/Fonts"));
         }
     }
 
@@ -159,18 +184,21 @@ fn font_directories(extra: &[PathBuf]) -> Vec<PathBuf> {
 
     #[cfg(target_os = "windows")]
     {
+        // Office keeps its downloaded cloud fonts (Aptos and other cloud-only
+        // families) in the user's profile, not in Windows' font folders; lowest,
+        // as on macOS. Fonts installed for one user only (Windows 10 1809+) rank
+        // above the system ones, like ~/Library/Fonts.
+        let microsoft = env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft"));
+        if let Some(microsoft) = &microsoft {
+            dirs.push(microsoft.join("FontCache"));
+        }
         if let Ok(windir) = env::var("WINDIR") {
             dirs.push(PathBuf::from(windir).join("Fonts"));
         } else {
             dirs.push("C:\\Windows\\Fonts".into());
         }
-        // Fonts installed for the user only, and the Office cloud fonts
-        // (one folder per family: Aptos, Aptos Narrow, the Office 2023+
-        // defaults), which Excel and PowerPoint draw with.
-        if let Ok(local) = env::var("LOCALAPPDATA") {
-            let local = PathBuf::from(local).join("Microsoft");
-            dirs.push(local.join("FontCache").join("4").join("CloudFonts"));
-            dirs.push(local.join("Windows").join("Fonts"));
+        if let Some(microsoft) = microsoft {
+            dirs.push(microsoft.join("Windows").join("Fonts"));
         }
     }
 
@@ -201,6 +229,13 @@ fn is_font_file(path: &Path) -> bool {
 }
 
 fn scan_font_dirs(setup: &FontSetup) -> FontIndex {
+    // A bare wasm host has no font directories, and no clock to time a scan.
+    if cfg!(all(target_arch = "wasm32", target_os = "unknown")) {
+        return FontIndex::default();
+    }
+    if !setup.system && setup.dirs.is_empty() {
+        return FontIndex::default();
+    }
     let t0 = Instant::now();
     let mut index = FontLookup::new();
     // Mac-Roman-only faces fill in only the families nothing else provides, so
@@ -208,7 +243,7 @@ fn scan_font_dirs(setup: &FontSetup) -> FontIndex {
     let mut mac_roman_index = FontLookup::new();
     // Off-weight faces fill in only the styles no regular-weight face provides.
     let mut off_weight_index = FontLookup::new();
-    let dirs = font_directories(&setup.dirs);
+    let dirs = font_directories(&setup.dirs, setup.system);
 
     let no_cache = !setup.cache;
 
@@ -318,7 +353,9 @@ fn scan_font_dirs(setup: &FontSetup) -> FontIndex {
         index.entry(key).or_insert(value);
     }
 
-    if !no_cache {
+    // The cache holds what one scan visited: a scan without the system
+    // directories would drop them, and the next full scan would re-parse them.
+    if !no_cache && setup.system {
         save_cache(&new_cache);
     }
 
@@ -340,16 +377,25 @@ fn scan_font_dirs(setup: &FontSetup) -> FontIndex {
 impl FontIndex {
     /// True if only a macOS system face provides this family (Helvetica, Optima…),
     /// which Windows Word, including Mac Word's online PDF export, never has.
-    pub(super) fn is_mac_only_family(&self, name: &str) -> bool {
-        self.mac_only.contains(&name.to_lowercase())
+    pub fn is_mac_only_family(&self, name: &str) -> bool {
+        let key = name.to_lowercase();
+        super::memory::lookup(&(key.clone(), false, false)).is_none()
+            && self.mac_only.contains(&key)
     }
 }
 
-/// Parse one face of a font file (memory-mapped, so only the tables touched are read).
-pub(super) fn probe_face<T>(path: &Path, face_index: u32, f: impl FnOnce(&Face) -> T) -> Option<T> {
-    let file = fs::File::open(path).ok()?;
-    let data = unsafe { Mmap::map(&file) }.ok()?;
-    Face::parse(&data, face_index).ok().map(|face| f(&face))
+impl super::FontSource {
+    /// Parse one face (a file is memory-mapped, so only the tables touched are read).
+    pub fn probe<T>(&self, face_index: u32, f: impl FnOnce(&Face) -> T) -> Option<T> {
+        let parse = |data: &[u8]| Face::parse(data, face_index).ok().map(|face| f(&face));
+        match self {
+            Self::Data(data) => parse(data),
+            Self::File(path) => {
+                let file = fs::File::open(path).ok()?;
+                parse(&unsafe { Mmap::map(&file) }.ok()?)
+            }
+        }
+    }
 }
 
 impl FontIndex {
@@ -364,23 +410,32 @@ impl FontIndex {
 
     /// Look up a font file by family name and style using the OS/2 table metadata index.
     /// Falls back to the regular variant if the requested bold/italic is not available.
-    /// Returns `(path, face_index, face_bold, face_italic)`.
-    pub(super) fn find_font_file(
+    /// Returns `(source, face_index, face_bold, face_italic)`.
+    pub fn find_font_file(
         &self,
         font_name: &str,
         bold: bool,
         italic: bool,
-    ) -> Option<(PathBuf, u32, bool, bool)> {
-        let index = &self.lookup;
+    ) -> Option<(super::FontSource, u32, bool, bool)> {
         let key = font_name.to_lowercase();
-        if let Some((path, face_index)) = index.get(&(key.clone(), bold, italic)) {
-            return Some((path.clone(), *face_index, bold, italic));
+        let lookup = |bold, italic| self.exact_face(&(key.clone(), bold, italic));
+        if let Some((source, face_index)) = lookup(bold, italic) {
+            return Some((source, face_index, bold, italic));
         }
         // A plain regular request that misses falls through to a generic family
         // fallback rather than borrowing this family's bold/italic face, which would
         // render unexpectedly heavy/slanted.
+        // Unless it is no italic by its style flags, only drawn slanted: MV Boli
+        // is flagged regular with a -16° italic angle, which the index counts
+        // as italic, and Word uses it for upright requests.
         if !bold && !italic {
-            return None;
+            return lookup(false, true)
+                .filter(|(source, face_index)| {
+                    source.probe(*face_index, |face| {
+                        face.style() == ttf_parser::Style::Normal
+                    }) == Some(true)
+                })
+                .map(|(source, face_index)| (source, face_index, false, false));
         }
         // A styled variant was requested but the exact (bold, italic) face is absent.
         // Relax the style axes and accept any same-family face: keeping the family's
@@ -389,11 +444,19 @@ impl FontIndex {
         // single styled face — e.g. Vivaldi is an italic-flagged script with no upright
         // or bold variant, so "Vivaldi bold" only resolves once we try (regular,italic).
         for (b, i) in [(bold, !italic), (!bold, italic), (!bold, !italic)] {
-            if let Some((path, face_index)) = index.get(&(key.clone(), b, i)) {
-                return Some((path.clone(), *face_index, b, i));
+            if let Some((source, face_index)) = lookup(b, i) {
+                return Some((source, face_index, b, i));
             }
         }
         None
+    }
+
+    /// The face of exactly this family and style, supplied or installed.
+    pub fn exact_face(&self, key: &(String, bool, bool)) -> Option<(super::FontSource, u32)> {
+        super::memory::lookup(key).or_else(|| {
+            let (path, face_index) = self.lookup.get(key)?;
+            Some((super::FontSource::File(path.clone()), *face_index))
+        })
     }
 }
 
@@ -403,10 +466,30 @@ mod tests {
 
     #[test]
     fn first_listed_custom_dir_is_popped_first() {
-        let dirs = font_directories(&["a".into(), "b".into(), "c".into()]);
+        let dirs = font_directories(&["a".into(), "b".into(), "c".into()], true);
         assert_eq!(
             dirs[dirs.len() - 3..],
             [PathBuf::from("c"), "b".into(), "a".into()]
         );
+        let own = font_directories(&["a".into(), "b".into()], false);
+        assert_eq!(own, [PathBuf::from("b"), "a".into()]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn word_font_dirs_rank_below_system_dirs() {
+        let dirs = font_directories(&[], true);
+        let pos = |suffix: &str| dirs.iter().position(|d| d.ends_with(suffix)).unwrap();
+        assert!(pos("DFonts") < pos("/System/Library/Fonts"));
+    }
+
+    #[test]
+    fn missing_font_dirs_are_skipped() {
+        let setup = FontSetup {
+            dirs: vec!["/nonexistent/docxide-fonts".into()],
+            cache: false,
+            system: false,
+        };
+        assert!(scan_font_dirs(&setup).lookup.is_empty());
     }
 }

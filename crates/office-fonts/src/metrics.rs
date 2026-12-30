@@ -2,24 +2,12 @@
 //! and where a face comes from.
 //! Written here (not from docxide-pdf).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use ttf_parser::Face;
 
-use crate::discovery::probe_face;
-
-/// The share of a single line above the baseline, where PowerPoint puts it,
-/// for a face in a file. See [`line_split`].
-pub fn file_line_split(path: &Path, face_index: u32) -> Option<f32> {
-    probe_face(path, face_index, line_split).flatten()
-}
-
-/// [`file_line_split`] for a font program in memory (one the document
-/// embeds).
-pub fn data_line_split(data: &[u8], face_index: u32) -> Option<f32> {
-    line_split(&Face::parse(data, face_index).ok()?)
-}
+use crate::fast_hash::FastSet;
 
 /// The share of a single line above the baseline (docs/MEASUREMENTS.md,
 /// "Texto em caixa" and "Fontes embutidas"):
@@ -68,35 +56,15 @@ pub fn line_box(face: &Face) -> Option<(f32, f32)> {
     usable(f32::from(face.ascender()), -f32::from(face.descender()))
 }
 
-/// [`line_box`] for a face in a file.
-pub fn file_line_box(path: &Path, face_index: u32) -> Option<(f32, f32)> {
-    probe_face(path, face_index, line_box).flatten()
-}
-
-/// [`line_box`] for a font program in memory.
-pub fn data_line_box(data: &[u8], face_index: u32) -> Option<(f32, f32)> {
-    line_box(&Face::parse(data, face_index).ok()?)
-}
-
 /// Hinted advances of `chars` at the sizes a face's `hdmx` holds: for each,
 /// the ppem and the advance in pixels of every character the face maps.
 pub type HintedAdvances = Vec<(u8, HashMap<char, u8>)>;
-
-/// [`hdmx`] for `chars` of a face in a file.
-pub fn file_hdmx(path: &Path, face_index: u32, chars: &HashSet<char>) -> HintedAdvances {
-    probe_face(path, face_index, |f| hdmx(f, chars)).unwrap_or_default()
-}
-
-/// [`file_hdmx`] for a font program in memory.
-pub fn data_hdmx(data: &[u8], face_index: u32, chars: &HashSet<char>) -> HintedAdvances {
-    Face::parse(data, face_index).map_or_else(|_| Vec::new(), |f| hdmx(&f, chars))
-}
 
 /// The `hdmx` table for `chars`: the advances the font's hinting gives at
 /// some sizes, which GDI (and Excel's printing through it) uses instead of
 /// the scaled outline advance (docs/MEASUREMENTS.md "Avanços no Excel").
 /// Empty without the table; a record cut short is left out.
-pub fn hdmx(face: &Face, chars: &HashSet<char>) -> HintedAdvances {
+pub fn hdmx(face: &Face, chars: &FastSet<char>) -> HintedAdvances {
     let Some(data) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"hdmx")) else {
         return Vec::new();
     };
@@ -148,6 +116,7 @@ pub fn is_office_cloud_font(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FontSource;
 
     #[test]
     fn cloud_fonts_are_told_by_their_folders() {
@@ -169,28 +138,33 @@ mod tests {
 
     #[test]
     fn the_split_follows_the_metrics_the_face_asks_for() {
+        let split = |path: &str, face| {
+            FontSource::File(path.into())
+                .probe(face, line_split)
+                .flatten()
+        };
         // Calibri leaves USE_TYPO_METRICS off: usWin 1950/550.
-        if let Some(s) = file_line_split(Path::new("C:/Windows/Fonts/calibri.ttf"), 0) {
+        if let Some(s) = split("C:/Windows/Fonts/calibri.ttf", 0) {
             assert!((s - 0.78).abs() < 1e-4, "{s}");
         }
         // Cambria Math sets it in a version 3 OS/2: typo 1593/455, gap 353.
-        if let Some(s) = file_line_split(Path::new("C:/Windows/Fonts/cambria.ttc"), 1) {
+        if let Some(s) = split("C:/Windows/Fonts/cambria.ttc", 1) {
             assert!((s - 1946.0 / 2401.0).abs() < 1e-4, "{s}");
         }
-        assert_eq!(data_line_split(b"not a font", 0), None);
     }
 
     #[test]
     fn hdmx_holds_the_hinted_advances() {
         // Arial at 92 ppem (Excel's 11 pt at 600 dpi): 'T' 57 px, where the
         // scaled outline gives 56.2.
-        let chars = HashSet::from(['T', 'a']);
+        let chars = FastSet::from_iter(['T', 'a']);
         let path = Path::new("C:/Windows/Fonts/arial.ttf");
         if path.exists() {
-            let records = file_hdmx(path, 0, &chars);
+            let records = FontSource::File(path.into())
+                .probe(0, |face| hdmx(face, &chars))
+                .unwrap();
             let at_92 = records.iter().find(|(ppem, _)| *ppem == 92);
             assert_eq!(at_92.and_then(|(_, w)| w.get(&'T')), Some(&57));
         }
-        assert!(data_hdmx(b"not a font", 0, &chars).is_empty());
     }
 }

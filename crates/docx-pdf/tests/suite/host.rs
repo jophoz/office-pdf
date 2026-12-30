@@ -8,7 +8,7 @@ use docxide_pdf::{Compression, Conversion, ConvertOptions, convert};
 use crate::common::{convert_bytes_with as run, pdf_contains, pdf_streams};
 
 /// Its family name is "NB Hyphen Fixture native".
-const FONT: &[u8] = include_bytes!("../../src/fonts/testdata/nb-hyphen-native.ttf");
+const FONT: &[u8] = include_bytes!("../../../office-fonts/src/testdata/nb-hyphen-native.ttf");
 const FONT_NAME: &str = "NB Hyphen Fixture native";
 
 /// No system fonts: only what the options supply.

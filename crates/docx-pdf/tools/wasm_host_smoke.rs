@@ -14,8 +14,8 @@ pub extern "C" fn smoke_test() -> usize {
     let options = ConvertOptions::new();
     let fallback = convert(INPUT, &options).unwrap();
     assert!(requested(&fallback));
-    let options =
-        options.font(include_bytes!("../src/fonts/testdata/nb-hyphen-native.ttf").to_vec());
+    let options = options
+        .font(include_bytes!("../../office-fonts/src/testdata/nb-hyphen-native.ttf").to_vec());
     let out = convert(INPUT, &options).unwrap();
     assert!(out.pdf.starts_with(b"%PDF-"));
     // The supplied face is embedded; the standard-14 fallback is not.

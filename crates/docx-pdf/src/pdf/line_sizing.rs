@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use crate::fast_hash::FastMap;
 use crate::fonts::{FontEntry, font_key_buf};
 use crate::model::{LineSpacing, Paragraph, Run, TextAlignment};
+use office_fonts::fast_hash::FastMap;
 
 use super::layout::{TextLine, WordChunk, effective_font_size, is_break_space, math_box};
 use super::line_render::quarter_pt;

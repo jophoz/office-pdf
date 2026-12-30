@@ -11,6 +11,7 @@
 //! height + 8 px). Sizes scale with the sheet unless `scaleWithDoc` is off;
 //! the offsets do not.
 
+use office_fonts::fast_hash::FastSet;
 use std::collections::{HashMap, HashSet};
 
 use pdf_out::canvas::Content;
@@ -582,7 +583,7 @@ pub(crate) fn collect(
     normal: &Normal,
     extra_chars: &str,
     keys: &mut HashSet<FontKey>,
-    chars: &mut HashSet<char>,
+    chars: &mut FastSet<char>,
 ) {
     let hf = &sheet.header_footer;
     let texts = [

@@ -242,9 +242,9 @@ let out = convert(&std::fs::read("input.docx")?, &options)?;
 In the CLI an on/off variable counts as off when it is empty, `0`, `false`, `no` or `off`; its flag can only switch the setting on, so to switch a variable off, unset it or set it to `0`. `--fonts` replaces `DOCXIDE_FONTS` instead of adding to it. There is no configuration file: an application that wants one fills in `ConvertOptions` from its own.
 
 Font scanning results are cached to disk (per-directory, invalidated by mtime). The cache is stored at:
-- **macOS**: `~/Library/Caches/docxide-pdf/font-index.tsv`
-- **Linux**: `$XDG_CACHE_HOME/docxide-pdf/font-index.tsv` (default `~/.cache/`)
-- **Windows**: `%LOCALAPPDATA%\docxide-pdf\cache\font-index.tsv`
+- **macOS**: `~/Library/Caches/office-pdf/font-index.tsv`
+- **Linux**: `$XDG_CACHE_HOME/office-pdf/font-index.tsv` (default `~/.cache/`)
+- **Windows**: `%LOCALAPPDATA%\office-pdf\cache\font-index.tsv`
 
 ### Fonts
 

@@ -10,27 +10,70 @@
 
 pub mod arabic;
 mod cache;
+pub mod composition;
 mod discovery;
 mod embed;
 mod encoding;
 pub mod eot;
+pub mod fast_hash;
+pub mod memory;
 pub mod metrics;
+pub mod missing;
 mod resolve;
 pub mod script;
 pub mod table;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::time::Instant;
 
 use pdf_writer::{Name, Pdf, Ref};
 
+use crate::fast_hash::{FastMap, FastSet};
 use crate::table::{FontFamily, FontTable};
 
 pub use discovery::{FontIndex, FontSetup};
-pub use encoding::{encode_as_gids, to_winansi_bytes, winansi_to_char};
-pub use resolve::{FontContext, FontRefs, hhea_box, is_cjk_family, register_font, rescue_fonts};
+pub use encoding::{
+    drawn_char_count, encode_as_gids, is_non_drawing_format_char, to_winansi_bytes, winansi_to_char,
+};
+pub use resolve::{
+    FontContext, FontRefs, family_fallback, hhea_box, is_cjk_family, register_font, rescue_fonts,
+};
+
+/// The figures a run draws (`w14:numSpacing`, `w14:numForm`): the OpenType
+/// features `pnum`/`tnum` and `lnum`/`onum`, `None` for the font's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NumberForms {
+    pub spacing: Option<[u8; 4]>,
+    pub form: Option<[u8; 4]>,
+}
+
+impl NumberForms {
+    pub fn features(self) -> impl Iterator<Item = [u8; 4]> {
+        self.spacing.into_iter().chain(self.form)
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// Whose rules a font is resolved, embedded and measured by, where exports
+/// show Word and the other two apart; everything else is the same for all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rules {
+    Word,
+    /// Excel and PowerPoint. What was only ever probed in Word stays off here.
+    Office,
+}
+
+impl Rules {
+    /// Whether `c` takes a glyph and an advance: Word skips the format
+    /// controls (`is_non_drawing_format_char`).
+    pub fn draws(self, c: char) -> bool {
+        self == Self::Office || !is_non_drawing_format_char(c)
+    }
+}
 
 /// Metrics extracted from a font file during embedding. Does not include font resolution
 /// metadata (path, face index, synthetic bold) which is tracked separately.
@@ -60,20 +103,32 @@ pub struct FontMetrics {
     pub east_asian: bool,
     /// See `FontEntry::avg_char_width`.
     pub avg_char_width: Option<(u16, u16)>,
-    pub char_to_gid: HashMap<char, u16>,
-    pub char_widths_1000: HashMap<char, f32>,
+    pub char_to_gid: FastMap<char, u16>,
+    /// See `FontEntry::notdef_codes`.
+    pub notdef_codes: FastMap<char, u16>,
+    pub char_widths_1000: FastMap<char, f32>,
     /// Each used character's ink above and below the baseline, per 1000 em.
-    pub char_ink_1000: HashMap<char, (f32, f32)>,
-    pub kern_pairs: HashMap<(u16, u16), f32>,
+    pub char_ink_1000: FastMap<char, (f32, f32)>,
+    pub kern_pairs: FastMap<(u16, u16), f32>,
+    /// See `FontEntry::mark_anchors`.
+    pub mark_anchors: FastMap<(char, char), (f32, f32)>,
+    /// See `FontEntry::space_advances_1000`.
+    pub space_advances_1000: FastMap<char, f32>,
+    /// See `FontEntry::ligatures`.
+    pub ligatures: Ligatures,
+    /// See `FontEntry::compositions`.
+    pub compositions: Ligatures,
+    /// See `FontEntry::figures`.
+    pub figures: Vec<(crate::NumberForms, Ligatures)>,
     /// See `FontEntry::code_glyphs`.
-    pub code_glyphs: HashMap<u16, CodeGlyph>,
+    pub code_glyphs: FastMap<u16, CodeGlyph>,
     /// The name the PDF gives the font (`BaseFont`).
     pub ps_name: String,
     /// Subset ids of `FontContext::extra_glyphs`, by original id.
-    pub gid_remap: HashMap<u16, u16>,
+    pub gid_remap: FastMap<u16, u16>,
     /// Characters drawn with a stand-in glyph (U+2011 as the font's hyphen):
     /// a rescue font with the real glyph draws them first, as Word does.
-    pub stand_ins: HashSet<char>,
+    pub stand_ins: FastSet<char>,
 }
 
 /// What one code of an embedded font's content-stream text stands for.
@@ -87,8 +142,29 @@ pub struct CodeGlyph {
     pub width_1000: f32,
 }
 
+/// Where an installed or supplied face's program is.
+#[derive(Clone, Debug)]
+pub enum FontSource {
+    File(PathBuf),
+    /// Supplied by the host ([`memory`]).
+    Data(std::sync::Arc<Vec<u8>>),
+}
+
+impl FontSource {
+    pub fn read(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        match self {
+            Self::File(path) => std::fs::read(path).ok().map(Into::into),
+            Self::Data(data) => Some(data.as_slice().into()),
+        }
+    }
+}
+
+/// A registered font. `M` is what a converter keeps with it (docx-pdf: the
+/// Office Math zones laid out in the math font).
 #[derive(Clone)]
-pub struct FontEntry {
+pub struct FontEntry<M = ()> {
+    /// `char_width_1000` of each ASCII char, once fallback widths are in.
+    pub ascii_widths: Option<Box<[f32; 128]>>,
     pub pdf_name: String,
     pub font_ref: Ref,
     pub widths_1000: Vec<f32>,
@@ -119,12 +195,33 @@ pub struct FontEntry {
     /// advances by (`FontEntry::scaled_word_width`).
     pub avg_char_width: Option<(u16, u16)>,
     /// The same for each character a fallback face draws, that face's.
-    pub fallback_avg_char_width: HashMap<char, Option<(u16, u16)>>,
-    pub char_to_gid: Option<HashMap<char, u16>>,
-    pub char_widths_1000: Option<HashMap<char, f32>>,
+    pub fallback_avg_char_width: FastMap<char, Option<(u16, u16)>>,
+    pub char_to_gid: Option<FastMap<char, u16>>,
+    /// The code of each character no face has, which draws this face's
+    /// .notdef as Word does without writing code 0 (`embed::embed_truetype`).
+    pub notdef_codes: FastMap<char, u16>,
+    pub char_widths_1000: Option<FastMap<char, f32>>,
     /// See `FontMetrics::char_ink_1000`.
-    pub char_ink_1000: Option<HashMap<char, (f32, f32)>>,
-    pub kern_pairs: Option<HashMap<(u16, u16), f32>>,
+    pub char_ink_1000: Option<FastMap<char, (f32, f32)>>,
+    pub kern_pairs: Option<FastMap<(u16, u16), f32>>,
+    /// Where a combining mark sits on a base letter (GPOS mark-to-base): its
+    /// origin's offset from the base's, per 1000 em, keyed (base, mark).
+    pub mark_anchors: FastMap<(char, char), (f32, f32)>,
+    /// En and em spaces Word lays out at the en and em dash's width while
+    /// drawing the space glyph (`embed::embed_truetype`); the PDF's widths
+    /// stay the glyph's own.
+    pub space_advances_1000: FastMap<char, f32>,
+    /// The standard ligatures of the ligated runs' text, each drawn as a
+    /// stand-in character the font tables above hold like any other
+    /// (`FontEntry::ligate`).
+    pub ligatures: Ligatures,
+    /// Each letter and combining mark of the text that the font has a
+    /// precomposed glyph for, drawn as a stand-in the same way
+    /// (`FontEntry::compose`).
+    pub compositions: Ligatures,
+    /// The figures the font substitutes for each set of number features
+    /// runs ask for, each digit's glyph drawn as a stand-in the same way.
+    pub figures: Vec<(crate::NumberForms, Ligatures)>,
     pub synthetic_bold: bool,
     /// The face found has no italic: Word shears it (`pdf::layout`).
     pub synthetic_italic: bool,
@@ -132,42 +229,49 @@ pub struct FontEntry {
     /// (CJK/family/standard-14) was used — altName/alias mappings don't count.
     pub is_substituted: bool,
     /// CJK chars requested but not present in this font (need fallback rendering).
-    pub missing_chars: HashSet<char>,
+    pub missing_chars: FastSet<char>,
     /// Set when text was encoded with a character the font lacks, which draws
     /// the .notdef glyph (PDF/UA 7.21.8); the document then can't claim PDF/UA.
     pub drew_notdef: std::cell::Cell<bool>,
-    /// Font file path for glyph outline extraction (text warping).
-    pub font_path: Option<PathBuf>,
+    /// The installed or supplied face, for reading it again (text warping,
+    /// line boxes, the display list).
+    pub font_source: Option<FontSource>,
     pub face_index: u32,
     /// Subset ids of glyphs embedded by id (`FontContext::extra_glyphs`).
-    pub gid_remap: HashMap<u16, u16>,
+    pub gid_remap: FastMap<u16, u16>,
     /// What each code an embedded font's text is written with stands for
     /// (`embed::code_glyphs`); empty for a standard-14 font.
-    pub code_glyphs: HashMap<u16, CodeGlyph>,
+    pub code_glyphs: FastMap<u16, CodeGlyph>,
     /// The name the PDF gives an embedded font.
     pub ps_name: Option<String>,
     /// The font program when it comes from the document, not a file.
     pub embedded_data: Option<std::sync::Arc<Vec<u8>>>,
     /// The standard-14 font drawn when no font file resolved.
     pub standard_font: Option<&'static str>,
+    /// The converter's own data.
+    pub extra: M,
+    /// Whose rules it is measured and encoded by.
+    pub rules: Rules,
+    /// The requested face when no embedded, supplied or installed file has it.
+    pub missing: Option<missing::MissingFont>,
 }
 
 #[cfg(any(test, feature = "test-util"))]
-impl FontEntry {
+impl<M: Default> FontEntry<M> {
     /// A face with no metrics and every glyph 500 units wide, for unit tests.
     pub fn stub() -> Self {
         FontEntry {
             widths_1000: vec![500.0; 224],
             is_substituted: false,
-            ..Self::unresolved("F1".into(), Ref::new(1), HashSet::new())
+            ..Self::unresolved("F1".into(), Ref::new(1), FastSet::default())
         }
     }
 }
 
-impl FontEntry {
+impl<M: Default> FontEntry<M> {
     /// The entry for a font no file was found for: standard-14 Helvetica
     /// widths, no measured metrics and no per-character tables.
-    fn unresolved(pdf_name: String, font_ref: Ref, missing_chars: HashSet<char>) -> Self {
+    fn unresolved(pdf_name: String, font_ref: Ref, missing_chars: FastSet<char>) -> Self {
         FontEntry {
             pdf_name,
             font_ref,
@@ -187,23 +291,110 @@ impl FontEntry {
             plain_ascender_ratio: None,
             leading_ratio: None,
             drop_slack_ratio: None,
+            ascii_widths: None,
             char_to_gid: None,
+            notdef_codes: FastMap::default(),
             char_widths_1000: None,
             char_ink_1000: None,
             kern_pairs: None,
+            mark_anchors: FastMap::default(),
+            space_advances_1000: FastMap::default(),
+            ligatures: Ligatures::default(),
+            compositions: Ligatures::default(),
+            figures: Vec::new(),
             synthetic_bold: false,
             synthetic_italic: false,
             is_substituted: true,
             missing_chars,
             drew_notdef: Default::default(),
-            font_path: None,
+            font_source: None,
             face_index: 0,
-            gid_remap: HashMap::new(),
-            code_glyphs: HashMap::new(),
+            gid_remap: FastMap::default(),
+            code_glyphs: FastMap::default(),
             ps_name: None,
             embedded_data: None,
             standard_font: None,
+            extra: M::default(),
+            rules: Rules::Word,
+            missing: None,
         }
+    }
+}
+
+impl<M> FontEntry<M> {
+    /// Runs `f` on the face, installed, supplied or embedded in the document;
+    /// None for a standard-14 font or a program that cannot be read.
+    pub fn probe<T>(&self, f: impl FnOnce(&ttf_parser::Face) -> T) -> Option<T> {
+        match (&self.font_source, &self.embedded_data) {
+            (Some(source), _) => source.probe(self.face_index, f),
+            (None, Some(data)) => ttf_parser::Face::parse(data, self.face_index)
+                .ok()
+                .map(|face| f(&face)),
+            (None, None) => None,
+        }
+    }
+
+    /// `text` with each standard ligature this font has for it replaced by its
+    /// stand-in character, which every width, kerning and encoding lookup
+    /// then treats as one glyph.
+    pub fn ligate<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        substitute(&self.ligatures, text)
+    }
+
+    /// `text` with each letter and combining mark the font has a precomposed
+    /// glyph for replaced by its stand-in. Word draws "o" U+0301 as the
+    /// font's oacute, the code still reading as both characters
+    /// (lead_service_line_replacement_notice), where the mark's own glyph
+    /// sits after the letter and too high.
+    pub fn compose<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        // Every composition holds a mark: plain text skips the table walk.
+        if !text.chars().any(composition::is_combining_mark) {
+            return text.into();
+        }
+        substitute(&self.compositions, text)
+    }
+
+    /// `text` with each figure `forms` substitutes replaced by its stand-in.
+    pub fn figures<'t>(
+        &self,
+        text: &'t str,
+        forms: crate::NumberForms,
+    ) -> std::borrow::Cow<'t, str> {
+        match self.figures.iter().find(|(f, _)| *f == forms) {
+            Some((_, table)) => substitute(table, text),
+            None => text.into(),
+        }
+    }
+
+    /// `text` with each ligature stand-in back as its letters, for text a
+    /// reader gets rather than glyphs to draw (a link's description).
+    pub fn unligated<'t>(&self, text: &'t str) -> std::borrow::Cow<'t, str> {
+        if !text.chars().any(is_ligature_stand_in) {
+            return text.into();
+        }
+        text.chars()
+            .fold(String::with_capacity(text.len()), |mut out, c| {
+                match self.ligature_letters(c) {
+                    Some(letters) => out.push_str(letters),
+                    None => out.push(c),
+                }
+                out
+            })
+            .into()
+    }
+
+    /// The letters a ligature stand-in joins.
+    pub fn ligature_letters(&self, ch: char) -> Option<&str> {
+        if !is_ligature_stand_in(ch) {
+            return None;
+        }
+        self.ligatures
+            .values()
+            .chain(self.compositions.values())
+            .chain(self.figures.iter().flat_map(|(_, table)| table.values()))
+            .flatten()
+            .find(|&&(_, stand_in)| stand_in == ch)
+            .map(|(letters, _)| &**letters)
     }
 
     /// Lay lines out with another face's box: Word measures some faces with
@@ -215,9 +406,33 @@ impl FontEntry {
         self.plain_ascender_ratio = Some(ascent);
     }
 
+    /// Snapshot only after the fallback faces have contributed their widths.
+    pub fn prepare_ascii(&mut self) {
+        if self.char_to_gid.is_some() {
+            self.ascii_widths = Some(Box::new(std::array::from_fn(|i| {
+                self.lookup_width(char::from(i as u8))
+            })));
+        }
+    }
+
     /// Width of a single character in 1000-units. Uses the per-char cache (covers
     /// all Unicode chars seen in the document), falls back to the WinAnsi table.
     pub fn char_width_1000(&self, ch: char) -> f32 {
+        match &self.ascii_widths {
+            Some(widths) if ch.is_ascii() => widths[ch as usize],
+            _ => self.lookup_width(ch),
+        }
+    }
+
+    fn lookup_width(&self, ch: char) -> f32 {
+        self.space_advances_1000
+            .get(&ch)
+            .copied()
+            .unwrap_or_else(|| self.glyph_width_1000(ch))
+    }
+
+    /// The width of the glyph `ch` draws, as the PDF's font dictionary holds it.
+    fn glyph_width_1000(&self, ch: char) -> f32 {
         if let Some(w) = self.char_widths_1000.as_ref().and_then(|m| m.get(&ch)) {
             return *w;
         }
@@ -232,7 +447,7 @@ impl FontEntry {
     /// How far the pen moves after `ch` in the PDF: an embedded font's
     /// widths are written as whole numbers, the measured width is not one.
     pub fn pen_width_1000(&self, ch: char) -> f32 {
-        let width = self.char_width_1000(ch);
+        let width = self.glyph_width_1000(ch);
         if self.char_to_gid.is_some() {
             width.round()
         } else {
@@ -243,9 +458,23 @@ impl FontEntry {
     /// Encode text for a PDF show operator: glyph IDs when this font carries a
     /// char→gid map (embedded subset), else WinAnsi bytes (standard font).
     pub fn encode(&self, text: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len() * 2);
+        self.encode_into(text, &mut out);
+        out
+    }
+
+    /// `encode`, appending to `out`.
+    pub fn encode_into(&self, text: &str, out: &mut Vec<u8>) {
         match &self.char_to_gid {
-            Some(map) => encoding::encode_as_gids_noting(text, map, &self.drew_notdef),
-            None => encoding::to_winansi_bytes(text),
+            Some(map) => encoding::push_gids_noting(
+                text,
+                map,
+                &self.notdef_codes,
+                &self.drew_notdef,
+                self.rules,
+                out,
+            ),
+            None => encoding::push_winansi_bytes(text, out),
         }
     }
 
@@ -259,7 +488,7 @@ impl FontEntry {
         let scale = font_size / 1000.0;
         let mut prev: Option<char> = None;
         let mut w = 0.0;
-        for ch in word.chars() {
+        for ch in word.chars().filter(|&c| self.rules.draws(c)) {
             if let Some(p) = prev {
                 w += self.kern_1000(p, ch) * scale;
             }
@@ -296,6 +525,22 @@ impl FontEntry {
             .sum()
     }
 
+    /// The factor Word scales this face by at `text_scale` percent: its
+    /// xAvgCharWidth scaled and rounded down to whole font units
+    /// (`scaled_word_width`), plain `text_scale` without the metric. Word
+    /// counts `firstLineChars` in it too (online probes 2026-12-22,
+    /// first-line-chars-scaled-runs: MS Mincho, xAvgCharWidth 128, at 99% is
+    /// 126/128 of the size a character, at 95% 121/128, at 67% 85/128).
+    pub fn face_scale(&self, text_scale: f32) -> f32 {
+        match self.avg_char_width {
+            Some((_, avg)) if avg > 0 && text_scale != 100.0 => {
+                let avg = u64::from(avg);
+                (text_scale.round() as u64 * avg / 100) as f32 / avg as f32
+            }
+            _ => text_scale / 100.0,
+        }
+    }
+
     /// Each glyph's advance in points in a run scaled to `text_scale`
     /// percent (`scaled_word_width`) and the kerning in it, a kerned pair's
     /// adjustment on its first glyph.
@@ -308,7 +553,7 @@ impl FontEntry {
     ) -> impl Iterator<Item = (f32, f32)> + 'a {
         let scale = text_scale / 100.0;
         let percent = text_scale.round() as u64;
-        let mut chars = word.chars().peekable();
+        let mut chars = word.chars().filter(|&c| self.rules.draws(c)).peekable();
         std::iter::from_fn(move || {
             let ch = chars.next()?;
             let k = match chars.peek() {
@@ -372,8 +617,8 @@ pub fn font_file(
     if let Some(data) = embedded.get(&(name.to_lowercase(), false, false)) {
         return Some((data.to_vec(), 0));
     }
-    let (path, index, ..) = font_index.find_font_file(name, false, false)?;
-    Some((std::fs::read(path).ok()?, index))
+    let (source, index, ..) = font_index.find_font_file(name, false, false)?;
+    Some((source.read()?.into_owned(), index))
 }
 
 pub fn primary_font_name(name: &str) -> &str {
@@ -413,6 +658,70 @@ pub fn font_key_for(font_name: &str, bold: bool, italic: bool) -> String {
     buf
 }
 
+/// Ligatures by their first letter, longest first: the letters each joins
+/// and what stands for it (a stand-in character, or the glyph while the font
+/// is embedded).
+pub type LigatureTable<V> = FastMap<char, Vec<(Box<str>, V)>>;
+pub type Ligatures = LigatureTable<char>;
+
+/// Where ligature stand-ins start: Supplementary Private Use Area-A, clear of
+/// the U+F000 codes symbol fonts are written with.
+const LIGATURE_STAND_INS: u32 = 0xF0000;
+
+/// Whether `ch` may be a ligature stand-in (`FontEntry::ligate`).
+pub fn is_ligature_stand_in(ch: char) -> bool {
+    ('\u{F0000}'..='\u{FFFFD}').contains(&ch)
+}
+
+fn ligature_table<V>(ligatures: impl Iterator<Item = (String, V)>) -> LigatureTable<V> {
+    let mut table: LigatureTable<V> = FastMap::default();
+    for (letters, v) in ligatures {
+        if let Some(first) = letters.chars().next() {
+            table.entry(first).or_default().push((letters.into(), v));
+        }
+    }
+    // A longer ligature wins where a shorter one also matches (Calibri "ffi"
+    // over "ff"), as the fonts order their ligature sets.
+    for entries in table.values_mut() {
+        entries.sort_by_key(|(letters, _)| std::cmp::Reverse(letters.chars().count()));
+    }
+    table
+}
+
+/// `text` with each of `table`'s letter sequences replaced by its stand-in.
+fn substitute<'t>(table: &Ligatures, text: &'t str) -> std::borrow::Cow<'t, str> {
+    if table.is_empty() {
+        return text.into();
+    }
+    let mut out: Option<String> = None;
+    let mut i = 0;
+    while let Some(ch) = text[i..].chars().next() {
+        match ligature_at(table, &text[i..]) {
+            Some((letters, stand_in)) => {
+                out.get_or_insert_with(|| text[..i].to_string())
+                    .push(*stand_in);
+                i += letters.len();
+            }
+            None => {
+                if let Some(out) = &mut out {
+                    out.push(ch);
+                }
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out.map_or(text.into(), Into::into)
+}
+
+/// The ligature `text` starts with, if any.
+fn ligature_at<'t, V>(table: &'t LigatureTable<V>, text: &str) -> Option<&'t (Box<str>, V)> {
+    let first = text.chars().next()?;
+    table
+        .get(&first)?
+        .iter()
+        .find(|(letters, _)| text.starts_with(&**letters))
+}
+
 pub type EmbeddedFonts = HashMap<(String, bool, bool), std::sync::Arc<Vec<u8>>>;
 
 pub type FontFiles = RefCell<HashMap<Vec<u8>, Ref>>;
@@ -421,6 +730,46 @@ pub type FontFiles = RefCell<HashMap<Vec<u8>, Ref>>;
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn ascii_widths_match_primary_and_fallback_lookups() {
+        let mut entry: FontEntry = FontEntry {
+            char_to_gid: Some(FastMap::from_iter([('A', 0), ('Z', 42)])),
+            char_widths_1000: Some(FastMap::from_iter([('Z', 455.5), ('B', 720.0)])),
+            ..FontEntry::stub()
+        };
+        let widths = |face: &FontEntry| {
+            (0..=127u8)
+                .map(|b| face.char_width_1000(b.into()))
+                .collect::<Vec<_>>()
+        };
+        let before = widths(&entry);
+        entry.prepare_ascii();
+        assert!(entry.ascii_widths.is_some());
+        assert_eq!(widths(&entry), before);
+        // A fallback's width for a char the primary face lacks.
+        assert_eq!(entry.char_width_1000('B'), 720.0);
+    }
+
+    #[test]
+    fn face_scale_counts_in_the_scaled_average_width() {
+        // MS Mincho: 256 units per em, xAvgCharWidth 128 (online probes
+        // 2026-12-22, first-line-chars-scaled-runs).
+        let mincho: FontEntry = FontEntry {
+            avg_char_width: Some((256, 128)),
+            ..FontEntry::stub()
+        };
+        for (scale, units) in [
+            (99.0, 126.0),
+            (95.0, 121.0),
+            (67.0, 85.0),
+            (33.0, 42.0),
+            (150.0, 192.0),
+        ] {
+            assert_eq!(mincho.face_scale(scale), units / 128.0, "{scale}");
+        }
+        assert_eq!(FontEntry::<()>::stub().face_scale(99.0), 0.99);
+    }
 
     #[test]
     fn scaled_widths_match_word_probes() {
@@ -442,8 +791,8 @@ mod tests {
             (1251.0, 980, 90.0, 1126),
             (1251.0, 980, 95.0, 1188),
         ] {
-            let entry = FontEntry {
-                char_widths_1000: Some(HashMap::from([('n', adv * 1000.0 / 2048.0)])),
+            let entry: FontEntry = FontEntry {
+                char_widths_1000: Some(FastMap::from_iter([('n', adv * 1000.0 / 2048.0)])),
                 avg_char_width: Some((2048, avg)),
                 ..FontEntry::stub()
             };
@@ -456,16 +805,69 @@ mod tests {
     }
 
     #[test]
+    fn ligated_text_measures_with_the_ligature_advance() {
+        // Calibri 12pt: "ti" (1141 units of 2048) is 0.088pt narrower than
+        // t + i (686 + 470), what kept czech_health_statement_form's line.
+        let (lig, unit) = ('\u{F0000}', 1000.0 / 2048.0);
+        let entry: FontEntry = FontEntry {
+            char_widths_1000: Some(FastMap::from_iter([
+                ('t', 686.0 * unit),
+                ('i', 470.0 * unit),
+                ('v', 925.0 * unit),
+                (lig, 1141.0 * unit),
+            ])),
+            ligatures: ligature_table([("ti".to_string(), lig)].into_iter()),
+            ..FontEntry::stub()
+        };
+        assert_eq!(entry.ligate("tivti"), "\u{F0000}v\u{F0000}");
+        assert!(matches!(entry.ligate("vvt"), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(entry.ligature_letters(lig), Some("ti"));
+        // A reader's text (a link's description) gets the letters back.
+        assert_eq!(entry.unligated(&entry.ligate("tivti")), "tivti");
+        let saved = entry.word_width("ti", 12.0, false)
+            - entry.word_width(&entry.ligate("ti"), 12.0, false);
+        assert!((saved - 0.0879).abs() < 1e-3, "{saved}");
+    }
+
+    #[test]
+    fn composed_text_reads_as_the_letter_and_its_mark() {
+        let composed = '\u{F0000}';
+        let entry: FontEntry = FontEntry {
+            compositions: ligature_table([("o\u{301}".to_string(), composed)].into_iter()),
+            ..FontEntry::stub()
+        };
+        assert_eq!(entry.compose("informacio\u{301}n"), "informaci\u{F0000}n");
+        assert!(matches!(
+            entry.compose("o\u{302}"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(entry.ligature_letters(composed), Some("o\u{301}"));
+        assert_eq!(entry.unligated(&entry.compose("io\u{301}n")), "io\u{301}n");
+    }
+
+    #[test]
+    fn the_longest_ligature_wins() {
+        let table = ligature_table(
+            [("ff", 'a'), ("ffi", 'b'), ("fi", 'c')]
+                .into_iter()
+                .map(|(l, c)| (l.to_string(), c)),
+        );
+        assert_eq!(ligature_at(&table, "ffia").map(|e| e.1), Some('b'));
+        assert_eq!(ligature_at(&table, "ffa").map(|e| e.1), Some('a'));
+        assert_eq!(ligature_at(&table, "fa"), None);
+    }
+
+    #[test]
     fn a_fallback_glyph_scales_by_its_own_face() {
         // Arial text, "⇒" from Cambria Math (1773 units, xAvgCharWidth 1260):
         // Word draws it 1507 units wide at 85%, by Arial's 904 it would be 1506.
-        let entry = FontEntry {
-            char_widths_1000: Some(HashMap::from([
+        let entry: FontEntry = FontEntry {
+            char_widths_1000: Some(FastMap::from_iter([
                 ('n', 1139.0 * 1000.0 / 2048.0),
                 ('⇒', 1773.0 * 1000.0 / 2048.0),
             ])),
             avg_char_width: Some((2048, 904)),
-            fallback_avg_char_width: HashMap::from([('⇒', Some((2048, 1260)))]),
+            fallback_avg_char_width: FastMap::from_iter([('⇒', Some((2048, 1260)))]),
             ..FontEntry::stub()
         };
         let w = entry.scaled_word_width("n⇒⇒", 11.0, false, 85.0);

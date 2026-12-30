@@ -2,6 +2,7 @@
 //! page, as Excel prints them. The placement rules come from
 //! `xlsx/probe-cells` (docs/MEASUREMENTS.md, "Desenho das células").
 
+use office_fonts::fast_hash::FastSet;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
@@ -9,7 +10,9 @@ use std::time::Duration;
 use drawingml::{ImageEmbedder, Theme};
 use office_fonts::metrics::HintedAdvances;
 use office_fonts::table::FontTable;
-use office_fonts::{EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, register_font};
+use office_fonts::{
+    EmbeddedFonts, FontContext, FontEntry, FontIndex, FontSetup, Rules, register_font,
+};
 use opc::guard::Deadline;
 use pdf_out::canvas::Content;
 use pdf_out::document::{DocumentWriter, Metadata, PageResources};
@@ -282,7 +285,7 @@ pub(crate) struct Fonts {
     /// Faces for characters the cell fonts lack, each with the characters
     /// it draws (`office_fonts::rescue_fonts`: Arial, Cambria Math, Sans
     /// Serif Collection, Segoe UI Symbol …, as Excel picks them).
-    rescue: Vec<(FontEntry, HashSet<char>)>,
+    rescue: Vec<(FontEntry, FastSet<char>)>,
     /// Each face's `hdmx` records by PDF name: its hinted advances at some
     /// sizes ([`Fonts::device_widths`]).
     hdmx: HashMap<String, HintedAdvances>,
@@ -291,12 +294,10 @@ pub(crate) struct Fonts {
 }
 
 /// The `hdmx` records of a registered face for `chars`.
-fn face_hdmx(entry: &FontEntry, chars: &HashSet<char>) -> HintedAdvances {
-    match (&entry.font_path, &entry.embedded_data) {
-        (Some(path), _) => office_fonts::metrics::file_hdmx(path, entry.face_index, chars),
-        (None, Some(data)) => office_fonts::metrics::data_hdmx(data, entry.face_index, chars),
-        (None, None) => Vec::new(),
-    }
+fn face_hdmx(entry: &FontEntry, chars: &FastSet<char>) -> HintedAdvances {
+    entry
+        .probe(|face| office_fonts::metrics::hdmx(face, chars))
+        .unwrap_or_default()
 }
 
 /// Units per point of Excel's text layout: the printer's 600-dpi pixels,
@@ -405,7 +406,7 @@ fn shape_fonts(fonts: &Fonts, keys: &HashSet<FontKey>) -> drawingml_pdf::text::F
     )
 }
 
-fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String, HashSet<char>)> {
+fn excel_rescue_fonts(missing: &FastSet<char>, index: &FontIndex) -> Vec<(String, FastSet<char>)> {
     let face_for = |c: char| match c as u32 {
         0x0E00..=0x0E7F => Some("Tahoma"),
         0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => Some("Malgun Gothic"),
@@ -415,8 +416,8 @@ fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String
         0x1F000..=0x1FAFF => Some("Segoe UI Emoji"),
         _ => None,
     };
-    let mut groups: Vec<(String, HashSet<char>)> = Vec::new();
-    let mut rest = HashSet::new();
+    let mut groups: Vec<(String, FastSet<char>)> = Vec::new();
+    let mut rest = FastSet::default();
     let empty = EmbeddedFonts::new();
     let mut files: HashMap<&str, Option<(Vec<u8>, u32)>> = HashMap::new();
     for &c in missing {
@@ -438,11 +439,11 @@ fn excel_rescue_fonts(missing: &HashSet<char>, index: &FontIndex) -> Vec<(String
             Some((_, chars)) => {
                 chars.insert(c);
             }
-            None => groups.push((name.to_string(), HashSet::from([c]))),
+            None => groups.push((name.to_string(), FastSet::from_iter([c]))),
         }
     }
     groups.sort_by(|a, b| a.0.cmp(&b.0));
-    groups.extend(office_fonts::rescue_fonts(&rest, index));
+    groups.extend(office_fonts::rescue_fonts(Rules::Office, &rest, index));
     groups
 }
 
@@ -740,9 +741,9 @@ impl Ctx<'_> {
 
 /// Every character the document may draw in each face: the cells' text,
 /// and what shortening and `#` fills add.
-fn collect_fonts(ctx: &Ctx, sheets: &[&SheetData]) -> (HashSet<FontKey>, HashSet<char>) {
+fn collect_fonts(ctx: &Ctx, sheets: &[&SheetData]) -> (HashSet<FontKey>, FastSet<char>) {
     let mut keys = HashSet::new();
-    let mut chars: HashSet<char> = "0123456789#E+-.,% ".chars().collect();
+    let mut chars: FastSet<char> = "0123456789#E+-.,% ".chars().collect();
     chars.insert(ctx.locale.decimal);
     for sheet in sheets {
         for cell in sheet.cells.values() {
@@ -906,7 +907,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     }
     // The shapes' text is laid out as PowerPoint lays it out, in the same
     // fonts: each face goes into the PDF once.
-    let (mut shape_keys, mut shape_chars) = (HashSet::new(), HashSet::new());
+    let (mut shape_keys, mut shape_chars) = (HashSet::new(), FastSet::default());
     for &i in &printed {
         crate::shapes::collect(wb, i, index, &mut shape_keys, &mut shape_chars);
     }
@@ -925,15 +926,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
     let embedded = EmbeddedFonts::new();
     let table = FontTable::new();
     let files = RefCell::default();
-    let font_ctx = FontContext {
-        embedded_fonts: &embedded,
-        font_table: &table,
-        used_chars: &chars,
-        word_text: false,
-        extra_glyphs: None,
-        font_index: index,
-        font_files: &files,
-    };
+    let font_ctx = FontContext::office(&embedded, &table, &chars, index, &files);
     let mut fonts = Fonts {
         entries: Vec::new(),
         by_key: HashMap::new(),
@@ -954,9 +947,9 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             )
         });
         let metrics = entry
-            .font_path
+            .font_source
             .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|s| s.read())
             .and_then(|data| FontMetrics::from_font_data(&data, entry.face_index, 1.0))
             .unwrap_or_else(|| FontMetrics::arial(1.0));
         fonts.by_key.insert(key.clone(), fonts.entries.len());
@@ -965,7 +958,7 @@ pub fn render(wb: &Workbook, options: &Options) -> Result<Vec<u8>, Error> {
             .insert(entry.pdf_name.clone(), face_hdmx(&entry, &chars));
         fonts.entries.push((entry, metrics));
     }
-    let missing: HashSet<char> = fonts
+    let missing: FastSet<char> = fonts
         .entries
         .iter()
         .flat_map(|(e, _)| e.missing_chars.iter().copied())
